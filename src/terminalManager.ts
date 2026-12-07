@@ -72,14 +72,16 @@ export class TerminalManager {
     }
 
     if (!entry.attached) {
-      entry.attached = true;
       try {
         const snapshot = await backend.attachTab(tabId);
+        entry.term.reset();
         if (snapshot.length > 0) {
           entry.term.write(new Uint8Array(snapshot));
         }
       } catch (err) {
         entry.term.writeln(`\r\n\x1b[31m[tabmux] attach error: ${String(err)}\x1b[0m`);
+      } finally {
+        entry.attached = true;
       }
     }
 

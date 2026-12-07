@@ -12,9 +12,44 @@ use tokio::sync::broadcast;
 
 const RAW_HISTORY_CAP: usize = 256 * 1024; // 256 KiB per tab
 
+const ALT_ENTER_SEQS: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
+const ALT_EXIT_SEQS: &[&[u8]] = &[b"\x1b[?1049l", b"\x1b[?1047l", b"\x1b[?47l"];
+
+fn find_first_seq(haystack: &[u8], needles: &[&[u8]]) -> Option<(usize, usize)> {
+    let mut best: Option<(usize, usize)> = None;
+    for needle in needles {
+        if let Some(pos) = haystack
+            .windows(needle.len())
+            .position(|window| window == *needle)
+        {
+            if best.is_none_or(|(bpos, _)| pos < bpos) {
+                best = Some((pos, needle.len()));
+            }
+        }
+    }
+    best
+}
+
+fn find_last_seq_end(haystack: &[u8], needles: &[&[u8]]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for needle in needles {
+        if let Some(pos) = haystack
+            .windows(needle.len())
+            .rposition(|window| window == *needle)
+        {
+            let end = pos + needle.len();
+            if best.is_none_or(|bend| end > bend) {
+                best = Some(end);
+            }
+        }
+    }
+    best
+}
+
 pub struct TerminalState {
     parser: vt100::Parser,
-    raw_history: VecDeque<u8>,
+    /// Pure normal-screen output history (never polluted with alternate-screen TUI frames).
+    normal_history: VecDeque<u8>,
     restored_prefix: Vec<u8>,
     cols: u16,
     rows: u16,
@@ -34,7 +69,7 @@ impl TerminalState {
         }
         Self {
             parser: vt100::Parser::new(rows, cols, 2000),
-            raw_history: VecDeque::with_capacity(4096),
+            normal_history: VecDeque::with_capacity(4096),
             restored_prefix,
             cols,
             rows,
@@ -46,19 +81,61 @@ impl TerminalState {
         self.restored_prefix.extend_from_slice(formatted.as_bytes());
     }
 
-    pub fn process_output(&mut self, bytes: &[u8]) {
-        self.parser.process(bytes);
-        if self.raw_history.len() + bytes.len() > RAW_HISTORY_CAP {
-            let overflow = (self.raw_history.len() + bytes.len()).saturating_sub(RAW_HISTORY_CAP);
-            let drop_count = overflow.min(self.raw_history.len());
-            self.raw_history.drain(..drop_count);
+    fn append_normal_history(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if self.normal_history.len() + bytes.len() > RAW_HISTORY_CAP {
+            let overflow =
+                (self.normal_history.len() + bytes.len()).saturating_sub(RAW_HISTORY_CAP);
+            let drop_count = overflow.min(self.normal_history.len());
+            self.normal_history.drain(..drop_count);
         }
         if bytes.len() >= RAW_HISTORY_CAP {
-            self.raw_history.clear();
-            self.raw_history
+            self.normal_history.clear();
+            self.normal_history
                 .extend(&bytes[bytes.len() - RAW_HISTORY_CAP..]);
         } else {
-            self.raw_history.extend(bytes);
+            self.normal_history.extend(bytes);
+        }
+    }
+
+    pub fn process_output(&mut self, bytes: &[u8]) {
+        let was_alt = self.parser.screen().alternate_screen();
+        self.parser.process(bytes);
+        let is_alt = self.parser.screen().alternate_screen();
+
+        match (was_alt, is_alt) {
+            (false, false) => {
+                // If a single chunk entered and exited alt-screen, strip the alt-screen slice.
+                if let Some((enter_pos, _)) = find_first_seq(bytes, ALT_ENTER_SEQS) {
+                    self.append_normal_history(&bytes[..enter_pos]);
+                    if let Some(exit_end) = find_last_seq_end(bytes, ALT_EXIT_SEQS) {
+                        if exit_end > enter_pos {
+                            self.append_normal_history(&bytes[exit_end..]);
+                        }
+                    }
+                } else {
+                    self.append_normal_history(bytes);
+                }
+            }
+            (false, true) => {
+                // Save any normal-screen prefix that arrived right before entering alt-screen.
+                if let Some((enter_pos, _)) = find_first_seq(bytes, ALT_ENTER_SEQS) {
+                    self.append_normal_history(&bytes[..enter_pos]);
+                }
+            }
+            (true, true) => {
+                // Pure alt-screen TUI traffic: keep vt100 updated, do not pollute normal history.
+            }
+            (true, false) => {
+                // Save only the normal-screen output emitted after leaving alt-screen.
+                if let Some(exit_end) = find_last_seq_end(bytes, ALT_EXIT_SEQS) {
+                    self.append_normal_history(&bytes[exit_end..]);
+                } else {
+                    self.append_normal_history(bytes);
+                }
+            }
         }
     }
 
@@ -70,14 +147,19 @@ impl TerminalState {
 
     pub fn snapshot_for_attach(&self) -> Vec<u8> {
         let screen = self.parser.screen();
-        if screen.alternate_screen() {
-            return screen.state_formatted();
-        }
-        let mut out = Vec::with_capacity(self.restored_prefix.len() + self.raw_history.len());
+        let mut out = Vec::with_capacity(self.restored_prefix.len() + self.normal_history.len());
         out.extend_from_slice(&self.restored_prefix);
-        let (a, b) = self.raw_history.as_slices();
+        let (a, b) = self.normal_history.as_slices();
         out.extend_from_slice(a);
         out.extend_from_slice(b);
+
+        if screen.alternate_screen() {
+            // Switch the client terminal into alternate screen BEFORE drawing the TUI
+            // state so exiting the TUI (\x1b[?1049l) cleanly restores the normal screen.
+            out.extend_from_slice(b"\x1b[?1049h");
+            out.extend_from_slice(&screen.state_formatted());
+        }
+
         out
     }
 
@@ -393,5 +475,62 @@ pub fn detect_user_shell() -> String {
         "/bin/bash".to_string()
     } else {
         "/bin/sh".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reattach_in_alt_screen_restores_clean_normal_screen_on_exit() {
+        let mut state = TerminalState::new(80, 24, None);
+
+        // 1. User starts claude from normal shell prompt
+        state.process_output(b"panda@pop-os:~$ claude\r\n");
+
+        // 2. Claude enters alternate screen and draws its TUI
+        state.process_output(b"\x1b[?1049h\x1b[HClaude Code v2.1.332\r\n> hello\r\n\x1b[10;1HStatus bar");
+
+        // 3. Client reattaches while Claude is active
+        let snap = state.snapshot_for_attach();
+        let mut client = vt100::Parser::new(24, 80, 100);
+        client.process(&snap);
+
+        assert!(
+            client.screen().alternate_screen(),
+            "client must be in alternate screen after reattach"
+        );
+        assert!(client.screen().contents().contains("Claude Code v2.1.332"));
+
+        // 4. User runs /exit -> Claude leaves alternate screen and prints resume command
+        let exit_seq = b"\x1b[?1049lResume this session with:\r\nclaude --resume abc-123\r\npanda@pop-os:~$ ";
+        state.process_output(exit_seq);
+        client.process(exit_seq);
+
+        assert!(
+            !client.screen().alternate_screen(),
+            "client must return to normal screen after exit"
+        );
+        let contents = client.screen().contents();
+        assert!(contents.contains("Resume this session with:"));
+        assert!(contents.contains("claude --resume abc-123"));
+        assert!(contents.contains("panda@pop-os:~$"));
+        assert!(
+            !contents.contains("v2.1.332") && !contents.contains("Status bar"),
+            "stale alt-screen TUI leaked onto normal screen: {contents:?}"
+        );
+
+        // 5. Reattaching *after* Claude exited should also stay completely clean
+        let post_exit_snap = state.snapshot_for_attach();
+        let mut client2 = vt100::Parser::new(24, 80, 100);
+        client2.process(&post_exit_snap);
+        let contents2 = client2.screen().contents();
+        assert!(!client2.screen().alternate_screen());
+        assert!(contents2.contains("Resume this session with:"));
+        assert!(
+            !contents2.contains("v2.1.332") && !contents2.contains("Status bar"),
+            "stale alt-screen TUI leaked into post-exit snapshot: {contents2:?}"
+        );
     }
 }
