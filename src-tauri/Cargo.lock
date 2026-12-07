@@ -3290,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "tabmux"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "serde",
@@ -3304,7 +3304,7 @@ dependencies = [
 
 [[package]]
 name = "tabmux-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dirs 5.0.1",
  "serde",
