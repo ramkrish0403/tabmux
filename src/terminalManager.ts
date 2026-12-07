@@ -225,16 +225,19 @@ export class TerminalManager {
 
       // Copy selection
       if (mod && key === "c" && term.hasSelection()) {
+        ev.preventDefault();
         void navigator.clipboard.writeText(term.getSelection());
         term.clearSelection();
         return false;
       }
 
-      // Paste clipboard
+      // Paste clipboard (preventDefault stops WebKitGTK/WKWebView's native double-paste,
+      // and term.paste() preserves bracketed paste for multi-line prompts in CLIs/TUIs).
       if (mod && key === "v") {
+        ev.preventDefault();
         void navigator.clipboard.readText().then((text) => {
           if (text) {
-            void backend.writeInput(tabId, this.encoder.encode(text));
+            term.paste(text);
           }
         });
         return false;
