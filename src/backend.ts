@@ -63,8 +63,8 @@ export const backend = {
     return invoke<void>("resize_tab", { tabId, cols, rows });
   },
 
-  detachApp(): Promise<void> {
-    return invoke<void>("detach_app");
+  restartUi(): Promise<void> {
+    return invoke<void>("restart_ui");
   },
 
   fullQuit(): Promise<void> {

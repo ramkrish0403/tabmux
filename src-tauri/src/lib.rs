@@ -1,9 +1,10 @@
 mod daemon_client;
 
 use daemon_client::DaemonClient;
+use std::process::Stdio;
 use std::sync::Arc;
 use tabmux_protocol::{ClientRequest, ResponsePayload, ServerEvent, StateSnapshot, TabDto, WorkspaceDto};
-use tauri::{ipc::Channel, AppHandle, State};
+use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tokio::sync::Mutex;
 
 struct AppState {
@@ -11,6 +12,10 @@ struct AppState {
 }
 
 impl AppState {
+    async fn existing_client(&self) -> Option<Arc<DaemonClient>> {
+        self.client.lock().await.as_ref().map(Arc::clone)
+    }
+
     async fn client(&self) -> Result<Arc<DaemonClient>, String> {
         let mut guard = self.client.lock().await;
         if let Some(c) = guard.as_ref() {
@@ -197,9 +202,45 @@ async fn resize_tab(
     )
 }
 
-/// Option 2 (Detach / Restart): exit the GUI while leaving tabmuxd & live shells running.
+/// Resolve the executable path to relaunch, stripping Linux's ` (deleted)` suffix
+/// when the binary on disk has been replaced by an in-place package upgrade.
+fn resolve_relaunch_exe() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("failed to locate current executable: {e}"))?;
+    if let Some(raw) = exe.to_str() {
+        if let Some(cleaned) = raw.strip_suffix(" (deleted)") {
+            let p = std::path::PathBuf::from(cleaned);
+            if p.exists() {
+                return Ok(p);
+            }
+        }
+    }
+    Ok(exe)
+}
+
+/// Option 2 (Restart UI): spawn a fresh GUI instance and exit this one,
+/// leaving tabmuxd and all live shells/agents running untouched.
 #[tauri::command]
-async fn detach_app(app: AppHandle) -> Result<(), String> {
+async fn restart_ui(app: AppHandle) -> Result<(), String> {
+    let exe = resolve_relaunch_exe()?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+
+    cmd.spawn()
+        .map_err(|e| format!("failed to spawn new tabmux window: {e}"))?;
     app.exit(0);
     Ok(())
 }
@@ -207,7 +248,7 @@ async fn detach_app(app: AppHandle) -> Result<(), String> {
 /// Option 1 (Full Quit): snapshot scrollback/cwd/agents, shut down tabmuxd cleanly (0 MB RAM), exit.
 #[tauri::command]
 async fn full_quit(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
-    if let Ok(client) = state.client().await {
+    if let Some(client) = state.existing_client().await {
         let _ = client.request(ClientRequest::Shutdown).await;
     }
     app.exit(0);
@@ -229,6 +270,19 @@ pub fn run() {
         .manage(AppState {
             client: Arc::new(Mutex::new(None)),
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let state = app.state::<AppState>();
+                    if let Some(client) = state.existing_client().await {
+                        let _ = client.request(ClientRequest::Shutdown).await;
+                    }
+                    app.exit(0);
+                });
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             connect_stream,
             attach_tab,
@@ -243,7 +297,7 @@ pub fn run() {
             restart_tab,
             write_input,
             resize_tab,
-            detach_app,
+            restart_ui,
             full_quit,
         ])
         .run(tauri::generate_context!())

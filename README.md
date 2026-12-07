@@ -6,8 +6,8 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 - **Vertical renameable workspaces** in a sleek left sidebar — each workspace displays its name and its currently selected tab.
 - **Horizontal renameable tabs** along the top bar for the active workspace (one terminal per tab, inheriting the active tab's working directory).
 - **Low RAM architecture:**
-  - **Detach / Restart (Close Window):** Exits the GUI (~60 MB webview freed) while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive. Reopening `tabmux` reattaches instantly with clean `vt100` screen replay + `SIGWINCH` repaint.
-  - **Full Quit (`Ctrl+Shift+Q` / `Cmd+Q` or `Quit All`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
+  - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
+  - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
 - **Clean coding-agent session restore:** Automatically detects and restores **`claude`**, **`codex`**, **`agy`**, and **`pi`** sessions (`claude --continue`, `codex resume --last`, `agy --continue`, `pi --continue`, or explicit session IDs) after a Full Quit or OS reboot. Configurable in `~/.config/tabmux/config.json`.
 
 ## Shortcuts
@@ -25,8 +25,8 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 | Prev / Next tab | `Ctrl+Shift+Tab` / `Ctrl+Tab` | `Ctrl+Shift+Tab` / `Ctrl+Tab` |
 | Copy / Paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` |
 | Font zoom | `Ctrl` + `+` / `-` / `0` | `Cmd` + `+` / `-` / `0` |
-| **Detach (keep shells running)** | Close window (`×`) | Close window (`×`) |
-| **Full Quit (save & stop all)** | `Ctrl+Shift+Q` or **Quit All** | `Cmd+Q` or **Quit All** |
+| **Restart UI (keep shells live)** | **Restart** button | **Restart** button |
+| **Full Quit (save & stop all)** | Close window (`×`) or `Ctrl+Shift+Q` | Close window (`×`) or `Cmd+Q` |
 
 ## Prerequisites
 

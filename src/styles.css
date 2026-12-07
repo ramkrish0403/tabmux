@@ -206,9 +206,13 @@ body,
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
-  padding: 6px 8px;
+  padding: 6px 9px;
   border-radius: 7px;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
 }
 
@@ -221,9 +225,9 @@ body,
   color: var(--text-primary);
 }
 
-.footer-btn.danger:hover {
-  border-color: rgba(243, 139, 168, 0.35);
-  color: var(--danger);
+.footer-btn.restart:hover {
+  border-color: rgba(86, 212, 221, 0.35);
+  color: var(--accent);
 }
 
 /* --- Main Right Pane --- */

@@ -45,10 +45,13 @@ export class TabmuxApp {
           <div class="workspace-list" id="workspace-list"></div>
           <div class="sidebar-footer">
             <button class="footer-btn primary" id="btn-new-ws" title="New Workspace (${this.isMac ? "⌘⇧N" : "Ctrl+Shift+N"})">
-              <span>+ New Workspace</span>
+              <span>+ Workspace</span>
             </button>
-            <button class="footer-btn danger" id="btn-full-quit" title="Save sessions & stop all background shells (0 MB RAM). Closing the window instead detaches and keeps shells alive.">
-              <span>Quit All</span>
+            <button class="footer-btn restart" id="btn-restart" title="Restart UI while keeping all live shells & agents running (closing the window saves & stops everything)">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v3h-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>Restart</span>
             </button>
           </div>
         </aside>
@@ -338,8 +341,8 @@ export class TabmuxApp {
       const ws = getActiveWorkspace(this.state);
       if (ws) void backend.createTab(ws.id);
     });
-    this.root.querySelector("#btn-full-quit")?.addEventListener("click", () => {
-      void backend.fullQuit();
+    this.root.querySelector("#btn-restart")?.addEventListener("click", () => {
+      void backend.restartUi();
     });
   }
 
