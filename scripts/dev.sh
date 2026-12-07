@@ -7,5 +7,9 @@ cd "$ROOT_DIR"
 echo "Building tabmuxd daemon (release)..."
 cargo build --release -p tabmuxd
 
+TARGET_TRIPLE="$(rustc -vV | awk '/host:/ { print $2 }')"
+mkdir -p src-tauri/binaries
+cp target/release/tabmuxd "src-tauri/binaries/tabmuxd-${TARGET_TRIPLE}"
+
 echo "Starting tabmux in dev mode..."
 exec npm run tauri dev
