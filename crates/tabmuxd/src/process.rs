@@ -247,7 +247,9 @@ fn read_macos_cwd(pid: u32) -> Option<String> {
     if ret <= 0 {
         return None;
     }
-    let cstr = unsafe { std::ffi::CStr::from_ptr(vinfo.pvi_cdir.vip_path.as_ptr()) };
+    let cstr = unsafe {
+        std::ffi::CStr::from_ptr(vinfo.pvi_cdir.vip_path.as_ptr().cast::<libc::c_char>())
+    };
     cstr.to_str().ok().filter(|s| !s.is_empty()).map(str::to_string)
 }
 
