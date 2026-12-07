@@ -1,0 +1,22 @@
+[package]
+name = "tabmuxd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dirs = "5"
+libc = "0.2"
+portable-pty = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tabmux-protocol = { path = "../tabmux-protocol" }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+vt100 = "0.15"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,262 @@
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { backend } from "./backend";
+import { isMacPlatform } from "./state";
+
+const DEFAULT_FONT_SIZE = 13.5;
+const MIN_FONT_SIZE = 9;
+const MAX_FONT_SIZE = 24;
+
+interface ManagedTerminal {
+  term: Terminal;
+  fit: FitAddon;
+  container: HTMLDivElement;
+  attached: boolean;
+  exited: boolean;
+}
+
+const THEME = {
+  background: "#14151c",
+  foreground: "#d7dce8",
+  cursor: "#56d4dd",
+  cursorAccent: "#14151c",
+  selectionBackground: "rgba(86, 212, 221, 0.24)",
+  black: "#1b1d26",
+  red: "#f38ba8",
+  green: "#a6e3a1",
+  yellow: "#f9e2af",
+  blue: "#89b4fa",
+  magenta: "#cba6f7",
+  cyan: "#56d4dd",
+  white: "#bac2de",
+  brightBlack: "#585b70",
+  brightRed: "#f38ba8",
+  brightGreen: "#a6e3a1",
+  brightYellow: "#f9e2af",
+  brightBlue: "#89b4fa",
+  brightMagenta: "#cba6f7",
+  brightCyan: "#89dceb",
+  brightWhite: "#f5f7ff",
+};
+
+export class TerminalManager {
+  private readonly host: HTMLElement;
+  private readonly terminals = new Map<string, ManagedTerminal>();
+  private readonly encoder = new TextEncoder();
+  private readonly isMac = isMacPlatform();
+  private activeTabId: string | null = null;
+  private fontSize = DEFAULT_FONT_SIZE;
+  private resizeObserver: ResizeObserver;
+  private resizeTimer: number | null = null;
+
+  constructor(host: HTMLElement) {
+    this.host = host;
+    this.resizeObserver = new ResizeObserver(() => {
+      this.scheduleFitActive();
+    });
+    this.resizeObserver.observe(this.host);
+  }
+
+  public async showTab(tabId: string): Promise<void> {
+    this.activeTabId = tabId;
+    let entry = this.terminals.get(tabId);
+    if (!entry) {
+      entry = this.createTerminal(tabId);
+      this.terminals.set(tabId, entry);
+    }
+
+    for (const [id, item] of this.terminals) {
+      item.container.classList.toggle("active", id === tabId);
+    }
+
+    if (!entry.attached) {
+      entry.attached = true;
+      try {
+        const snapshot = await backend.attachTab(tabId);
+        if (snapshot.length > 0) {
+          entry.term.write(new Uint8Array(snapshot));
+        }
+      } catch (err) {
+        entry.term.writeln(`\r\n\x1b[31m[tabmux] attach error: ${String(err)}\x1b[0m`);
+      }
+    }
+
+    requestAnimationFrame(() => {
+      this.fitTab(tabId);
+      entry?.term.focus();
+    });
+  }
+
+  public writeOutput(tabId: string, bytes: Uint8Array): void {
+    const entry = this.terminals.get(tabId);
+    if (!entry || !entry.attached) return;
+    entry.term.write(bytes);
+  }
+
+  public markExited(tabId: string, code: number): void {
+    const entry = this.terminals.get(tabId);
+    if (!entry) return;
+    entry.exited = true;
+    entry.term.writeln(
+      `\r\n\x1b[2m[tabmux] process exited (${code}) — press Enter to restart shell\x1b[0m`,
+    );
+  }
+
+  public markRestarted(tabId: string): void {
+    const entry = this.terminals.get(tabId);
+    if (!entry) return;
+    entry.exited = false;
+    entry.term.clear();
+    entry.term.focus();
+  }
+
+  public pruneRemovedTabs(liveIds: Set<string>): void {
+    for (const [id, entry] of this.terminals) {
+      if (!liveIds.has(id)) {
+        entry.term.dispose();
+        entry.container.remove();
+        this.terminals.delete(id);
+      }
+    }
+  }
+
+  public adjustFontSize(delta: number | "reset"): void {
+    this.fontSize =
+      delta === "reset"
+        ? DEFAULT_FONT_SIZE
+        : Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, this.fontSize + delta));
+
+    for (const entry of this.terminals.values()) {
+      entry.term.options.fontSize = this.fontSize;
+    }
+    this.scheduleFitActive();
+  }
+
+  public focusActive(): void {
+    if (!this.activeTabId) return;
+    this.terminals.get(this.activeTabId)?.term.focus();
+  }
+
+  public scheduleFitActive(): void {
+    if (this.resizeTimer !== null) {
+      window.clearTimeout(this.resizeTimer);
+    }
+    this.resizeTimer = window.setTimeout(() => {
+      this.resizeTimer = null;
+      if (this.activeTabId) {
+        this.fitTab(this.activeTabId);
+      }
+    }, 30);
+  }
+
+  private fitTab(tabId: string): void {
+    const entry = this.terminals.get(tabId);
+    if (!entry || !entry.container.classList.contains("active")) return;
+    if (entry.container.clientWidth === 0 || entry.container.clientHeight === 0) return;
+
+    try {
+      entry.fit.fit();
+      const { cols, rows } = entry.term;
+      if (cols >= 10 && rows >= 4) {
+        void backend.resizeTab(tabId, cols, rows);
+      }
+    } catch {
+      // Ignore transient layout measurements while hidden
+    }
+  }
+
+  private createTerminal(tabId: string): ManagedTerminal {
+    const container = document.createElement("div");
+    container.className = "term-surface";
+    this.host.appendChild(container);
+
+    const term = new Terminal({
+      cursorBlink: true,
+      cursorStyle: "bar",
+      fontFamily:
+        '"Fira Mono", "SF Mono", "JetBrains Mono", Menlo, Monaco, "DejaVu Sans Mono", monospace',
+      fontSize: this.fontSize,
+      lineHeight: 1.24,
+      scrollback: 5000,
+      allowProposedApi: true,
+      theme: THEME,
+    });
+
+    const fit = new FitAddon();
+    term.loadAddon(fit);
+    term.loadAddon(new WebLinksAddon());
+    const unicode = new Unicode11Addon();
+    term.loadAddon(unicode);
+    term.unicode.activeVersion = "11";
+
+    term.open(container);
+
+    const entry: ManagedTerminal = {
+      term,
+      fit,
+      container,
+      attached: false,
+      exited: false,
+    };
+
+    // Intercept copy/paste & app-level shortcuts before xterm swallows them.
+    term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
+      if (ev.type !== "keydown") return true;
+      const mod = this.isMac ? ev.metaKey : ev.ctrlKey && ev.shiftKey;
+      const key = ev.key.toLowerCase();
+
+      // Copy selection
+      if (mod && key === "c" && term.hasSelection()) {
+        void navigator.clipboard.writeText(term.getSelection());
+        term.clearSelection();
+        return false;
+      }
+
+      // Paste clipboard
+      if (mod && key === "v") {
+        void navigator.clipboard.readText().then((text) => {
+          if (text) {
+            void backend.writeInput(tabId, this.encoder.encode(text));
+          }
+        });
+        return false;
+      }
+
+      // Let global app shortcuts bubble to window keydown listener
+      if (
+        (mod && ["t", "w", "n", "q", "b", "r", "e"].includes(key)) ||
+        (ev.ctrlKey && ev.key === "Tab") ||
+        (ev.altKey && ev.key >= "1" && ev.key <= "9") ||
+        ((this.isMac ? ev.metaKey : ev.ctrlKey) && ["=", "+", "-", "0"].includes(ev.key))
+      ) {
+        return false;
+      }
+
+      return true;
+    });
+
+    term.onData((data) => {
+      if (entry.exited) {
+        if (data === "\r" || data === "\n") {
+          entry.exited = false;
+          void backend.restartTab(tabId).then(() => this.markRestarted(tabId));
+        }
+        return;
+      }
+      void backend.writeInput(tabId, this.encoder.encode(data));
+    });
+
+    term.onBinary((data) => {
+      if (entry.exited) return;
+      const bytes = new Uint8Array(data.length);
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.charCodeAt(i) & 0xff;
+      }
+      void backend.writeInput(tabId, bytes);
+    });
+
+    return entry;
+  }
+}
