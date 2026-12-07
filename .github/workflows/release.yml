@@ -1,0 +1,76 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            args: --bundles deb,rpm,appimage
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles dmg
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles dmg
+
+    runs-on: ${{ matrix.platform }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev patchelf
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build and stage tabmuxd sidecar (${{ matrix.target }})
+        run: |
+          cargo build --release -p tabmuxd --target ${{ matrix.target }}
+          mkdir -p src-tauri/binaries
+          cp "target/${{ matrix.target }}/release/tabmuxd" "src-tauri/binaries/tabmuxd-${{ matrix.target }}"
+
+      - name: Build and upload Tauri release artifacts
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: "tabmux ${{ github.ref_name }}"
+          releaseBody: |
+            ## tabmux ${{ github.ref_name }}
+
+            Lightweight terminal multiplexer with vertical workspaces, horizontal tabs, live UI restarts, and coding-agent session restore (`claude`, `codex`, `agy`, `pi`).
+
+            ### Install
+            - **Ubuntu / Pop!_OS / Debian:** Download `.deb` and run `sudo apt install ./tabmux_*.deb`
+            - **Fedora / RHEL:** Download `.rpm` and run `sudo dnf install ./tabmux-*.rpm`
+            - **Any Linux:** Download `.AppImage`, `chmod +x`, and run
+            - **macOS (Apple Silicon = `aarch64`, Intel = `x64`):** Download `.dmg`, drag `tabmux.app` to Applications, then run `xattr -cr /Applications/tabmux.app` once (unsigned build)
+          releaseDraft: false
+          prerelease: false
+          args: ${{ matrix.args }}

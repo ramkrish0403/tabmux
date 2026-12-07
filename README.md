@@ -10,6 +10,33 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
 - **Clean coding-agent session restore:** Automatically detects and restores **`claude`**, **`codex`**, **`agy`**, and **`pi`** sessions (`claude --continue`, `codex resume --last`, `agy --continue`, `pi --continue`, or explicit session IDs) after a Full Quit or OS reboot. Configurable in `~/.config/tabmux/config.json`.
 
+## Install (Prebuilt Binaries)
+
+Download the latest release from [**GitHub Releases**](https://github.com/ramkrish0403/tabmux/releases/latest):
+
+### Ubuntu / Pop!_OS / Debian
+```bash
+sudo apt install ./tabmux_*_amd64.deb
+```
+
+### Fedora / RHEL
+```bash
+sudo dnf install ./tabmux-*.x86_64.rpm
+```
+
+### Any Linux (AppImage)
+```bash
+chmod +x tabmux_*_amd64.AppImage
+./tabmux_*_amd64.AppImage
+```
+
+### macOS (Apple Silicon & Intel)
+1. Download the `.dmg` (`aarch64` for M1/M2/M3/M4, `x64` for Intel) and drag **tabmux.app** to **Applications**.
+2. Since release builds are not yet notarized with an Apple Developer certificate, clear macOS quarantine once before launching:
+   ```bash
+   xattr -cr /Applications/tabmux.app
+   ```
+
 ## Shortcuts
 
 | Action | Linux | macOS |
@@ -28,45 +55,28 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 | **Restart UI (keep shells live)** | **Restart** button | **Restart** button |
 | **Full Quit (save & stop all)** | Close window (`×`) or `Ctrl+Shift+Q` | Close window (`×`) or `Cmd+Q` |
 
-## Prerequisites
+## Build from Source
 
-### Linux (Ubuntu / Pop!_OS / Debian)
+### Prerequisites
+- **Linux (Ubuntu / Pop!_OS / Debian):**
+  ```bash
+  sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev patchelf
+  ```
+- **macOS:** `xcode-select --install`
+- **Rust** (`rustup.rs`) and **Node.js 20+**
+
+### Run & Package
 ```bash
-sudo apt install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libssl-dev patchelf
-```
-
-### macOS
-```bash
-xcode-select --install
-```
-
-Plus **Rust** (`rustup.rs`) and **Node.js 20+**.
-
-## Development & Build
-
-```bash
-# 1. Install frontend dependencies
 npm install
-
-# 2. Build the tabmuxd daemon
-cargo build --release -p tabmuxd
-
-# 3. Run in dev mode
-npm run tauri dev
-
-# 4. Build native installer (.deb / .AppImage on Linux, .dmg / .app on macOS)
-npm run tauri build
+./scripts/dev.sh           # run in dev mode
+./scripts/build-release.sh # build native release installers
 ```
 
 ## Testing
-
 ```bash
-# Rust unit + real-PTY daemon integration tests
-cargo test
-
-# Frontend unit tests & TypeScript typecheck
-npm test
-npm run build
+cargo test    # Rust unit + real-PTY daemon integration tests
+npm test      # Frontend unit tests
+npm run build # TypeScript typecheck & Vite production build
 ```
 
 ## License
