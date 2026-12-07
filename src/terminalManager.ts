@@ -15,6 +15,8 @@ interface ManagedTerminal {
   container: HTMLDivElement;
   attached: boolean;
   exited: boolean;
+  lastCols: number;
+  lastRows: number;
 }
 
 const THEME = {
@@ -72,6 +74,10 @@ export class TerminalManager {
     }
 
     if (!entry.attached) {
+      // Fit xterm.js and sync the PTY size BEFORE requesting the attach snapshot
+      // so full-screen TUIs (htop, claude, vim) never render a wide frame into 80x24.
+      await this.fitTabAndSync(tabId, true);
+
       try {
         const snapshot = await backend.attachTab(tabId);
         entry.term.reset();
@@ -86,7 +92,7 @@ export class TerminalManager {
     }
 
     requestAnimationFrame(() => {
-      this.fitTab(tabId);
+      void this.fitTabAndSync(tabId, false);
       entry?.term.focus();
     });
   }
@@ -148,12 +154,12 @@ export class TerminalManager {
     this.resizeTimer = window.setTimeout(() => {
       this.resizeTimer = null;
       if (this.activeTabId) {
-        this.fitTab(this.activeTabId);
+        void this.fitTabAndSync(this.activeTabId, false);
       }
     }, 30);
   }
 
-  private fitTab(tabId: string): void {
+  private async fitTabAndSync(tabId: string, forceResize: boolean): Promise<void> {
     const entry = this.terminals.get(tabId);
     if (!entry || !entry.container.classList.contains("active")) return;
     if (entry.container.clientWidth === 0 || entry.container.clientHeight === 0) return;
@@ -161,8 +167,14 @@ export class TerminalManager {
     try {
       entry.fit.fit();
       const { cols, rows } = entry.term;
-      if (cols >= 10 && rows >= 4) {
-        void backend.resizeTab(tabId, cols, rows);
+      if (
+        cols >= 10 &&
+        rows >= 4 &&
+        (forceResize || cols !== entry.lastCols || rows !== entry.lastRows)
+      ) {
+        entry.lastCols = cols;
+        entry.lastRows = rows;
+        await backend.resizeTab(tabId, cols, rows);
       }
     } catch {
       // Ignore transient layout measurements while hidden
@@ -201,6 +213,8 @@ export class TerminalManager {
       container,
       attached: false,
       exited: false,
+      lastCols: 0,
+      lastRows: 0,
     };
 
     // Intercept copy/paste & app-level shortcuts before xterm swallows them.

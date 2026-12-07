@@ -374,8 +374,15 @@ impl PtySession {
                 pixel_height: 0,
             })
             .map_err(|e| format!("pty resize failed: {e}"))?;
-        if let Ok(mut guard) = self.state.lock() {
+        let in_alt = if let Ok(mut guard) = self.state.lock() {
             guard.resize(cols, rows);
+            guard.parser.screen().alternate_screen()
+        } else {
+            false
+        };
+        if in_alt {
+            // Linux skips SIGWINCH when TIOCSWINSZ has unchanged dimensions; force a repaint.
+            self.send_sigwinch();
         }
         Ok(())
     }

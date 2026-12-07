@@ -33,6 +33,8 @@ pub struct SessionManager {
     data_dir: PathBuf,
     workspace_counter: usize,
     tab_counter: usize,
+    last_cols: u16,
+    last_rows: u16,
 }
 
 impl SessionManager {
@@ -50,6 +52,8 @@ impl SessionManager {
             data_dir,
             workspace_counter: 0,
             tab_counter: 0,
+            last_cols: 120,
+            last_rows: 34,
         };
 
         if let Some(saved) = load_session(&mgr.data_dir) {
@@ -101,8 +105,8 @@ impl SessionManager {
                 match PtySession::spawn(
                     ptab.id.clone(),
                     &cwd,
-                    100,
-                    30,
+                    self.last_cols,
+                    self.last_rows,
                     Some(&ptab.scrollback),
                     notice.as_deref(),
                     resume_cmd,
@@ -209,8 +213,8 @@ impl SessionManager {
         let pty = PtySession::spawn(
             tab_id.clone(),
             &resolved_cwd,
-            100,
-            30,
+            self.last_cols,
+            self.last_rows,
             None,
             notice.as_deref(),
             None,
@@ -330,8 +334,8 @@ impl SessionManager {
         let pty = PtySession::spawn(
             tab_id.clone(),
             &resolved_cwd,
-            100,
-            30,
+            self.last_cols,
+            self.last_rows,
             None,
             notice.as_deref(),
             None,
@@ -424,6 +428,8 @@ impl SessionManager {
 
     pub fn restart_tab(&mut self, tab_id: &str) -> Result<(), String> {
         let events = self.events.clone();
+        let cols = self.last_cols;
+        let rows = self.last_rows;
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
@@ -432,8 +438,8 @@ impl SessionManager {
         tab.pty = PtySession::spawn(
             tab.id.clone(),
             &cwd,
-            100,
-            30,
+            cols,
+            rows,
             None,
             notice.as_deref(),
             None,
@@ -453,6 +459,8 @@ impl SessionManager {
     }
 
     pub fn resize_tab(&mut self, tab_id: &str, cols: u16, rows: u16) -> Result<(), String> {
+        self.last_cols = cols.max(10);
+        self.last_rows = rows.max(4);
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
