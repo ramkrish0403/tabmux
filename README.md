@@ -37,6 +37,13 @@ chmod +x tabmux_*_amd64.AppImage
    xattr -cr /Applications/tabmux.app
    ```
 
+## Updating
+Once installed, update to the latest GitHub Release anytime with:
+```bash
+tabmux update          # download and install latest release
+tabmux update --check  # check for updates without installing
+```
+
 ## Shortcuts
 
 | Action | Linux | macOS |

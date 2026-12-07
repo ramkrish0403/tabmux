@@ -1,4 +1,5 @@
 mod daemon_client;
+pub mod update;
 
 use daemon_client::DaemonClient;
 use std::process::Stdio;
