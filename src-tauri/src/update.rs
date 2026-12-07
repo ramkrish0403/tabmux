@@ -1,9 +1,31 @@
 use serde::Deserialize;
+use std::io::{self, IsTerminal, Read, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
+use tabmux_protocol::{default_socket_path, ClientRequest, RequestEnvelope};
 
 pub const REPO: &str = "ramkrish0403/tabmux";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UpdateOptions {
+    pub check_only: bool,
+    pub restart: bool,
+}
+
+pub fn parse_update_args(args: &[String]) -> UpdateOptions {
+    let mut opts = UpdateOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "--check" => opts.check_only = true,
+            "--restart" | "-r" => opts.restart = true,
+            _ => {}
+        }
+    }
+    opts
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReleaseAsset {
@@ -39,7 +61,10 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
 pub fn is_newer(remote_tag: &str, current_version: &str) -> bool {
     match (parse_semver(remote_tag), parse_semver(current_version)) {
         (Some(remote), Some(current)) => remote > current,
-        _ => remote_tag.trim().trim_start_matches('v') != current_version.trim().trim_start_matches('v'),
+        _ => {
+            remote_tag.trim().trim_start_matches('v')
+                != current_version.trim().trim_start_matches('v')
+        }
     }
 }
 
@@ -162,7 +187,7 @@ fn download_file(url: &str, dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn run_update(check_only: bool) -> Result<(), String> {
+pub fn run_update(opts: UpdateOptions) -> Result<(), String> {
     println!("Current version: v{CURRENT_VERSION}");
     println!("Checking GitHub Releases ({REPO})...");
 
@@ -173,7 +198,7 @@ pub fn run_update(check_only: bool) -> Result<(), String> {
     }
 
     println!("Update available: v{CURRENT_VERSION} -> {}", release.tag_name);
-    if check_only {
+    if opts.check_only {
         println!("Run `tabmux update` to install {}.", release.tag_name);
         return Ok(());
     }
@@ -201,8 +226,152 @@ pub fn run_update(check_only: bool) -> Result<(), String> {
     install_result?;
 
     println!("\nUpdated tabmux to {}!", release.tag_name);
-    println!("Tip: click Restart inside tabmux for UI updates, or close (x) and reopen to also reload tabmuxd.");
+
+    let daemon_running = is_daemon_running(&default_socket_path());
+    if daemon_running {
+        let should_restart = if opts.restart {
+            true
+        } else {
+            prompt_restart()?
+        };
+
+        if should_restart {
+            println!("Restarting tabmuxd and relaunching tabmux...");
+            spawn_detached_finish_restart()?;
+            return Ok(());
+        }
+    }
+
+    println!("Tip: click Restart inside tabmux for UI-only updates, or close (x) and reopen to also reload tabmuxd.");
     Ok(())
+}
+
+fn is_daemon_running(socket_path: &Path) -> bool {
+    UnixStream::connect(socket_path).is_ok()
+}
+
+fn prompt_restart() -> Result<bool, String> {
+    if !io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    print!(
+        "Restart tabmux & tabmuxd now? (saves & resumes claude/codex/agy/pi; stops other live shells) [y/N]: "
+    );
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    io::stdin()
+        .read_line(&mut line)
+        .map_err(|e| format!("failed to read input: {e}"))?;
+    let trimmed = line.trim().to_ascii_lowercase();
+    Ok(trimmed == "y" || trimmed == "yes")
+}
+
+fn resolve_installed_exe() -> Result<PathBuf, String> {
+    if cfg!(target_os = "macos") {
+        let app_bin = PathBuf::from("/Applications/tabmux.app/Contents/MacOS/tabmux");
+        if app_bin.exists() {
+            return Ok(app_bin);
+        }
+    }
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let p = PathBuf::from(appimage);
+        if p.exists() {
+            return Ok(p);
+        }
+    }
+    let exe = std::env::current_exe()
+        .map_err(|e| format!("failed to locate current executable: {e}"))?;
+    if let Some(raw) = exe.to_str() {
+        if let Some(cleaned) = raw.strip_suffix(" (deleted)") {
+            let p = PathBuf::from(cleaned);
+            if p.exists() {
+                return Ok(p);
+            }
+        }
+    }
+    Ok(exe)
+}
+
+fn spawn_detached(exe: &Path, args: &[&str]) -> Result<(), String> {
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+
+    cmd.spawn()
+        .map_err(|e| format!("failed to spawn {}: {e}", exe.display()))?;
+    Ok(())
+}
+
+/// Spawn the newly installed binary detached with `--finish-restart` so that even
+/// when `tabmux update --restart` was run inside a tabmux tab, shutting down the old
+/// `tabmuxd` cannot interrupt the relaunch sequence.
+fn spawn_detached_finish_restart() -> Result<(), String> {
+    let exe = resolve_installed_exe()?;
+    spawn_detached(&exe, &["--finish-restart"])
+}
+
+pub fn send_shutdown_sync(socket_path: &Path) -> Result<(), String> {
+    let mut stream = UnixStream::connect(socket_path)
+        .map_err(|e| format!("could not connect to tabmuxd at {}: {e}", socket_path.display()))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    let env = RequestEnvelope {
+        id: 1,
+        request: ClientRequest::Shutdown,
+    };
+    let payload = serde_json::to_vec(&env).map_err(|e| format!("serialize error: {e}"))?;
+    let len = (payload.len() as u32).to_be_bytes();
+    stream
+        .write_all(&len)
+        .and_then(|_| stream.write_all(&payload))
+        .and_then(|_| stream.flush())
+        .map_err(|e| format!("failed to send Shutdown to tabmuxd: {e}"))?;
+
+    // Wait briefly for the Ok response frame (or EOF as daemon shuts down).
+    let mut hdr = [0u8; 4];
+    if stream.read_exact(&mut hdr).is_ok() {
+        let rlen = u32::from_be_bytes(hdr) as usize;
+        if rlen <= 64 * 1024 {
+            let mut body = vec![0u8; rlen];
+            let _ = stream.read_exact(&mut body);
+        }
+    }
+    Ok(())
+}
+
+/// Internal detached helper invoked by `tabmux update --restart`.
+/// Shuts down the old `tabmuxd` (which saves session.json and closes the old GUI),
+/// waits for the old socket to disappear, and launches the newly installed `tabmux` GUI.
+pub fn finish_restart() -> Result<(), String> {
+    std::thread::sleep(Duration::from_millis(150));
+
+    let sock = default_socket_path();
+    if is_daemon_running(&sock) {
+        let _ = send_shutdown_sync(&sock);
+        for _ in 0..80 {
+            if !sock.exists() || !is_daemon_running(&sock) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    let exe = resolve_installed_exe()?;
+    spawn_detached(&exe, &[])
 }
 
 fn run_interactive(program: &str, args: &[&str]) -> Result<(), String> {
@@ -321,6 +490,32 @@ fn install_macos_dmg(dmg_path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn parses_update_cli_flags() {
+        assert_eq!(
+            parse_update_args(&[]),
+            UpdateOptions {
+                check_only: false,
+                restart: false
+            }
+        );
+        assert_eq!(
+            parse_update_args(&["--check".into()]),
+            UpdateOptions {
+                check_only: true,
+                restart: false
+            }
+        );
+        assert_eq!(
+            parse_update_args(&["--restart".into()]),
+            UpdateOptions {
+                check_only: false,
+                restart: true
+            }
+        );
+    }
 
     #[test]
     fn compares_semver_tags_correctly() {
@@ -386,5 +581,29 @@ mod tests {
                 .name,
             "tabmux_0.1.2_x64.dmg"
         );
+    }
+
+    #[test]
+    fn sends_valid_shutdown_frame_over_unix_socket() {
+        let dir = std::env::temp_dir().join(format!("tabmux-upd-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("test.sock");
+        let _ = std::fs::remove_file(&sock);
+
+        let listener = UnixListener::bind(&sock).unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut hdr = [0u8; 4];
+            stream.read_exact(&mut hdr).unwrap();
+            let len = u32::from_be_bytes(hdr) as usize;
+            let mut body = vec![0u8; len];
+            stream.read_exact(&mut body).unwrap();
+            let env: RequestEnvelope = serde_json::from_slice(&body).unwrap();
+            assert!(matches!(env.request, ClientRequest::Shutdown));
+        });
+
+        send_shutdown_sync(&sock).unwrap();
+        handle.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

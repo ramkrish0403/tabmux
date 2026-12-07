@@ -5,11 +5,12 @@ fn print_help() {
         "tabmux v{ver}\n\
          \n\
          USAGE:\n\
-         \x20 tabmux                  Launch the tabmux terminal window\n\
-         \x20 tabmux update           Download and install the latest GitHub Release\n\
-         \x20 tabmux update --check   Check whether a newer release is available\n\
-         \x20 tabmux --version        Print current version\n\
-         \x20 tabmux --help           Show this help",
+         \x20 tabmux                    Launch the tabmux terminal window\n\
+         \x20 tabmux update             Download and install the latest GitHub Release\n\
+         \x20 tabmux update --restart   Update and restart tabmuxd + GUI automatically\n\
+         \x20 tabmux update --check     Check whether a newer release is available\n\
+         \x20 tabmux --version          Print current version\n\
+         \x20 tabmux --help             Show this help",
         ver = tabmux_lib::update::CURRENT_VERSION
     );
 }
@@ -26,9 +27,16 @@ fn main() {
                 print_help();
                 return;
             }
+            "--finish-restart" => {
+                if let Err(e) = tabmux_lib::update::finish_restart() {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
             "update" => {
-                let check_only = args.iter().skip(1).any(|a| a == "--check");
-                if let Err(e) = tabmux_lib::update::run_update(check_only) {
+                let opts = tabmux_lib::update::parse_update_args(&args[1..]);
+                if let Err(e) = tabmux_lib::update::run_update(opts) {
                     eprintln!("Error: {e}");
                     std::process::exit(1);
                 }

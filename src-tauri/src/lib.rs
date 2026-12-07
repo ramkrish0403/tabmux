@@ -17,12 +17,12 @@ impl AppState {
         self.client.lock().await.as_ref().map(Arc::clone)
     }
 
-    async fn client(&self) -> Result<Arc<DaemonClient>, String> {
+    async fn client(&self, app: &AppHandle) -> Result<Arc<DaemonClient>, String> {
         let mut guard = self.client.lock().await;
         if let Some(c) = guard.as_ref() {
             return Ok(Arc::clone(c));
         }
-        let connected = Arc::new(DaemonClient::connect_or_spawn().await?);
+        let connected = Arc::new(DaemonClient::connect_or_spawn(app.clone()).await?);
         *guard = Some(Arc::clone(&connected));
         Ok(connected)
     }
@@ -30,10 +30,11 @@ impl AppState {
 
 #[tauri::command]
 async fn connect_stream(
+    app: AppHandle,
     state: State<'_, AppState>,
     on_event: Channel<ServerEvent>,
 ) -> Result<StateSnapshot, String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     client.set_event_channel(on_event).await;
     match client.request(ClientRequest::GetState).await? {
         ResponsePayload::State { state } => Ok(state),
@@ -43,8 +44,12 @@ async fn connect_stream(
 }
 
 #[tauri::command]
-async fn attach_tab(state: State<'_, AppState>, tab_id: String) -> Result<Vec<u8>, String> {
-    let client = state.client().await?;
+async fn attach_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<Vec<u8>, String> {
+    let client = state.client(&app).await?;
     match client.request(ClientRequest::AttachTab { tab_id }).await? {
         ResponsePayload::TabSnapshot { data, .. } => Ok(data),
         ResponsePayload::Error { message } => Err(message),
@@ -54,11 +59,12 @@ async fn attach_tab(state: State<'_, AppState>, tab_id: String) -> Result<Vec<u8
 
 #[tauri::command]
 async fn create_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     name: Option<String>,
     cwd: Option<String>,
 ) -> Result<WorkspaceDto, String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     match client
         .request(ClientRequest::CreateWorkspace { name, cwd })
         .await?
@@ -71,11 +77,12 @@ async fn create_workspace(
 
 #[tauri::command]
 async fn rename_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     name: String,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::RenameWorkspace { workspace_id, name })
@@ -85,10 +92,11 @@ async fn rename_workspace(
 
 #[tauri::command]
 async fn close_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::CloseWorkspace { workspace_id })
@@ -98,10 +106,11 @@ async fn close_workspace(
 
 #[tauri::command]
 async fn select_workspace(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::SelectWorkspace { workspace_id })
@@ -111,12 +120,13 @@ async fn select_workspace(
 
 #[tauri::command]
 async fn create_tab(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     name: Option<String>,
     cwd: Option<String>,
 ) -> Result<TabDto, String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     match client
         .request(ClientRequest::CreateTab {
             workspace_id,
@@ -133,11 +143,12 @@ async fn create_tab(
 
 #[tauri::command]
 async fn rename_tab(
+    app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
     name: String,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::RenameTab { tab_id, name })
@@ -146,18 +157,23 @@ async fn rename_tab(
 }
 
 #[tauri::command]
-async fn close_tab(state: State<'_, AppState>, tab_id: String) -> Result<(), String> {
-    let client = state.client().await?;
+async fn close_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
     expect_ok(client.request(ClientRequest::CloseTab { tab_id }).await?)
 }
 
 #[tauri::command]
 async fn select_tab(
+    app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: String,
     tab_id: String,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::SelectTab {
@@ -169,18 +185,23 @@ async fn select_tab(
 }
 
 #[tauri::command]
-async fn restart_tab(state: State<'_, AppState>, tab_id: String) -> Result<(), String> {
-    let client = state.client().await?;
+async fn restart_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
     expect_ok(client.request(ClientRequest::RestartTab { tab_id }).await?)
 }
 
 #[tauri::command]
 async fn write_input(
+    app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
     data: Vec<u8>,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::WriteInput { tab_id, data })
@@ -190,12 +211,13 @@ async fn write_input(
 
 #[tauri::command]
 async fn resize_tab(
+    app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
-    let client = state.client().await?;
+    let client = state.client(&app).await?;
     expect_ok(
         client
             .request(ClientRequest::ResizeTab { tab_id, cols, rows })

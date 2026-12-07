@@ -40,8 +40,9 @@ chmod +x tabmux_*_amd64.AppImage
 ## Updating
 Once installed, update to the latest GitHub Release anytime with:
 ```bash
-tabmux update          # download and install latest release
-tabmux update --check  # check for updates without installing
+tabmux update            # download and install latest release (prompts to restart if running)
+tabmux update --restart  # update and restart tabmuxd + GUI automatically
+tabmux update --check    # check for updates without installing
 ```
 
 ## Shortcuts

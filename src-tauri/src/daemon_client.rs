@@ -21,7 +21,7 @@ pub struct DaemonClient {
 }
 
 impl DaemonClient {
-    pub async fn connect_or_spawn() -> Result<Self, String> {
+    pub async fn connect_or_spawn(app: tauri::AppHandle) -> Result<Self, String> {
         let socket_path = default_socket_path();
 
         let stream = match UnixStream::connect(&socket_path).await {
@@ -79,6 +79,9 @@ impl DaemonClient {
                     }
                 }
             }
+            // Daemon closed the socket (e.g. external `tabmux update --restart`); exit cleanly
+            // so the old GUI window does not linger disconnected.
+            app.exit(0);
         });
 
         Ok(Self {
