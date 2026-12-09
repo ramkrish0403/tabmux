@@ -15,6 +15,15 @@ pub enum ProtocolError {
     FrameTooLarge(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabKind {
+    #[default]
+    Terminal,
+    Markdown,
+    Html,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectedAgent {
     pub tool: String,
@@ -27,6 +36,10 @@ pub struct TabDto {
     pub id: String,
     pub name: String,
     pub cwd: String,
+    #[serde(default)]
+    pub kind: TabKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exited_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +94,16 @@ pub enum ClientRequest {
         workspace_id: String,
         name: Option<String>,
         cwd: Option<String>,
+    },
+    OpenPreviewTab {
+        #[serde(default)]
+        workspace_id: Option<String>,
+        #[serde(default)]
+        source_tab_id: Option<String>,
+        file_path: String,
+        kind: TabKind,
+        #[serde(default)]
+        name: Option<String>,
     },
     RenameTab {
         tab_id: String,

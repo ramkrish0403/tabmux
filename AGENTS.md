@@ -8,13 +8,13 @@ Guidance for coding agents working in the `tabmux` repository.
 
 Core UI scope is intentionally minimal:
 - Left vertical sidebar of renameable **workspaces** (each showing its name and currently selected tab).
-- Top horizontal bar of renameable **tabs** for the active workspace (one terminal per tab, no split panes).
+- Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs + read-only Markdown/HTML preview tabs, no split panes).
 
 ## Repository Layout
 
 - `crates/tabmux-protocol/` — Shared Unix-socket wire protocol (4-byte big-endian length-prefixed JSON frames) and cross-platform socket/config/data path helpers. Pure Rust, zero UI/PTY dependencies.
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
-- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard commands (`lib.rs`), and self-updater CLI (`update.rs`, `main.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
+- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML path resolver + lazy loopback preview server (`preview.rs`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
 - `docs/superpowers/specs/` — Architecture & design specs.
 - `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri.
@@ -55,6 +55,10 @@ Preserve these behaviors when modifying the codebase:
    - Guard OS-specific code cleanly with `#[cfg(target_os = "linux")]` / `#[cfg(target_os = "macos")]`.
    - On macOS, `libc::vnode_info_path::vip_path` is typed as `[[c_char; 32]; 32]`; always `.cast::<libc::c_char>()` before passing to `CStr::from_ptr`.
    - Maintain platform-adapted keyboard shortcuts (`Cmd` on macOS, `Ctrl+Shift` on Linux).
+6. **Read-only preview tab isolation (`src-tauri/src/preview.rs`, `src/previewManager.ts`, `src/markdown.ts`):**
+   - Preview tabs (`TabKind::Markdown`, `TabKind::Html`) spawn zero PTYs in `tabmuxd`, deduplicate per workspace, insert right beside the invoking tab, and persist across restarts/quits.
+   - `PreviewHttpServer` must start lazily, bind strictly to `127.0.0.1:0`, gate every directory behind a random per-folder token, and reject any canonicalized path outside the registered root directory.
+   - HTML preview iframes must keep `sandbox="allow-scripts"` **without** `allow-same-origin` so previewed pages never gain access to Tauri IPC, and `renderMarkdown()` must escape all raw HTML and reject `javascript:`/`vbscript:`/`data:` link schemes.
 
 ## Release & Versioning Checklist
 

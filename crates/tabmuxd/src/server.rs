@@ -196,6 +196,20 @@ async fn handle_client(
                     }
                     Err(message) => ResponsePayload::Error { message },
                 },
+                ClientRequest::OpenPreviewTab {
+                    workspace_id,
+                    source_tab_id,
+                    file_path,
+                    kind,
+                    name,
+                } => match mgr.open_preview_tab(workspace_id, source_tab_id, file_path, kind, name)
+                {
+                    Ok((workspace_id, tab)) => {
+                        let _ = mgr.save_session();
+                        ResponsePayload::TabCreated { workspace_id, tab }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                },
                 ClientRequest::RenameTab { tab_id, name } => match mgr.rename_tab(&tab_id, name) {
                     Ok(()) => {
                         let _ = mgr.save_session();

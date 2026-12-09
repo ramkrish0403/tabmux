@@ -1,15 +1,22 @@
 mod daemon_client;
+pub mod preview;
 pub mod update;
 
 use daemon_client::DaemonClient;
+use preview::{PreviewFileContent, PreviewHttpServer, ResolvedPreview};
+use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use tabmux_protocol::{ClientRequest, ResponsePayload, ServerEvent, StateSnapshot, TabDto, WorkspaceDto};
+use tabmux_protocol::{
+    ClientRequest, ResponsePayload, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
+};
 use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
 struct AppState {
     client: Arc<Mutex<Option<Arc<DaemonClient>>>>,
+    preview_server: PreviewHttpServer,
 }
 
 impl AppState {
@@ -139,6 +146,85 @@ async fn create_tab(
         ResponsePayload::Error { message } => Err(message),
         _ => Err("unexpected daemon response".into()),
     }
+}
+
+#[tauri::command]
+async fn resolve_preview_paths(
+    base_cwd: String,
+    candidates: Vec<String>,
+) -> Result<Vec<ResolvedPreview>, String> {
+    let mut out = Vec::new();
+    for raw in candidates {
+        if let Some(resolved) = preview::resolve_preview_path(&raw, &base_cwd) {
+            out.push(resolved);
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn open_preview_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+    source_tab_id: Option<String>,
+    raw_path: String,
+    base_cwd: String,
+) -> Result<TabDto, String> {
+    let resolved = preview::resolve_preview_path(&raw_path, &base_cwd)
+        .ok_or_else(|| format!("could not resolve previewable file: {raw_path}"))?;
+    let client = state.client(&app).await?;
+    match client
+        .request(ClientRequest::OpenPreviewTab {
+            workspace_id,
+            source_tab_id,
+            file_path: resolved.canonical_path,
+            kind: resolved.kind,
+            name: Some(resolved.file_name),
+        })
+        .await?
+    {
+        ResponsePayload::TabCreated { tab, .. } => Ok(tab),
+        ResponsePayload::Error { message } => Err(message),
+        _ => Err("unexpected daemon response".into()),
+    }
+}
+
+#[tauri::command]
+async fn read_preview_file(
+    state: State<'_, AppState>,
+    file_path: String,
+) -> Result<PreviewFileContent, String> {
+    let canonical = std::fs::canonicalize(&file_path)
+        .map_err(|e| format!("file not found ({file_path}): {e}"))?;
+    let kind = preview::classify_preview_extension(&canonical)
+        .ok_or_else(|| format!("unsupported file type: {}", canonical.display()))?;
+    let html_url = if kind == TabKind::Html {
+        Some(
+            state
+                .preview_server
+                .register_html_file(Path::new(&canonical))
+                .await?,
+        )
+    } else {
+        None
+    };
+    preview::read_preview_file(&canonical.to_string_lossy(), html_url)
+}
+
+#[tauri::command]
+async fn stat_preview_mtime(file_path: String) -> Result<Option<u64>, String> {
+    Ok(preview::stat_preview_mtime(&file_path))
+}
+
+#[tauri::command]
+async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("only http:// and https:// URLs can be opened externally".into());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("failed to open URL: {e}"))
 }
 
 #[tauri::command]
@@ -363,6 +449,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             client: Arc::new(Mutex::new(None)),
+            preview_server: PreviewHttpServer::new(),
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -385,6 +472,11 @@ pub fn run() {
             close_workspace,
             select_workspace,
             create_tab,
+            resolve_preview_paths,
+            open_preview_tab,
+            read_preview_file,
+            stat_preview_mtime,
+            open_external_url,
             rename_tab,
             close_tab,
             select_tab,

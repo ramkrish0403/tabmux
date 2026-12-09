@@ -5,7 +5,7 @@ use crate::persistence::{
 use crate::pty::PtySession;
 use std::path::{Path, PathBuf};
 use tabmux_protocol::{
-    DetectedAgent, ServerEvent, StateSnapshot, TabDto, WorkspaceDto,
+    DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
 };
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -14,8 +14,10 @@ struct TabEntry {
     id: String,
     name: String,
     cwd: String,
+    kind: TabKind,
+    file_path: Option<String>,
     agent: Option<DetectedAgent>,
-    pty: PtySession,
+    pty: Option<PtySession>,
 }
 
 struct WorkspaceEntry {
@@ -97,6 +99,25 @@ impl SessionManager {
             let mut tabs = Vec::new();
             for ptab in pws.tabs {
                 self.tab_counter += 1;
+                if ptab.kind != TabKind::Terminal {
+                    if let Some(ref fp) = ptab.file_path {
+                        let cwd = Path::new(fp)
+                            .parent()
+                            .and_then(|p| p.to_str())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| ptab.cwd.clone());
+                        tabs.push(TabEntry {
+                            id: ptab.id,
+                            name: ptab.name,
+                            cwd,
+                            kind: ptab.kind,
+                            file_path: ptab.file_path,
+                            agent: None,
+                            pty: None,
+                        });
+                    }
+                    continue;
+                }
                 let (cwd, notice) = Self::resolve_cwd_with_notice(Some(&ptab.cwd));
                 let resume_cmd = ptab
                     .agent
@@ -117,8 +138,10 @@ impl SessionManager {
                             id: ptab.id,
                             name: ptab.name,
                             cwd,
+                            kind: TabKind::Terminal,
+                            file_path: None,
                             agent: ptab.agent,
-                            pty,
+                            pty: Some(pty),
                         });
                     }
                     Err(e) => {
@@ -153,12 +176,14 @@ impl SessionManager {
     pub fn refresh_metadata(&mut self) {
         for ws in &mut self.workspaces {
             for tab in &mut ws.tabs {
-                let info = tab.pty.inspect(&self.config.agent_resume_rules);
-                if let Some(cwd) = info.cwd {
-                    tab.cwd = cwd;
+                if let Some(pty) = &mut tab.pty {
+                    let info = pty.inspect(&self.config.agent_resume_rules);
+                    if let Some(cwd) = info.cwd {
+                        tab.cwd = cwd;
+                    }
+                    tab.agent = info.agent;
+                    let _ = pty.poll_exit_code();
                 }
-                tab.agent = info.agent;
-                let _ = tab.pty.poll_exit_code();
             }
         }
     }
@@ -181,7 +206,9 @@ impl SessionManager {
                             id: t.id.clone(),
                             name: t.name.clone(),
                             cwd: t.cwd.clone(),
-                            exited_code: t.pty.poll_exit_code(),
+                            kind: t.kind,
+                            file_path: t.file_path.clone(),
+                            exited_code: t.pty.as_mut().and_then(|p| p.poll_exit_code()),
                             agent: t.agent.clone(),
                         })
                         .collect(),
@@ -225,8 +252,10 @@ impl SessionManager {
             id: tab_id.clone(),
             name: "shell".into(),
             cwd: resolved_cwd.clone(),
+            kind: TabKind::Terminal,
+            file_path: None,
             agent: None,
-            pty,
+            pty: Some(pty),
         };
 
         let dto = WorkspaceDto {
@@ -237,6 +266,8 @@ impl SessionManager {
                 id: tab_id.clone(),
                 name: tab.name.clone(),
                 cwd: resolved_cwd,
+                kind: TabKind::Terminal,
+                file_path: None,
                 exited_code: None,
                 agent: None,
             }],
@@ -285,7 +316,9 @@ impl SessionManager {
             .ok_or_else(|| format!("workspace not found: {workspace_id}"))?;
         let mut removed = self.workspaces.remove(pos);
         for tab in &mut removed.tabs {
-            tab.pty.graceful_shutdown();
+            if let Some(pty) = &mut tab.pty {
+                pty.graceful_shutdown();
+            }
         }
         if self.workspaces.is_empty() {
             let _ = self.create_workspace(Some("Workspace 1".into()), None);
@@ -346,6 +379,8 @@ impl SessionManager {
             id: tab_id.clone(),
             name: tab_name.clone(),
             cwd: resolved_cwd.clone(),
+            kind: TabKind::Terminal,
+            file_path: None,
             exited_code: None,
             agent: None,
         };
@@ -355,13 +390,125 @@ impl SessionManager {
             id: tab_id.clone(),
             name: tab_name,
             cwd: resolved_cwd,
+            kind: TabKind::Terminal,
+            file_path: None,
             agent: None,
-            pty,
+            pty: Some(pty),
         });
         ws.active_tab_id = Some(tab_id);
         self.active_workspace_id = Some(workspace_id.to_string());
         self.emit_state();
         Ok(dto)
+    }
+
+    pub fn open_preview_tab(
+        &mut self,
+        workspace_id: Option<String>,
+        source_tab_id: Option<String>,
+        file_path: String,
+        kind: TabKind,
+        name: Option<String>,
+    ) -> Result<(String, TabDto), String> {
+        if kind == TabKind::Terminal {
+            return Err("preview tab kind must be markdown or html".into());
+        }
+
+        // Resolve target workspace: explicit workspace_id -> workspace owning source_tab_id -> active workspace -> first workspace.
+        let ws_idx = workspace_id
+            .as_deref()
+            .and_then(|wid| self.workspaces.iter().position(|w| w.id == wid))
+            .or_else(|| {
+                source_tab_id.as_deref().and_then(|tid| {
+                    self.workspaces
+                        .iter()
+                        .position(|w| w.tabs.iter().any(|t| t.id == tid))
+                })
+            })
+            .or_else(|| {
+                self.active_workspace_id
+                    .as_deref()
+                    .and_then(|aid| self.workspaces.iter().position(|w| w.id == aid))
+            })
+            .or_else(|| if self.workspaces.is_empty() { None } else { Some(0) })
+            .ok_or_else(|| "no workspace available".to_string())?;
+
+        // Reuse existing preview tab for the exact same file in this workspace.
+        if let Some(existing) = self.workspaces[ws_idx]
+            .tabs
+            .iter()
+            .find(|t| t.kind == kind && t.file_path.as_deref() == Some(file_path.as_str()))
+        {
+            let ws_id = self.workspaces[ws_idx].id.clone();
+            let dto = TabDto {
+                id: existing.id.clone(),
+                name: existing.name.clone(),
+                cwd: existing.cwd.clone(),
+                kind: existing.kind,
+                file_path: existing.file_path.clone(),
+                exited_code: None,
+                agent: None,
+            };
+            self.workspaces[ws_idx].active_tab_id = Some(dto.id.clone());
+            self.active_workspace_id = Some(ws_id.clone());
+            self.emit_state();
+            return Ok((ws_id, dto));
+        }
+
+        let tab_name = name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .or_else(|| {
+                Path::new(&file_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "preview".into());
+
+        let cwd = Path::new(&file_path)
+            .parent()
+            .and_then(|p| p.to_str())
+            .map(str::to_string)
+            .unwrap_or_else(Self::default_home_dir);
+
+        self.tab_counter += 1;
+        let tab_id = Uuid::new_v4().to_string();
+        let dto = TabDto {
+            id: tab_id.clone(),
+            name: tab_name.clone(),
+            cwd: cwd.clone(),
+            kind,
+            file_path: Some(file_path.clone()),
+            exited_code: None,
+            agent: None,
+        };
+
+        let ws = &mut self.workspaces[ws_idx];
+        let ws_id = ws.id.clone();
+
+        // Insert right beside the source/active tab.
+        let anchor_id = source_tab_id.as_deref().or(ws.active_tab_id.as_deref());
+        let insert_idx = anchor_id
+            .and_then(|aid| ws.tabs.iter().position(|t| t.id == aid))
+            .map(|idx| (idx + 1).min(ws.tabs.len()))
+            .unwrap_or(ws.tabs.len());
+
+        ws.tabs.insert(
+            insert_idx,
+            TabEntry {
+                id: tab_id.clone(),
+                name: tab_name,
+                cwd,
+                kind,
+                file_path: Some(file_path),
+                agent: None,
+                pty: None,
+            },
+        );
+        ws.active_tab_id = Some(tab_id);
+        self.active_workspace_id = Some(ws_id.clone());
+        self.emit_state();
+        Ok((ws_id, dto))
     }
 
     pub fn rename_tab(&mut self, tab_id: &str, name: String) -> Result<(), String> {
@@ -402,7 +549,9 @@ impl SessionManager {
         }
         let (wi, ti) = found.ok_or_else(|| format!("tab not found: {tab_id}"))?;
         let mut removed = self.workspaces[wi].tabs.remove(ti);
-        removed.pty.graceful_shutdown();
+        if let Some(pty) = &mut removed.pty {
+            pty.graceful_shutdown();
+        }
 
         if self.workspaces[wi].tabs.is_empty() {
             if self.workspaces.len() > 1 {
@@ -433,9 +582,14 @@ impl SessionManager {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
-        tab.pty.graceful_shutdown();
+        if tab.kind != TabKind::Terminal {
+            return Ok(());
+        }
+        if let Some(pty) = &mut tab.pty {
+            pty.graceful_shutdown();
+        }
         let (cwd, notice) = Self::resolve_cwd_with_notice(Some(&tab.cwd));
-        tab.pty = PtySession::spawn(
+        tab.pty = Some(PtySession::spawn(
             tab.id.clone(),
             &cwd,
             cols,
@@ -444,7 +598,7 @@ impl SessionManager {
             notice.as_deref(),
             None,
             events,
-        )?;
+        )?);
         tab.cwd = cwd;
         tab.agent = None;
         self.emit_state();
@@ -455,7 +609,10 @@ impl SessionManager {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
-        tab.pty.write(data)
+        match &mut tab.pty {
+            Some(pty) => pty.write(data),
+            None => Ok(()),
+        }
     }
 
     pub fn resize_tab(&mut self, tab_id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -464,14 +621,21 @@ impl SessionManager {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
-        tab.pty.resize(cols, rows)
+        match &mut tab.pty {
+            Some(pty) => pty.resize(cols, rows),
+            None => Ok(()),
+        }
     }
 
     pub fn attach_tab(&mut self, tab_id: &str) -> Result<Vec<u8>, String> {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
-        Ok(tab.pty.snapshot_for_attach())
+        Ok(tab
+            .pty
+            .as_ref()
+            .map(|p| p.snapshot_for_attach())
+            .unwrap_or_default())
     }
 
     pub fn save_session(&mut self) -> Result<(), String> {
@@ -494,7 +658,13 @@ impl SessionManager {
                             id: t.id.clone(),
                             name: t.name.clone(),
                             cwd: t.cwd.clone(),
-                            scrollback: t.pty.snapshot_scrollback_text(max_lines),
+                            kind: t.kind,
+                            file_path: t.file_path.clone(),
+                            scrollback: t
+                                .pty
+                                .as_ref()
+                                .map(|p| p.snapshot_scrollback_text(max_lines))
+                                .unwrap_or_default(),
                             agent: t.agent.clone(),
                         })
                         .collect(),
@@ -512,7 +682,9 @@ impl SessionManager {
         }
         for ws in &mut self.workspaces {
             for tab in &mut ws.tabs {
-                tab.pty.graceful_shutdown();
+                if let Some(pty) = &mut tab.pty {
+                    pty.graceful_shutdown();
+                }
             }
         }
     }

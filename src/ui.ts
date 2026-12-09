@@ -8,8 +8,9 @@ import {
   getWorkspaceSubtitle,
   isMacPlatform,
 } from "./state";
+import { PreviewManager } from "./previewManager";
 import { TerminalManager } from "./terminalManager";
-import type { ServerEvent, StateSnapshot } from "./types";
+import type { ServerEvent, StateSnapshot, TabDto } from "./types";
 
 export class TabmuxApp {
   private state: StateSnapshot = { active_workspace_id: null, workspaces: [] };
@@ -24,6 +25,7 @@ export class TabmuxApp {
   private readonly tabListEl: HTMLElement;
   private readonly terminalHostEl: HTMLElement;
   private readonly terminals: TerminalManager;
+  private readonly previews: PreviewManager;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -76,7 +78,26 @@ export class TabmuxApp {
     this.workspaceListEl = this.root.querySelector("#workspace-list")!;
     this.tabListEl = this.root.querySelector("#tab-list")!;
     this.terminalHostEl = this.root.querySelector("#terminal-host")!;
-    this.terminals = new TerminalManager(this.terminalHostEl);
+    this.previews = new PreviewManager(this.terminalHostEl);
+    this.terminals = new TerminalManager(this.terminalHostEl, {
+      getTabContext: (tabId) => {
+        for (const ws of this.state.workspaces) {
+          const tab = ws.tabs.find((t) => t.id === tabId);
+          if (tab) {
+            return { workspaceId: ws.id, cwd: tab.cwd };
+          }
+        }
+        return null;
+      },
+      onOpenPreview: (ctx, sourceTabId, resolved) => {
+        void backend.openPreviewTab(
+          ctx.workspaceId,
+          sourceTabId,
+          resolved.canonical_path,
+          ctx.cwd,
+        );
+      },
+    });
 
     this.bindStaticControls();
     this.bindKeyboardShortcuts();
@@ -111,14 +132,22 @@ export class TabmuxApp {
 
   private applyState(next: StateSnapshot): void {
     this.state = next;
-    this.terminals.pruneRemovedTabs(collectAllTabIds(next));
+    const liveIds = collectAllTabIds(next);
+    this.terminals.pruneRemovedTabs(liveIds);
+    this.previews.pruneRemovedTabs(liveIds);
     this.renderWorkspaces();
     this.renderTabs();
 
     const activeWs = getActiveWorkspace(this.state);
     const activeTab = getActiveTab(activeWs);
-    if (activeTab) {
-      void this.terminals.showTab(activeTab.id);
+    if (activeWs && activeTab) {
+      if (isPreviewTab(activeTab)) {
+        this.terminals.hideAll();
+        void this.previews.showTab(activeWs.id, activeTab);
+      } else {
+        this.previews.hideAll();
+        void this.terminals.showTab(activeTab.id);
+      }
     }
   }
 
@@ -186,7 +215,12 @@ export class TabmuxApp {
 
         const sub = document.createElement("div");
         sub.className = "ws-subtitle";
-        if (activeTab?.agent) {
+        if (activeTab && isPreviewTab(activeTab)) {
+          const dot = document.createElement("span");
+          dot.className = `preview-dot ${activeTab.kind === "html" ? "html" : "md"}`;
+          dot.title = `${activeTab.kind === "html" ? "HTML" : "Markdown"} preview`;
+          sub.appendChild(dot);
+        } else if (activeTab?.agent) {
           const dot = document.createElement("span");
           dot.className = "agent-dot";
           dot.title = `${activeTab.agent.tool} running`;
@@ -276,7 +310,17 @@ export class TabmuxApp {
           input.select();
         });
       } else {
-        if (tab.agent) {
+        if (tab.kind === "markdown") {
+          const pill = document.createElement("span");
+          pill.className = "kind-pill md";
+          pill.textContent = "MD";
+          el.appendChild(pill);
+        } else if (tab.kind === "html") {
+          const pill = document.createElement("span");
+          pill.className = "kind-pill html";
+          pill.textContent = "HTML";
+          el.appendChild(pill);
+        } else if (tab.agent) {
           const pill = document.createElement("span");
           pill.className = "agent-pill";
           pill.textContent = tab.agent.tool;
@@ -286,7 +330,7 @@ export class TabmuxApp {
         const label = document.createElement("span");
         label.className = "tab-label";
         label.textContent = tab.name;
-        label.title = tab.cwd;
+        label.title = tab.file_path ?? tab.cwd;
         el.appendChild(label);
 
         const closeBtn = document.createElement("button");
@@ -458,6 +502,10 @@ export class TabmuxApp {
       }
     });
   }
+}
+
+function isPreviewTab(tab: TabDto): boolean {
+  return tab.kind === "markdown" || tab.kind === "html";
 }
 
 function escapeHtml(raw: string): string {

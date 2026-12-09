@@ -1,12 +1,16 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use tabmux_protocol::DetectedAgent;
+use tabmux_protocol::{DetectedAgent, TabKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedTab {
     pub id: String,
     pub name: String,
     pub cwd: String,
+    #[serde(default)]
+    pub kind: TabKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
     #[serde(default)]
     pub scrollback: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,6 +73,8 @@ mod tests {
                     id: "t-1".into(),
                     name: "claude".into(),
                     cwd: "/tmp".into(),
+                    kind: TabKind::Terminal,
+                    file_path: None,
                     scrollback: "hello world\r\n".into(),
                     agent: Some(DetectedAgent {
                         tool: "claude".into(),

@@ -1,5 +1,12 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+import type {
+  PreviewFileContent,
+  ResolvedPreview,
+  ServerEvent,
+  StateSnapshot,
+  TabDto,
+  WorkspaceDto,
+} from "./types";
 
 export const backend = {
   async connectStream(onEvent: (event: ServerEvent) => void): Promise<StateSnapshot> {
@@ -37,6 +44,39 @@ export const backend = {
       name: name ?? null,
       cwd: cwd ?? null,
     });
+  },
+
+  resolvePreviewPaths(baseCwd: string, candidates: string[]): Promise<ResolvedPreview[]> {
+    return invoke<ResolvedPreview[]>("resolve_preview_paths", {
+      baseCwd,
+      candidates,
+    });
+  },
+
+  openPreviewTab(
+    workspaceId: string | null,
+    sourceTabId: string | null,
+    rawPath: string,
+    baseCwd: string,
+  ): Promise<TabDto> {
+    return invoke<TabDto>("open_preview_tab", {
+      workspaceId,
+      sourceTabId,
+      rawPath,
+      baseCwd,
+    });
+  },
+
+  readPreviewFile(filePath: string): Promise<PreviewFileContent> {
+    return invoke<PreviewFileContent>("read_preview_file", { filePath });
+  },
+
+  statPreviewMtime(filePath: string): Promise<number | null> {
+    return invoke<number | null>("stat_preview_mtime", { filePath });
+  },
+
+  openExternalUrl(url: string): Promise<void> {
+    return invoke<void>("open_external_url", { url });
   },
 
   renameTab(tabId: string, name: string): Promise<void> {

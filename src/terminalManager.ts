@@ -3,7 +3,14 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { backend } from "./backend";
+import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLinks";
 import { computePreservedScrollLine, isMacPlatform } from "./state";
+import type { ResolvedPreview } from "./types";
+
+export interface TerminalManagerHooks {
+  getTabContext: (tabId: string) => TerminalTabContext | null;
+  onOpenPreview: (ctx: TerminalTabContext, tabId: string, resolved: ResolvedPreview) => void;
+}
 
 const DEFAULT_FONT_SIZE = 13.5;
 const MIN_FONT_SIZE = 9;
@@ -45,6 +52,7 @@ const THEME = {
 
 export class TerminalManager {
   private readonly host: HTMLElement;
+  private readonly hooks: TerminalManagerHooks;
   private readonly terminals = new Map<string, ManagedTerminal>();
   private readonly encoder = new TextEncoder();
   private readonly isMac = isMacPlatform();
@@ -53,12 +61,20 @@ export class TerminalManager {
   private resizeObserver: ResizeObserver;
   private resizeTimer: number | null = null;
 
-  constructor(host: HTMLElement) {
+  constructor(host: HTMLElement, hooks: TerminalManagerHooks) {
     this.host = host;
+    this.hooks = hooks;
     this.resizeObserver = new ResizeObserver(() => {
       this.scheduleFitActive();
     });
     this.resizeObserver.observe(this.host);
+  }
+
+  public hideAll(): void {
+    this.activeTabId = null;
+    for (const item of this.terminals.values()) {
+      item.container.classList.remove("active");
+    }
   }
 
   public async showTab(tabId: string): Promise<void> {
@@ -220,12 +236,22 @@ export class TerminalManager {
 
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon());
+    term.loadAddon(
+      new WebLinksAddon((_ev, uri) => {
+        void backend.openExternalUrl(uri).catch(() => {});
+      }),
+    );
     const unicode = new Unicode11Addon();
     term.loadAddon(unicode);
     term.unicode.activeVersion = "11";
 
     term.open(container);
+
+    registerPreviewLinkProvider(
+      term,
+      () => this.hooks.getTabContext(tabId),
+      (ctx, resolved) => this.hooks.onOpenPreview(ctx, tabId, resolved),
+    );
 
     const entry: ManagedTerminal = {
       term,

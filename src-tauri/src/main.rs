@@ -6,6 +6,7 @@ fn print_help() {
          \n\
          USAGE:\n\
          \x20 tabmux                    Launch the tabmux terminal window\n\
+         \x20 tabmux open <path>        Open a Markdown or HTML file as a preview tab\n\
          \x20 tabmux update             Download and install the latest GitHub Release\n\
          \x20 tabmux update --restart   Update and restart tabmuxd + GUI automatically\n\
          \x20 tabmux update --check     Check whether a newer release is available\n\
@@ -29,6 +30,17 @@ fn main() {
             }
             "--finish-restart" => {
                 if let Err(e) = tabmux_lib::update::finish_restart() {
+                    eprintln!("Error: {e}");
+                    std::process::exit(1);
+                }
+                return;
+            }
+            "open" => {
+                let Some(path) = args.get(1) else {
+                    eprintln!("Usage: tabmux open <path-to-md-or-html>");
+                    std::process::exit(2);
+                };
+                if let Err(e) = tabmux_lib::preview::open_file_cli(path) {
                     eprintln!("Error: {e}");
                     std::process::exit(1);
                 }

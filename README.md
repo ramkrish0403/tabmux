@@ -5,6 +5,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 ## Features
 - **Vertical renameable workspaces** in a sleek left sidebar — each workspace displays its name and its currently selected tab.
 - **Horizontal renameable tabs** along the top bar for the active workspace (one terminal per tab, inheriting the active tab's working directory).
+- **Read-only Markdown & HTML preview tabs:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and Rendered/Source toggle. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
 - **Low RAM architecture:**
   - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
@@ -37,9 +38,9 @@ chmod +x tabmux_*_amd64.AppImage
    xattr -cr /Applications/tabmux.app
    ```
 
-## Updating
-Once installed, update to the latest GitHub Release anytime with:
+## CLI Commands
 ```bash
+tabmux open <path>       # open a .md or .html file as a rendered preview tab
 tabmux update            # download and install latest release (prompts to restart if running)
 tabmux update --restart  # update and restart tabmuxd + GUI automatically
 tabmux update --check    # check for updates without installing
@@ -59,6 +60,7 @@ tabmux update --check    # check for updates without installing
 | Close tab | `Ctrl+Shift+W` | `Cmd+W` |
 | Prev / Next tab | `Ctrl+Shift+Tab` / `Ctrl+Tab` | `Ctrl+Shift+Tab` / `Ctrl+Tab` |
 | Copy / Paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` |
+| Preview `.md`/`.html` path in output | `Ctrl+Click` | `Cmd+Click` |
 | Font zoom | `Ctrl` + `+` / `-` / `0` | `Cmd` + `+` / `-` / `0` |
 | **Restart UI (keep shells live)** | **Restart** button | **Restart** button |
 | **Full Quit (save & stop all)** | Close window (`×`) or `Ctrl+Shift+Q` | Close window (`×`) or `Cmd+Q` |
