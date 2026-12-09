@@ -63,6 +63,14 @@ export const backend = {
     return invoke<void>("resize_tab", { tabId, cols, rows });
   },
 
+  readClipboard(): Promise<string> {
+    return invoke<string>("read_clipboard");
+  },
+
+  writeClipboard(text: string): Promise<void> {
+    return invoke<void>("write_clipboard", { text });
+  },
+
   restartUi(): Promise<void> {
     return invoke<void>("restart_ui");
   },

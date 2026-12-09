@@ -225,6 +225,77 @@ async fn resize_tab(
     )
 }
 
+/// Read plain text from the OS clipboard natively (avoids WebKitGTK navigator.clipboard blocks).
+#[tauri::command]
+async fn read_clipboard(app: AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let clip = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+            let text = clip.wait_for_text().map(|s| s.to_string()).unwrap_or_default();
+            let _ = tx.send(text);
+        })
+        .map_err(|e| format!("failed to schedule clipboard read: {e}"))?;
+        rx.await
+            .map_err(|_| "clipboard read cancelled".to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        let out = std::process::Command::new("pbpaste")
+            .output()
+            .map_err(|e| format!("pbpaste failed: {e}"))?;
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = app;
+        Ok(String::new())
+    }
+}
+
+/// Write plain text to the OS clipboard natively.
+#[tauri::command]
+async fn write_clipboard(app: AppHandle, text: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        app.run_on_main_thread(move || {
+            let clip = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+            clip.set_text(&text);
+            clip.store();
+            let _ = tx.send(());
+        })
+        .map_err(|e| format!("failed to schedule clipboard write: {e}"))?;
+        rx.await
+            .map_err(|_| "clipboard write cancelled".to_string())
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        let _ = app;
+        let mut child = std::process::Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("pbcopy failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        let _ = child.wait();
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (app, text);
+        Ok(())
+    }
+}
+
 /// Resolve the executable path to relaunch, stripping Linux's ` (deleted)` suffix
 /// when the binary on disk has been replaced by an in-place package upgrade.
 fn resolve_relaunch_exe() -> Result<std::path::PathBuf, String> {
@@ -320,6 +391,8 @@ pub fn run() {
             restart_tab,
             write_input,
             resize_tab,
+            read_clipboard,
+            write_clipboard,
             restart_ui,
             full_quit,
         ])

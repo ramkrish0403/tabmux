@@ -243,23 +243,36 @@ export class TerminalManager {
       const mod = this.isMac ? ev.metaKey : ev.ctrlKey && ev.shiftKey;
       const key = ev.key.toLowerCase();
 
-      // Copy selection
+      // Copy selection via native OS clipboard
       if (mod && key === "c" && term.hasSelection()) {
         ev.preventDefault();
-        void navigator.clipboard.writeText(term.getSelection());
+        const selected = term.getSelection();
         term.clearSelection();
+        void backend.writeClipboard(selected).catch(() => {
+          void navigator.clipboard.writeText(selected).catch(() => {});
+        });
         return false;
       }
 
-      // Paste clipboard (preventDefault stops WebKitGTK/WKWebView's native double-paste,
-      // and term.paste() preserves bracketed paste for multi-line prompts in CLIs/TUIs).
+      // Paste via native OS clipboard (preventDefault stops WebKitGTK/WKWebView's
+      // duplicate native paste, and term.paste() preserves bracketed paste).
       if (mod && key === "v") {
         ev.preventDefault();
-        void navigator.clipboard.readText().then((text) => {
-          if (text) {
-            term.paste(text);
-          }
-        });
+        void backend
+          .readClipboard()
+          .then((text) => {
+            if (text) {
+              term.paste(text);
+            }
+          })
+          .catch(() => {
+            void navigator.clipboard
+              .readText()
+              .then((text) => {
+                if (text) term.paste(text);
+              })
+              .catch(() => {});
+          });
         return false;
       }
 
