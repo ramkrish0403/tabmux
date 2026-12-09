@@ -1,0 +1,66 @@
+# AGENTS.md
+
+Guidance for coding agents working in the `tabmux` repository.
+
+## Project Overview
+
+`tabmux` is a lightweight, cross-platform (Linux & macOS) terminal workspace multiplexer built with **Tauri v2**, **`xterm.js`**, and a standalone headless Rust PTY daemon (**`tabmuxd`**).
+
+Core UI scope is intentionally minimal:
+- Left vertical sidebar of renameable **workspaces** (each showing its name and currently selected tab).
+- Top horizontal bar of renameable **tabs** for the active workspace (one terminal per tab, no split panes).
+
+## Repository Layout
+
+- `crates/tabmux-protocol/` — Shared Unix-socket wire protocol (4-byte big-endian length-prefixed JSON frames) and cross-platform socket/config/data path helpers. Pure Rust, zero UI/PTY dependencies.
+- `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
+- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard commands (`lib.rs`), and self-updater CLI (`update.rs`, `main.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
+- `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
+- `docs/superpowers/specs/` — Architecture & design specs.
+- `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri.
+
+## Build, Test & Verification Commands
+
+```bash
+# Rust workspace (protocol + tabmuxd unit & real-PTY integration tests)
+cargo test
+
+# Tauri crate unit tests & compile check (requires Linux GTK3/WebKit2GTK dev headers on Linux)
+cargo test --manifest-path src-tauri/Cargo.toml
+
+# Frontend unit tests, TypeScript check, and Vite production build
+npm test
+npm run build
+```
+
+When running or bundling Tauri, `tabmuxd` must be staged at `src-tauri/binaries/tabmuxd-<target-triple>` (configured via `bundle.externalBin` in `src-tauri/tauri.conf.json`; gitignored). Use `./scripts/dev.sh` or `./scripts/build-release.sh`.
+
+## Architectural Invariants
+
+Preserve these behaviors when modifying the codebase:
+
+1. **Two distinct exit modes:**
+   - **Window close (`×`) / `Ctrl+Shift+Q` / `Cmd+Q` → Full Quit:** Saves `session.json` atomically (workspaces, tabs, `cwd`, scrollback, detected `claude`/`codex`/`agy`/`pi` sessions), gracefully shuts down `tabmuxd` (`SIGHUP` → `SIGTERM` → `SIGKILL` so agents flush state to disk), and exits to 0 MB RAM.
+   - **Sidebar `Restart` button → Live UI Restart:** Relaunches the binary on disk (stripping Linux's ` (deleted)` suffix from `/proc/self/exe` so in-place package upgrades work) and exits only the GUI, leaving `tabmuxd` and all live shells/agents running.
+   - **Daemon EOF closes GUI:** If `tabmuxd` closes the Unix socket (e.g., via `tabmux update --restart`), `DaemonClient` exits the old GUI cleanly so disconnected/duplicate windows do not linger.
+2. **Alternate-screen TUI integrity (`crates/tabmuxd/src/pty.rs`):**
+   - Keep `normal_history` strictly free of alternate-screen TUI frames (`\x1b[?1049h`..`\x1b[?1049l`).
+   - When `vt100::Screen::alternate_screen()` is true on `snapshot_for_attach()`, emit `\x1b[?1049h` **before** `screen.state_formatted()` so exiting full-screen TUIs (`claude`, `htop`, `vim`) cleanly restores the normal screen.
+3. **Fit before attach (`src/terminalManager.ts`):**
+   - Always run `FitAddon.fit()` and sync PTY dimensions (`resizeTab`) **before** calling `attachTab()`, and force `SIGWINCH` on alt-screen resize in `pty.rs`, so wide TUIs never render into `xterm.js`'s default `80×24` grid.
+   - Preserve `viewportY` / `baseY` scroll position across terminal reflows (`computePreservedScrollLine`).
+4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
+   - Do not rely on browser `navigator.clipboard.readText()` as primary paste — WebKitGTK rejects it silently without permissions. Keep native `read_clipboard`/`write_clipboard` commands (`gtk::Clipboard` on Linux, `pbpaste`/`pbcopy` on macOS) paired with `ev.preventDefault()` and `term.paste(text)` for single bracketed paste.
+5. **Cross-platform Linux & macOS parity:**
+   - Guard OS-specific code cleanly with `#[cfg(target_os = "linux")]` / `#[cfg(target_os = "macos")]`.
+   - On macOS, `libc::vnode_info_path::vip_path` is typed as `[[c_char; 32]; 32]`; always `.cast::<libc::c_char>()` before passing to `CStr::from_ptr`.
+   - Maintain platform-adapted keyboard shortcuts (`Cmd` on macOS, `Ctrl+Shift` on Linux).
+
+## Release & Versioning Checklist
+
+When cutting a release (`vX.Y.Z`), keep the version synchronized across all manifests and lockfiles before tagging:
+- `Cargo.toml` (`[workspace.package]`) and `Cargo.lock`
+- `package.json` and `package-lock.json`
+- `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`
+
+Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` & `x64` `.dmg`) installers to the GitHub Release.
