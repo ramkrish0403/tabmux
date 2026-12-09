@@ -32,7 +32,7 @@ export class TabmuxApp {
         <aside class="sidebar" id="sidebar">
           <div class="sidebar-header">
             <div class="brand">
-              <span class="brand-dot"></span>
+              <img class="brand-icon" src="/icon.png" alt="tabmux" width="18" height="18" />
               <span class="brand-name">tabmux</span>
             </div>
             <button class="icon-btn" id="btn-collapse" title="Toggle Sidebar (${this.isMac ? "⌘B" : "Ctrl+Shift+B"})" aria-label="Toggle Sidebar">

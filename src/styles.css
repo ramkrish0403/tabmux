@@ -72,12 +72,11 @@ body,
   gap: 8px;
 }
 
-.brand-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 8px rgba(86, 212, 221, 0.5);
+.brand-icon {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  display: block;
 }
 
 .brand-name {
