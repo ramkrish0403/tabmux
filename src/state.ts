@@ -63,3 +63,19 @@ export function isMacPlatform(navigatorPlatform?: string): boolean {
   ).toLowerCase();
   return plat.includes("mac");
 }
+
+/**
+ * Compute the target viewportY line to preserve scroll position after a terminal resize/reflow.
+ * Returns null when the viewport was anchored at the bottom (caller should scrollToBottom).
+ */
+export function computePreservedScrollLine(
+  prevViewportY: number,
+  prevBaseY: number,
+  newBaseY: number,
+): number | null {
+  const linesFromBottom = Math.max(0, prevBaseY - prevViewportY);
+  if (linesFromBottom <= 1) {
+    return null;
+  }
+  return Math.max(0, newBaseY - linesFromBottom);
+}

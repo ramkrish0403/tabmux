@@ -325,6 +325,7 @@ export class TabmuxApp {
       .querySelector("#btn-expand")
       ?.classList.toggle("visible", this.sidebarCollapsed);
     this.terminals.scheduleFitActive();
+    this.terminals.focusActive();
   }
 
   private bindStaticControls(): void {

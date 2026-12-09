@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { backend } from "./backend";
-import { isMacPlatform } from "./state";
+import { computePreservedScrollLine, isMacPlatform } from "./state";
 
 const DEFAULT_FONT_SIZE = 13.5;
 const MIN_FONT_SIZE = 9;
@@ -165,7 +165,27 @@ export class TerminalManager {
     if (entry.container.clientWidth === 0 || entry.container.clientHeight === 0) return;
 
     try {
+      const buf = entry.term.buffer.active;
+      const isNormalBuffer = buf.type === "normal";
+      const prevViewportY = buf.viewportY;
+      const prevBaseY = buf.baseY;
+
       entry.fit.fit();
+
+      if (isNormalBuffer) {
+        const nextBaseY = entry.term.buffer.active.baseY;
+        const preservedLine = computePreservedScrollLine(
+          prevViewportY,
+          prevBaseY,
+          nextBaseY,
+        );
+        if (preservedLine === null) {
+          entry.term.scrollToBottom();
+        } else {
+          entry.term.scrollToLine(preservedLine);
+        }
+      }
+
       const { cols, rows } = entry.term;
       if (
         cols >= 10 &&

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   collectAllTabIds,
+  computePreservedScrollLine,
   getActiveTab,
   getActiveWorkspace,
   getAdjacentTabId,
@@ -55,5 +56,15 @@ describe("workspace & tab state helpers", () => {
   it("detects macOS vs Linux platforms", () => {
     expect(isMacPlatform("MacIntel")).toBe(true);
     expect(isMacPlatform("Linux x86_64")).toBe(false);
+  });
+
+  it("preserves scroll position across terminal reflows", () => {
+    // Anchored at bottom -> stay at bottom
+    expect(computePreservedScrollLine(120, 120, 145)).toBeNull();
+    expect(computePreservedScrollLine(119, 120, 145)).toBeNull();
+    // Scrolled 25 lines up -> stay 25 lines from bottom after reflow
+    expect(computePreservedScrollLine(95, 120, 145)).toBe(120);
+    // Clamps cleanly to 0 if new scrollback is shorter than prior offset
+    expect(computePreservedScrollLine(10, 100, 30)).toBe(0);
   });
 });

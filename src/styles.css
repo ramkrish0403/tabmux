@@ -48,7 +48,6 @@ body,
   border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  transition: width 140ms ease, min-width 140ms ease;
 }
 
 .sidebar.collapsed {
@@ -250,11 +249,11 @@ body,
   gap: 4px;
 }
 
-.expand-btn {
+.icon-btn.expand-btn {
   display: none;
 }
 
-.expand-btn.visible {
+.icon-btn.expand-btn.visible {
   display: inline-flex;
 }
 
