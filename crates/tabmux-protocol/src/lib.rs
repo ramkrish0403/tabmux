@@ -49,6 +49,8 @@ pub struct TabDto {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceDto {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tab_id: Option<String>,
@@ -57,6 +59,8 @@ pub struct WorkspaceDto {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateSnapshot {
+    #[serde(default)]
+    pub supports_workspace_folders: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_workspace_id: Option<String>,
     pub workspaces: Vec<WorkspaceDto>,
@@ -79,6 +83,10 @@ pub enum ClientRequest {
     CreateWorkspace {
         name: Option<String>,
         cwd: Option<String>,
+    },
+    SetWorkspaceFolder {
+        workspace_id: String,
+        folder: String,
     },
     RenameWorkspace {
         workspace_id: String,

@@ -3,10 +3,9 @@ use crate::persistence::{
     load_session, save_session_atomic, PersistedSession, PersistedTab, PersistedWorkspace,
 };
 use crate::pty::PtySession;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use tabmux_protocol::{
-    DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
-};
+use tabmux_protocol::{DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -21,6 +20,7 @@ struct TabEntry {
 }
 
 struct WorkspaceEntry {
+    folder: Option<String>,
     id: String,
     name: String,
     active_tab_id: Option<String>,
@@ -95,9 +95,15 @@ impl SessionManager {
 
     fn restore_from_persisted(&mut self, saved: PersistedSession) {
         self.workspace_counter = saved.workspaces.len();
+        let mut seen_tabs = HashSet::new();
+        let mut resumed = HashSet::new();
         for pws in saved.workspaces {
             let mut tabs = Vec::new();
             for ptab in pws.tabs {
+                if !seen_tabs.insert(ptab.id.clone()) {
+                    tracing::warn!("ignoring repeated saved tab ID {}", ptab.id);
+                    continue;
+                }
                 self.tab_counter += 1;
                 if ptab.kind != TabKind::Terminal {
                     if let Some(ref fp) = ptab.file_path {
@@ -118,11 +124,24 @@ impl SessionManager {
                     }
                     continue;
                 }
-                let (cwd, notice) = Self::resolve_cwd_with_notice(Some(&ptab.cwd));
+                let (cwd, mut notice) = Self::resolve_cwd_with_notice(Some(&ptab.cwd));
                 let resume_cmd = ptab
                     .agent
                     .as_ref()
-                    .and_then(|a| self.config.build_resume_command(a));
+                    .and_then(|a| self.config.build_resume_command(a))
+                    .filter(|cmd| {
+                        // Two identical --continue commands in one directory would
+                        // reopen the same conversation. Keep both shells and histories.
+                        if resumed.insert((cwd.clone(), cmd.clone())) {
+                            return true;
+                        }
+                        let message = "Another tab already resumed this agent command here. Select a session manually.";
+                        notice = Some(match notice.take() {
+                            Some(previous) => format!("{previous}. {message}"),
+                            None => message.into(),
+                        });
+                        false
+                    });
                 match PtySession::spawn(
                     ptab.id.clone(),
                     &cwd,
@@ -157,6 +176,7 @@ impl SessionManager {
                 self.workspaces.push(WorkspaceEntry {
                     id: pws.id,
                     name: pws.name,
+                    folder: pws.folder,
                     active_tab_id,
                     tabs,
                 });
@@ -191,6 +211,7 @@ impl SessionManager {
     pub fn snapshot(&mut self) -> StateSnapshot {
         self.refresh_metadata();
         StateSnapshot {
+            supports_workspace_folders: true,
             active_workspace_id: self.active_workspace_id.clone(),
             workspaces: self
                 .workspaces
@@ -198,6 +219,7 @@ impl SessionManager {
                 .map(|ws| WorkspaceDto {
                     id: ws.id.clone(),
                     name: ws.name.clone(),
+                    folder: ws.folder.clone(),
                     active_tab_id: ws.active_tab_id.clone(),
                     tabs: ws
                         .tabs
@@ -261,6 +283,7 @@ impl SessionManager {
         let dto = WorkspaceDto {
             id: ws_id.clone(),
             name: ws_name.clone(),
+            folder: cwd.clone(),
             active_tab_id: Some(tab_id.clone()),
             tabs: vec![TabDto {
                 id: tab_id.clone(),
@@ -276,12 +299,31 @@ impl SessionManager {
         self.workspaces.push(WorkspaceEntry {
             id: ws_id.clone(),
             name: ws_name,
+            folder: cwd,
             active_tab_id: Some(tab_id),
             tabs: vec![tab],
         });
         self.active_workspace_id = Some(ws_id);
         self.emit_state();
         Ok(dto)
+    }
+
+    pub fn set_workspace_folder(
+        &mut self,
+        workspace_id: &str,
+        folder: String,
+    ) -> Result<(), String> {
+        if !Path::new(&folder).is_absolute() || !Path::new(&folder).is_dir() {
+            return Err(format!("Invalid workspace folder: {folder}"));
+        }
+        let ws = self
+            .workspaces
+            .iter_mut()
+            .find(|ws| ws.id == workspace_id)
+            .ok_or_else(|| format!("workspace not found: {workspace_id}"))?;
+        ws.folder = Some(folder);
+        self.emit_state();
+        Ok(())
     }
 
     pub fn rename_workspace(&mut self, workspace_id: &str, name: String) -> Result<(), String> {
@@ -345,9 +387,9 @@ impl SessionManager {
             .position(|w| w.id == workspace_id)
             .ok_or_else(|| format!("workspace not found: {workspace_id}"))?;
 
-        // Inherit active tab's cwd if none explicitly provided.
-        let inherited_cwd = cwd.or_else(|| {
-            let ws = &self.workspaces[ws_idx];
+        // Legacy workspaces inherit the active tab until a folder is selected.
+        let ws = &self.workspaces[ws_idx];
+        let inherited_cwd = cwd.or_else(|| ws.folder.clone()).or_else(|| {
             ws.active_tab_id
                 .as_ref()
                 .and_then(|aid| ws.tabs.iter().find(|t| &t.id == aid))
@@ -357,11 +399,15 @@ impl SessionManager {
 
         let (resolved_cwd, notice) = Self::resolve_cwd_with_notice(inherited_cwd.as_deref());
         self.tab_counter += 1;
-        let tab_num = self.workspaces[ws_idx].tabs.len() + 1;
         let tab_name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("tab {tab_num}"));
+            .unwrap_or_else(|| {
+                (ws.tabs.len() + 1..)
+                    .map(|n| format!("tab {n}"))
+                    .find(|name| ws.tabs.iter().all(|t| t.name != *name))
+                    .unwrap()
+            });
         let tab_id = Uuid::new_v4().to_string();
 
         let pty = PtySession::spawn(
@@ -563,7 +609,8 @@ impl SessionManager {
                 }
             } else {
                 let ws_id = self.workspaces[wi].id.clone();
-                let _ = self.create_tab(&ws_id, Some("shell".into()), Some(removed.cwd));
+                let cwd = self.workspaces[wi].folder.is_none().then_some(removed.cwd);
+                let _ = self.create_tab(&ws_id, Some("shell".into()), cwd);
                 return Ok(());
             }
         } else if self.workspaces[wi].active_tab_id.as_deref() == Some(tab_id) {
@@ -650,6 +697,7 @@ impl SessionManager {
                 .map(|ws| PersistedWorkspace {
                     id: ws.id.clone(),
                     name: ws.name.clone(),
+                    folder: ws.folder.clone(),
                     active_tab_id: ws.active_tab_id.clone(),
                     tabs: ws
                         .tabs

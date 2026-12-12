@@ -33,6 +33,7 @@ export interface PreviewFileContent {
 }
 
 export interface WorkspaceDto {
+  folder?: string | null;
   id: string;
   name: string;
   active_tab_id?: string | null;
@@ -40,6 +41,7 @@ export interface WorkspaceDto {
 }
 
 export interface StateSnapshot {
+  supports_workspace_folders?: boolean;
   active_workspace_id?: string | null;
   workspaces: WorkspaceDto[];
 }

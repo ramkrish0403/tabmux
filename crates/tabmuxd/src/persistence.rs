@@ -20,6 +20,8 @@ pub struct PersistedTab {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedWorkspace {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tab_id: Option<String>,
@@ -67,6 +69,7 @@ mod tests {
             active_workspace_id: Some("ws-1".into()),
             workspaces: vec![PersistedWorkspace {
                 id: "ws-1".into(),
+                folder: Some("/tmp".into()),
                 name: "Backend".into(),
                 active_tab_id: Some("t-1".into()),
                 tabs: vec![PersistedTab {

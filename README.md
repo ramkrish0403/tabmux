@@ -4,7 +4,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 
 ## Features
 - **Vertical renameable workspaces** in a sleek left sidebar — each workspace displays its name and its currently selected tab.
-- **Horizontal renameable tabs** along the top bar for the active workspace (one terminal per tab, inheriting the active tab's working directory).
+- **Horizontal renameable tabs** along the top bar for the active workspace (one terminal per tab, starting in the workspace folder).
 - **Read-only Markdown & HTML preview tabs:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and Rendered/Source toggle. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
 - **Low RAM architecture:**
   - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
@@ -45,6 +45,14 @@ tabmux update            # download and install latest release (prompts to resta
 tabmux update --restart  # update and restart tabmuxd + GUI automatically
 tabmux update --check    # check for updates without installing
 ```
+
+## Workspace folders and menus
+
+Choose **+ Workspace** and pick a folder. The workspace starts with the folder’s name. New terminals start there even after you run `cd` or switch to a preview. Use the sidebar folder icon to set or change the folder without moving running shells. Workspaces without a folder keep inheriting the active tab’s directory.
+
+Right-click a workspace to open a tab, choose a folder, rename it, or close it. Right-click a tab to rename it, copy its directory or preview file path, restart an exited shell, or close the tab.
+
+On full restore, Tabmux runs each identical agent resume command once per directory. Other tabs keep their scrollback and open a shell so you can select a different conversation.
 
 ## Shortcuts
 

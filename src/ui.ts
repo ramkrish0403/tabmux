@@ -1,3 +1,4 @@
+import { Menu, type MenuOptions } from "@tauri-apps/api/menu";
 import { backend } from "./backend";
 import {
   collectAllTabIds,
@@ -10,7 +11,7 @@ import {
 } from "./state";
 import { PreviewManager } from "./previewManager";
 import { TerminalManager } from "./terminalManager";
-import type { ServerEvent, StateSnapshot, TabDto } from "./types";
+import type { ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 export class TabmuxApp {
   private state: StateSnapshot = { active_workspace_id: null, workspaces: [] };
@@ -151,6 +152,34 @@ export class TabmuxApp {
     }
   }
 
+  private async chooseFolder(ws?: WorkspaceDto): Promise<void> {
+    if (!this.state.supports_workspace_folders) {
+      window.alert("Fully quit and reopen Tabmux to enable workspace folders with the updated daemon.");
+      return;
+    }
+    try {
+      const folder = await backend.pickWorkspaceFolder(ws?.folder ?? getActiveTab(ws ?? null)?.cwd);
+      if (!folder) return;
+      if (ws) {
+        await backend.setWorkspaceFolder(ws.id, folder);
+      } else {
+        await backend.createWorkspace(folder.split("/").pop() || "/", folder);
+      }
+    } catch (err) {
+      window.alert(String(err));
+    }
+  }
+
+  private async showMenu(event: MouseEvent, items: MenuOptions["items"]): Promise<void> {
+    event.preventDefault();
+    const menu = await Menu.new({ items });
+    try {
+      await menu.popup();
+    } finally {
+      await menu.close();
+    }
+  }
+
   private renderWorkspaces(): void {
     const activeWs = getActiveWorkspace(this.state);
     this.workspaceListEl.innerHTML = "";
@@ -243,7 +272,32 @@ export class TabmuxApp {
           void backend.closeWorkspace(ws.id);
         });
 
+        const folderBtn = document.createElement("button");
+        folderBtn.className = "item-close workspace-folder";
+        folderBtn.title = ws.folder ? `Change workspace folder — ${ws.folder}` : "Set workspace folder";
+        folderBtn.setAttribute("aria-label", folderBtn.title);
+        folderBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M2 3h4l2 2h6v8H2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+        </svg>`;
+        folderBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          void this.chooseFolder(ws);
+        });
+        item.addEventListener("contextmenu", (e) => {
+          void this.showMenu(e, [
+            { text: "New Tab", action: () => void backend.createTab(ws.id) },
+            { text: ws.folder ? "Change Folder…" : "Set Folder…", action: () => void this.chooseFolder(ws) },
+            { text: "Rename Workspace", action: () => {
+              this.editingWorkspaceId = ws.id;
+              this.renderWorkspaces();
+            } },
+            { item: "Separator" },
+            { text: "Close Workspace", action: () => void backend.closeWorkspace(ws.id) },
+          ]);
+        });
+
         item.appendChild(main);
+        item.appendChild(folderBtn);
         item.appendChild(closeBtn);
 
         item.addEventListener("click", () => {
@@ -351,6 +405,28 @@ export class TabmuxApp {
           }
         });
 
+        el.addEventListener("contextmenu", (e) => {
+          const items: NonNullable<MenuOptions["items"]> = [
+            { text: "Rename Tab", action: () => {
+              this.editingTabId = tab.id;
+              this.renderTabs();
+            } },
+            { text: tab.file_path ? "Copy File Path" : "Copy Working Directory",
+              action: async () => {
+                const path = tab.file_path ?? await backend.tabCwd(tab.id);
+                await backend.writeClipboard(path);
+              } },
+          ];
+          if (tab.exited_code != null || this.terminals.hasExited(tab.id)) {
+            items.push({ text: "Restart Shell", action: async () => {
+              await backend.restartTab(tab.id);
+              this.terminals.markRestarted(tab.id);
+            } });
+          }
+          items.push({ item: "Separator" }, { text: "Close Tab", action: () => void backend.closeTab(tab.id) });
+          void this.showMenu(e, items);
+        });
+
         el.addEventListener("dblclick", (e) => {
           e.stopPropagation();
           this.editingTabId = tab.id;
@@ -380,7 +456,7 @@ export class TabmuxApp {
       .querySelector("#btn-expand")
       ?.addEventListener("click", () => this.toggleSidebar());
     this.root.querySelector("#btn-new-ws")?.addEventListener("click", () => {
-      void backend.createWorkspace();
+      void this.chooseFolder();
     });
     this.root.querySelector("#btn-new-tab")?.addEventListener("click", () => {
       const ws = getActiveWorkspace(this.state);
@@ -418,7 +494,7 @@ export class TabmuxApp {
       // New workspace
       if (mod && key === "n") {
         ev.preventDefault();
-        void backend.createWorkspace();
+        void this.chooseFolder();
         return;
       }
 

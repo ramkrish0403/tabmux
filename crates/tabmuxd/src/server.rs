@@ -161,6 +161,18 @@ async fn handle_client(
                         Err(message) => ResponsePayload::Error { message },
                     }
                 }
+                ClientRequest::SetWorkspaceFolder {
+                    workspace_id,
+                    folder,
+                } => {
+                    match mgr
+                        .set_workspace_folder(&workspace_id, folder)
+                        .and_then(|_| mgr.save_session())
+                    {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                }
                 ClientRequest::RenameWorkspace { workspace_id, name } => {
                     match mgr.rename_workspace(&workspace_id, name) {
                         Ok(()) => {

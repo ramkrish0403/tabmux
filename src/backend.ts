@@ -19,6 +19,14 @@ export const backend = {
     return invoke<number[]>("attach_tab", { tabId });
   },
 
+  pickWorkspaceFolder(initial?: string | null): Promise<string | null> {
+    return invoke("pick_workspace_folder", { initial: initial ?? null });
+  },
+
+  setWorkspaceFolder(workspaceId: string, folder: string): Promise<void> {
+    return invoke("set_workspace_folder", { workspaceId, folder });
+  },
+
   createWorkspace(name?: string, cwd?: string): Promise<WorkspaceDto> {
     return invoke<WorkspaceDto>("create_workspace", {
       name: name ?? null,
@@ -101,6 +109,10 @@ export const backend = {
 
   resizeTab(tabId: string, cols: number, rows: number): Promise<void> {
     return invoke<void>("resize_tab", { tabId, cols, rows });
+  },
+
+  tabCwd(tabId: string): Promise<string> {
+    return invoke("tab_cwd", { tabId });
   },
 
   readClipboard(): Promise<string> {

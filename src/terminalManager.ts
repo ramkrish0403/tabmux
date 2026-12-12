@@ -21,6 +21,7 @@ interface ManagedTerminal {
   fit: FitAddon;
   container: HTMLDivElement;
   attached: boolean;
+  attaching: boolean;
   exited: boolean;
   lastCols: number;
   lastRows: number;
@@ -89,27 +90,37 @@ export class TerminalManager {
       item.container.classList.toggle("active", id === tabId);
     }
 
+    // Repeated state updates can arrive while resize/attach is still in flight.
+    if (entry.attaching) return;
     if (!entry.attached) {
+      entry.attaching = true;
       // Fit xterm.js and sync the PTY size BEFORE requesting the attach snapshot
       // so full-screen TUIs (htop, claude, vim) never render a wide frame into 80x24.
       await this.fitTabAndSync(tabId, true);
 
       try {
         const snapshot = await backend.attachTab(tabId);
+        if (this.terminals.get(tabId) !== entry) return;
         entry.term.reset();
         if (snapshot.length > 0) {
-          entry.term.write(new Uint8Array(snapshot));
+          // xterm parses writes asynchronously. Anchor only the initial replay.
+          entry.term.write(new Uint8Array(snapshot), () => {
+            if (this.terminals.get(tabId) === entry) entry.term.scrollToBottom();
+          });
         }
       } catch (err) {
+        if (this.terminals.get(tabId) !== entry) return;
         entry.term.writeln(`\r\n\x1b[31m[tabmux] attach error: ${String(err)}\x1b[0m`);
       } finally {
+        entry.attaching = false;
         entry.attached = true;
       }
     }
 
     requestAnimationFrame(() => {
+      if (this.activeTabId !== tabId || this.terminals.get(tabId) !== entry) return;
       void this.fitTabAndSync(tabId, false);
-      entry?.term.focus();
+      entry.term.focus();
     });
   }
 
@@ -117,6 +128,10 @@ export class TerminalManager {
     const entry = this.terminals.get(tabId);
     if (!entry || !entry.attached) return;
     entry.term.write(bytes);
+  }
+
+  public hasExited(tabId: string): boolean {
+    return this.terminals.get(tabId)?.exited ?? false;
   }
 
   public markExited(tabId: string, code: number): void {
@@ -133,7 +148,7 @@ export class TerminalManager {
     if (!entry) return;
     entry.exited = false;
     entry.term.clear();
-    entry.term.focus();
+    if (this.activeTabId === tabId) entry.term.focus();
   }
 
   public pruneRemovedTabs(liveIds: Set<string>): void {
@@ -258,6 +273,7 @@ export class TerminalManager {
       fit,
       container,
       attached: false,
+      attaching: false,
       exited: false,
       lastCols: 0,
       lastRows: 0,

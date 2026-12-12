@@ -364,6 +364,7 @@ body,
   transition: opacity 100ms ease, background 100ms ease, color 100ms ease;
 }
 
+.ws-item .workspace-folder,
 .ws-item:hover .item-close,
 .tab-item:hover .item-close,
 .tab-item.active .item-close {

@@ -65,6 +65,73 @@ async fn attach_tab(
 }
 
 #[tauri::command]
+async fn tab_cwd(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<String, String> {
+    let client = state.client(&app).await?;
+    match client.request(ClientRequest::GetState).await? {
+        ResponsePayload::State { state } => state
+            .workspaces
+            .into_iter()
+            .flat_map(|ws| ws.tabs)
+            .find(|tab| tab.id == tab_id)
+            .map(|tab| tab.cwd)
+            .ok_or_else(|| "Tab no longer exists".into()),
+        ResponsePayload::Error { message } => Err(message),
+        _ => Err("unexpected daemon response".into()),
+    }
+}
+
+#[tauri::command]
+async fn pick_workspace_folder(
+    window: tauri::WebviewWindow,
+    initial: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut picker = window
+        .dialog()
+        .file()
+        .set_parent(&window)
+        .set_title("Choose workspace folder");
+    if let Some(path) = initial.filter(|p| Path::new(p).is_dir()) {
+        picker = picker.set_directory(path);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    picker.pick_folder(move |path| {
+        let _ = tx.send(path);
+    });
+    let Some(path) = rx.await.map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    path.into_path()
+        .map_err(|e| e.to_string())?
+        .into_os_string()
+        .into_string()
+        .map(Some)
+        .map_err(|_| "Folder path must be UTF-8".into())
+}
+
+#[tauri::command]
+async fn set_workspace_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+    folder: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    expect_ok(
+        client
+            .request(ClientRequest::SetWorkspaceFolder {
+                workspace_id,
+                folder,
+            })
+            .await?,
+    )
+}
+
+#[tauri::command]
 async fn create_workspace(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -319,12 +386,14 @@ async fn read_clipboard(app: AppHandle) -> Result<String, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
         app.run_on_main_thread(move || {
             let clip = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
-            let text = clip.wait_for_text().map(|s| s.to_string()).unwrap_or_default();
+            let text = clip
+                .wait_for_text()
+                .map(|s| s.to_string())
+                .unwrap_or_default();
             let _ = tx.send(text);
         })
         .map_err(|e| format!("failed to schedule clipboard read: {e}"))?;
-        rx.await
-            .map_err(|_| "clipboard read cancelled".to_string())
+        rx.await.map_err(|_| "clipboard read cancelled".to_string())
     }
 
     #[cfg(target_os = "macos")]
@@ -385,8 +454,8 @@ async fn write_clipboard(app: AppHandle, text: String) -> Result<(), String> {
 /// Resolve the executable path to relaunch, stripping Linux's ` (deleted)` suffix
 /// when the binary on disk has been replaced by an in-place package upgrade.
 fn resolve_relaunch_exe() -> Result<std::path::PathBuf, String> {
-    let exe = std::env::current_exe()
-        .map_err(|e| format!("failed to locate current executable: {e}"))?;
+    let exe =
+        std::env::current_exe().map_err(|e| format!("failed to locate current executable: {e}"))?;
     if let Some(raw) = exe.to_str() {
         if let Some(cleaned) = raw.strip_suffix(" (deleted)") {
             let p = std::path::PathBuf::from(cleaned);
@@ -446,6 +515,7 @@ fn expect_ok(resp: ResponsePayload) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             client: Arc::new(Mutex::new(None)),
@@ -467,6 +537,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             connect_stream,
             attach_tab,
+            tab_cwd,
+            pick_workspace_folder,
+            set_workspace_folder,
             create_workspace,
             rename_workspace,
             close_workspace,

@@ -9,6 +9,7 @@ Guidance for coding agents working in the `tabmux` repository.
 Core UI scope is intentionally minimal:
 - Left vertical sidebar of renameable **workspaces** (each showing its name and currently selected tab).
 - Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs + read-only Markdown/HTML preview tabs, no split panes).
+- New workspaces use a native folder picker. Workspace and tab context menus act on the item that was right-clicked, even when it is inactive.
 
 ## Repository Layout
 
@@ -49,6 +50,7 @@ Preserve these behaviors when modifying the codebase:
 3. **Fit before attach (`src/terminalManager.ts`):**
    - Always run `FitAddon.fit()` and sync PTY dimensions (`resizeTab`) **before** calling `attachTab()`, and force `SIGWINCH` on alt-screen resize in `pty.rs`, so wide TUIs never render into `xterm.js`'s default `80×24` grid.
    - Preserve `viewportY` / `baseY` scroll position across terminal reflows (`computePreservedScrollLine`).
+   - Allow only one attach per terminal at a time. Scroll to the bottom after xterm finishes parsing the initial snapshot. Preserve manual scrolling on subsequent tab switches.
 4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
    - Do not rely on browser `navigator.clipboard.readText()` as primary paste — WebKitGTK rejects it silently without permissions. Keep native `read_clipboard`/`write_clipboard` commands (`gtk::Clipboard` on Linux, `pbpaste`/`pbcopy` on macOS) paired with `ev.preventDefault()` and `term.paste(text)` for single bracketed paste.
 5. **Cross-platform Linux & macOS parity:**
@@ -59,6 +61,11 @@ Preserve these behaviors when modifying the codebase:
    - Preview tabs (`TabKind::Markdown`, `TabKind::Html`) spawn zero PTYs in `tabmuxd`, deduplicate per workspace, insert right beside the invoking tab, and persist across restarts/quits.
    - `PreviewHttpServer` must start lazily, bind strictly to `127.0.0.1:0`, gate every directory behind a random per-folder token, and reject any canonicalized path outside the registered root directory.
    - HTML preview iframes must keep `sandbox="allow-scripts"` **without** `allow-same-origin` so previewed pages never gain access to Tauri IPC, and `renderMarkdown()` must escape all raw HTML and reject `javascript:`/`vbscript:`/`data:` link schemes.
+
+7. **Workspace folders and session restore (`crates/tabmuxd/src/manager.rs`):**
+   - Persist the workspace folder separately from each tab's `cwd`. New terminals use an explicit directory override first, then the workspace folder. Unscoped workspaces retain active-tab inheritance.
+   - Changing the folder leaves running shells untouched. Restore each tab in its saved directory. Check `supports_workspace_folders` before sending folder commands to a daemon retained across a live UI restart.
+   - Restore each tab ID once. Keep distinct tabs even when names or directories match. Run identical agent resume commands once per directory, preserving the other shells and their scrollback.
 
 ## Release & Versioning Checklist
 
