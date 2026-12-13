@@ -125,23 +125,31 @@ impl SessionManager {
                     continue;
                 }
                 let (cwd, mut notice) = Self::resolve_cwd_with_notice(Some(&ptab.cwd));
-                let resume_cmd = ptab
+                let mut resume_cmd = None;
+                if let Some(agent) = ptab
                     .agent
                     .as_ref()
-                    .and_then(|a| self.config.build_resume_command(a))
-                    .filter(|cmd| {
-                        // Two identical --continue commands in one directory would
-                        // reopen the same conversation. Keep both shells and histories.
-                        if resumed.insert((cwd.clone(), cmd.clone())) {
-                            return true;
+                    .filter(|_| self.config.restore_agent_sessions)
+                {
+                    let reason = match self.config.build_resume_command(agent) {
+                        None => Some("No exact session ID available."),
+                        Some(cmd) if resumed.contains(&cmd) => {
+                            Some("Another tab is restoring this session.")
                         }
-                        let message = "Another tab already resumed this agent command here. Select a session manually.";
-                        notice = Some(match notice.take() {
+                        Some(cmd) => {
+                            resume_cmd = Some(cmd);
+                            None
+                        }
+                    };
+                    if let Some(reason) = reason {
+                        let message =
+                            format!("{}: {reason} Select a session manually.", agent.tool);
+                        notice = Some(match notice {
                             Some(previous) => format!("{previous}. {message}"),
-                            None => message.into(),
+                            None => message,
                         });
-                        false
-                    });
+                    }
+                }
                 match PtySession::spawn(
                     ptab.id.clone(),
                     &cwd,
@@ -149,17 +157,21 @@ impl SessionManager {
                     self.last_rows,
                     Some(&ptab.scrollback),
                     notice.as_deref(),
-                    resume_cmd,
+                    resume_cmd.clone(),
                     self.events.clone(),
                 ) {
                     Ok(pty) => {
+                        let agent = resume_cmd.and_then(|cmd| {
+                            resumed.insert(cmd);
+                            ptab.agent
+                        });
                         tabs.push(TabEntry {
                             id: ptab.id,
                             name: ptab.name,
                             cwd,
                             kind: TabKind::Terminal,
                             file_path: None,
-                            agent: ptab.agent,
+                            agent,
                             pty: Some(pty),
                         });
                     }
@@ -193,11 +205,14 @@ impl SessionManager {
         }
     }
 
-    pub fn refresh_metadata(&mut self) {
+    fn refresh_metadata(&mut self, saving: bool) {
         for ws in &mut self.workspaces {
             for tab in &mut ws.tabs {
                 if let Some(pty) = &mut tab.pty {
-                    let info = pty.inspect(&self.config.agent_resume_rules);
+                    let info = pty.inspect(
+                        &self.config.agent_resume_rules,
+                        saving && self.config.restore_agent_sessions,
+                    );
                     if let Some(cwd) = info.cwd {
                         tab.cwd = cwd;
                     }
@@ -209,9 +224,10 @@ impl SessionManager {
     }
 
     pub fn snapshot(&mut self) -> StateSnapshot {
-        self.refresh_metadata();
+        self.refresh_metadata(false);
         StateSnapshot {
             supports_workspace_folders: true,
+            supports_session_binding: true,
             active_workspace_id: self.active_workspace_id.clone(),
             workspaces: self
                 .workspaces
@@ -380,7 +396,7 @@ impl SessionManager {
         name: Option<String>,
         cwd: Option<String>,
     ) -> Result<TabDto, String> {
-        self.refresh_metadata();
+        self.refresh_metadata(false);
         let ws_idx = self
             .workspaces
             .iter()
@@ -557,6 +573,26 @@ impl SessionManager {
         Ok((ws_id, dto))
     }
 
+    pub fn bind_session(&mut self, tab_id: &str, session_id: &str) -> Result<(), String> {
+        if !self.config.restore_agent_sessions {
+            return Err("Agent session restore is disabled in config.json.".into());
+        }
+        let id = Uuid::parse_str(session_id.trim())
+            .map_err(|_| "Copy the chat ID (UUID) and try again.".to_string())?;
+        let rules = &self.config.agent_resume_rules;
+        let pty = self
+            .workspaces
+            .iter_mut()
+            .flat_map(|ws| &mut ws.tabs)
+            .find(|tab| tab.id == tab_id)
+            .and_then(|tab| tab.pty.as_mut())
+            .ok_or_else(|| "Terminal no longer exists.".to_string())?;
+        pty.bind_session(rules, id.to_string())?;
+        self.save_session()?;
+        self.emit_state();
+        Ok(())
+    }
+
     pub fn rename_tab(&mut self, tab_id: &str, name: String) -> Result<(), String> {
         let trimmed = name.trim().to_string();
         if trimmed.is_empty() {
@@ -686,7 +722,7 @@ impl SessionManager {
     }
 
     pub fn save_session(&mut self) -> Result<(), String> {
-        self.refresh_metadata();
+        self.refresh_metadata(true);
         let max_lines = self.config.max_persisted_scrollback_lines;
         let persisted = PersistedSession {
             version: 1,

@@ -42,6 +42,7 @@ export interface WorkspaceDto {
 
 export interface StateSnapshot {
   supports_workspace_folders?: boolean;
+  supports_session_binding?: boolean;
   active_workspace_id?: string | null;
   workspaces: WorkspaceDto[];
 }

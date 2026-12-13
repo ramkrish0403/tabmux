@@ -295,6 +295,24 @@ async fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn bind_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let session_id = read_clipboard(app).await?;
+    if session_id.len() > 64 {
+        return Err("Copy only the chat ID (UUID) and try again.".into());
+    }
+    expect_ok(
+        client
+            .request(ClientRequest::BindSession { tab_id, session_id })
+            .await?,
+    )
+}
+
+#[tauri::command]
 async fn rename_tab(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -550,6 +568,7 @@ pub fn run() {
             read_preview_file,
             stat_preview_mtime,
             open_external_url,
+            bind_session,
             rename_tab,
             close_tab,
             select_tab,

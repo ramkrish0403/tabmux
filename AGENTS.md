@@ -65,7 +65,7 @@ Preserve these behaviors when modifying the codebase:
 7. **Workspace folders and session restore (`crates/tabmuxd/src/manager.rs`):**
    - Persist the workspace folder separately from each tab's `cwd`. New terminals use an explicit directory override first, then the workspace folder. Unscoped workspaces retain active-tab inheritance.
    - Changing the folder leaves running shells untouched. Restore each tab in its saved directory. Check `supports_workspace_folders` before sending folder commands to a daemon retained across a live UI restart.
-   - Restore each tab ID once. Keep distinct tabs even when names or directories match. Run identical agent resume commands once per directory, preserving the other shells and their scrollback.
+   - Restore each tab ID once. Keep distinct tabs even when names or directories match. Restore exact agent sessions once across all workspaces. Never fall back to the latest conversation. Preserve shells and scrollback for missing or repeated IDs. Keep manual chat IDs scoped to the foreground agent process.
 
 ## Release & Versioning Checklist
 

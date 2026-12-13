@@ -417,6 +417,20 @@ export class TabmuxApp {
                 await backend.writeClipboard(path);
               } },
           ];
+          if (this.state.supports_session_binding && !isPreviewTab(tab) &&
+              tab.exited_code == null && !this.terminals.hasExited(tab.id)) {
+            items.push({
+              text: "Save Chat ID from Clipboard",
+              action: async () => {
+                try {
+                  await backend.bindSession(tab.id);
+                  window.alert("Chat ID saved for this agent. If you switch chats, save the new ID.");
+                } catch (err) {
+                  window.alert(String(err));
+                }
+              },
+            });
+          }
           if (tab.exited_code != null || this.terminals.hasExited(tab.id)) {
             items.push({ text: "Restart Shell", action: async () => {
               await backend.restartTab(tab.id);

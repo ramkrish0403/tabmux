@@ -4,3 +4,4 @@ pub mod persistence;
 pub mod process;
 pub mod pty;
 pub mod server;
+mod session_id;

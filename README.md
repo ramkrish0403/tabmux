@@ -9,7 +9,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 - **Low RAM architecture:**
   - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
-- **Clean coding-agent session restore:** Automatically detects and restores **`claude`**, **`codex`**, **`agy`**, and **`pi`** sessions (`claude --continue`, `codex resume --last`, `agy --continue`, `pi --continue`, or explicit session IDs) after a Full Quit or OS reboot. Configurable in `~/.config/tabmux/config.json`.
+- **Coding-agent session restore** remembers identified chats for `claude`, `codex`, `agy`, and `pi` after a full quit or OS reboot. Configure resume rules in `~/.config/tabmux/config.json`.
 
 ## Install (Prebuilt Binaries)
 
@@ -52,7 +52,11 @@ Choose **+ Workspace** and pick a folder. The workspace starts with the folder�
 
 Right-click a workspace to open a tab, choose a folder, rename it, or close it. Right-click a tab to rename it, copy its directory or preview file path, restart an exited shell, or close the tab.
 
-On full restore, Tabmux runs each identical agent resume command once per directory. Other tabs keep their scrollback and open a shell so you can select a different conversation.
+## Restoring chats after a reboot
+
+Tabmux saves explicit session IDs and checks the foreground agent’s open session files or process metadata when saving. Two tabs in the same folder can resume different chats. If a chat ID is missing or another tab already restored that chat, the tab opens a shell with its scrollback and a notice. Older saves without IDs cannot identify the original chat. Legacy `continue_args` are ignored during restore.
+
+Shared servers can hide the conversation ID from the terminal. To associate a chat manually, copy its UUID while the agent is running, right-click that terminal tab and choose **Save Chat ID from Clipboard**. This overrides detection for the current agent process. If you switch chats inside that process, save the new ID. You can also start with an explicit ID, such as `codex resume <id>` or `agy --conversation <id>`.
 
 ## Shortcuts
 

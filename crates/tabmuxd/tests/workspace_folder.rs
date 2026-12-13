@@ -40,36 +40,3 @@ fn workspace_folder_survives_restore_without_duplicating_tabs() {
     assert_eq!(restored.create_tab(&ws.id, None, None).unwrap().cwd, nested);
     restored.shutdown_all();
 }
-
-#[test]
-fn repeated_agent_command_runs_once_but_both_shells_are_restored() {
-    let tmp = tempfile::tempdir().unwrap();
-    let data = tmp.path().join("data");
-    let cfg = tmp.path().join("cfg");
-    let start = || SessionManager::new(data.clone(), cfg.clone(), broadcast::channel(64).0);
-    let mut mgr = start();
-    let ws = mgr.snapshot().workspaces.remove(0);
-    let second = mgr.create_tab(&ws.id, None, None).unwrap();
-    mgr.shutdown_all();
-
-    // Use a harmless shell builtin in place of a real coding agent.
-    std::fs::write(
-        cfg.join("config.json"),
-        r#"{"agent_resume_rules":[{"name":"echo","continue_args":["test"]}]}"#,
-    )
-    .unwrap();
-    let mut saved = load_session(&data).unwrap();
-    for tab in &mut saved.workspaces[0].tabs {
-        tab.agent = Some(tabmux_protocol::DetectedAgent {
-            tool: "echo".into(),
-            session_id: None,
-        });
-    }
-    save_session_atomic(&data, &saved).unwrap();
-    let mut restored = start();
-    let first_output = restored.attach_tab(&ws.tabs[0].id).unwrap();
-    let second_output = restored.attach_tab(&second.id).unwrap();
-    assert!(String::from_utf8_lossy(&first_output).contains("resuming session: echo test"));
-    assert!(String::from_utf8_lossy(&second_output).contains("Select a session manually"));
-    restored.shutdown_all();
-}

@@ -7,6 +7,7 @@ use tabmux_protocol::DetectedAgent;
 pub struct ProcessInfo {
     pub cwd: Option<String>,
     pub agent: Option<DetectedAgent>,
+    pub agent_pid: Option<u32>,
 }
 
 const INTERPRETERS: &[&str] = &["node", "bun", "deno", "python", "python3", "env", "sh", "bash", "zsh"];
@@ -61,7 +62,11 @@ pub fn detect_agent_from_argv(argv: &[String], rules: &[AgentResumeRule]) -> Opt
 fn extract_session_id(args: &[String], rule: &AgentResumeRule) -> Option<String> {
     // 1. Flag-based session IDs: `--resume <id>` or `--resume=<id>`
     for (i, arg) in args.iter().enumerate() {
-        for flag in &rule.id_flags {
+        if arg == "--" {
+            break;
+        }
+        let extra = (rule.name == "claude").then_some("--session-id");
+        for flag in rule.id_flags.iter().map(String::as_str).chain(extra) {
             if arg == flag {
                 if let Some(next) = args.get(i + 1) {
                     if !next.starts_with('-') && !next.is_empty() {
@@ -79,14 +84,11 @@ fn extract_session_id(args: &[String], rule: &AgentResumeRule) -> Option<String>
     // 2. Subcommand-based session IDs: e.g. `codex resume <id>` (ignoring `--last`)
     if let Some(sub) = &rule.id_subcommand {
         if let Some(pos) = args.iter().position(|a| a == sub) {
-            for next in args.iter().skip(pos + 1) {
-                if next.starts_with('-') {
-                    continue;
-                }
-                if !next.is_empty() {
-                    return Some(next.clone());
-                }
-            }
+            // A prompt after --last or an option value isn't a session ID.
+            return args
+                .get(pos + 1)
+                .filter(|next| !next.starts_with('-') && !next.is_empty())
+                .cloned();
         }
     }
 
@@ -157,6 +159,7 @@ fn inspect_linux(fg_pid: u32, shell_pid: Option<u32>, rules: &[AgentResumeRule])
         if info.agent.is_none() {
             if let Some(argv) = read_linux_cmdline(pid) {
                 if let Some(agent) = detect_agent_from_argv(&argv, rules) {
+                    info.agent_pid = Some(pid);
                     info.agent = Some(agent);
                     // Prefer the agent process's cwd if available.
                     if let Ok(path) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
@@ -219,6 +222,7 @@ fn inspect_macos(fg_pid: u32, shell_pid: Option<u32>, rules: &[AgentResumeRule])
         if info.agent.is_none() {
             if let Some(argv) = read_macos_argv(pid) {
                 if let Some(agent) = detect_agent_from_argv(&argv, rules) {
+                    info.agent_pid = Some(pid);
                     info.agent = Some(agent);
                     if let Some(agent_cwd) = read_macos_cwd(pid) {
                         info.cwd = Some(agent_cwd);
@@ -376,10 +380,23 @@ mod tests {
             })
         );
 
-        let agy = detect_agent_from_argv(
-            &["agy".into(), "--conversation=conv-42".into()],
-            &rules,
+        for option in ["--last", "--model"] {
+            let argv = ["codex", "resume", option, "not-a-session"].map(str::to_owned);
+            assert_eq!(
+                detect_agent_from_argv(&argv, &rules).unwrap().session_id,
+                None
+            );
+        }
+        let argv = ["claude", "--session-id", "my-id"].map(str::to_owned);
+        assert_eq!(
+            detect_agent_from_argv(&argv, &rules)
+                .unwrap()
+                .session_id
+                .as_deref(),
+            Some("my-id")
         );
+
+        let agy = detect_agent_from_argv(&["agy".into(), "--conversation=conv-42".into()], &rules);
         assert_eq!(
             agy,
             Some(DetectedAgent {

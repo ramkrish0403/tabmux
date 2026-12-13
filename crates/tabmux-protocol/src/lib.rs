@@ -61,6 +61,8 @@ pub struct WorkspaceDto {
 pub struct StateSnapshot {
     #[serde(default)]
     pub supports_workspace_folders: bool,
+    #[serde(default)]
+    pub supports_session_binding: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_workspace_id: Option<String>,
     pub workspaces: Vec<WorkspaceDto>,
@@ -112,6 +114,10 @@ pub enum ClientRequest {
         kind: TabKind,
         #[serde(default)]
         name: Option<String>,
+    },
+    BindSession {
+        tab_id: String,
+        session_id: String,
     },
     RenameTab {
         tab_id: String,

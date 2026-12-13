@@ -235,6 +235,7 @@ pub struct PtySession {
     child: Box<dyn Child + Send + Sync>,
     master_fd: Option<RawFd>,
     child_pid: Option<u32>,
+    bound_session: Option<(u32, String, String)>,
     pub state: Arc<Mutex<TerminalState>>,
     pub exited_code: Arc<Mutex<Option<i32>>>,
 }
@@ -349,6 +350,7 @@ impl PtySession {
             child,
             master_fd,
             child_pid,
+            bound_session: None,
             state,
             exited_code,
         })
@@ -408,8 +410,35 @@ impl PtySession {
         }
     }
 
-    pub fn inspect(&self, rules: &[AgentResumeRule]) -> ProcessInfo {
-        inspect_pty_foreground(self.master_fd, self.child_pid, rules)
+    pub fn bind_session(&mut self, rules: &[AgentResumeRule], id: String) -> Result<(), String> {
+        let info = inspect_pty_foreground(self.master_fd, self.child_pid, rules);
+        let (Some(pid), Some(agent)) = (info.agent_pid, info.agent) else {
+            return Err("Start an agent in this tab before saving its chat ID.".into());
+        };
+        if !rules.iter().any(|rule| {
+            rule.name == agent.tool && rule.resume_id_args.iter().any(|arg| arg.contains("{id}"))
+        }) {
+            return Err("This agent has no session ID resume rule.".into());
+        }
+        self.bound_session = Some((pid, agent.tool, id));
+        Ok(())
+    }
+
+    pub fn inspect(&mut self, rules: &[AgentResumeRule], saving: bool) -> ProcessInfo {
+        let mut info = inspect_pty_foreground(self.master_fd, self.child_pid, rules);
+        if let (Some(pid), Some(agent)) = (info.agent_pid, &mut info.agent) {
+            if let Some((owner, tool, id)) = &self.bound_session {
+                if pid == *owner && agent.tool == *tool {
+                    agent.session_id = Some(id.clone());
+                    return info;
+                }
+            }
+            if saving {
+                crate::session_id::resolve(agent, pid);
+            }
+        }
+        self.bound_session = None;
+        info
     }
 
     pub fn poll_exit_code(&mut self) -> Option<i32> {

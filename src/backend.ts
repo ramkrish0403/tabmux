@@ -87,6 +87,10 @@ export const backend = {
     return invoke<void>("open_external_url", { url });
   },
 
+  bindSession(tabId: string): Promise<void> {
+    return invoke("bind_session", { tabId });
+  },
+
   renameTab(tabId: string, name: string): Promise<void> {
     return invoke<void>("rename_tab", { tabId, name });
   },

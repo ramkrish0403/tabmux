@@ -6,7 +6,8 @@ use tabmux_protocol::DetectedAgent;
 pub struct AgentResumeRule {
     /// Canonical tool / executable basename (e.g. "claude", "codex", "agy", "pi").
     pub name: String,
-    /// Arguments used when resuming the most recent session in the tab's cwd.
+    /// Legacy config field. A latest-session command cannot identify a tab's chat.
+    #[serde(default)]
     pub continue_args: Vec<String>,
     /// Optional flag(s) to extract an explicit session ID from argv (e.g. ["--resume", "-r"]).
     #[serde(default)]
@@ -116,14 +117,15 @@ impl AppConfig {
             .agent_resume_rules
             .iter()
             .find(|r| r.name == agent.tool)?;
-        let args: Vec<String> = match (&agent.session_id, rule.resume_id_args.is_empty()) {
-            (Some(id), false) => rule
-                .resume_id_args
-                .iter()
-                .map(|a| a.replace("{id}", id))
-                .collect(),
-            _ => rule.continue_args.clone(),
-        };
+        let id = agent.session_id.as_deref()?;
+        if id.trim().is_empty()
+            || id.chars().any(char::is_control)
+            || id.starts_with('-')
+            || !rule.resume_id_args.iter().any(|a| a.contains("{id}"))
+        {
+            return None;
+        }
+        let args = rule.resume_id_args.iter().map(|a| a.replace("{id}", id));
         let mut parts = vec![shell_quote(&rule.name)];
         for arg in args {
             parts.push(shell_quote(&arg));
@@ -148,7 +150,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_continue_and_explicit_resume_commands() {
+    fn only_builds_exact_resume_commands() {
         let cfg = AppConfig::default();
 
         assert_eq!(
@@ -157,7 +159,7 @@ mod tests {
                 session_id: None,
             })
             .as_deref(),
-            Some("claude --continue")
+            None
         );
         assert_eq!(
             cfg.build_resume_command(&DetectedAgent {
@@ -173,7 +175,7 @@ mod tests {
                 session_id: None,
             })
             .as_deref(),
-            Some("codex resume --last")
+            None
         );
         assert_eq!(
             cfg.build_resume_command(&DetectedAgent {
@@ -189,7 +191,7 @@ mod tests {
                 session_id: None,
             })
             .as_deref(),
-            Some("agy --continue")
+            None
         );
         assert_eq!(
             cfg.build_resume_command(&DetectedAgent {
@@ -199,6 +201,17 @@ mod tests {
             .as_deref(),
             Some("pi --session 'sess with space'")
         );
+    }
+
+    #[test]
+    fn a_rule_without_an_id_placeholder_cannot_restore_a_specific_chat() {
+        let mut cfg = AppConfig::default();
+        cfg.agent_resume_rules[0].resume_id_args = vec!["--continue".into()];
+        let agent = DetectedAgent {
+            tool: "claude".into(),
+            session_id: Some("abc".into()),
+        };
+        assert!(cfg.build_resume_command(&agent).is_none());
     }
 
     #[test]

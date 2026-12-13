@@ -222,6 +222,12 @@ async fn handle_client(
                     }
                     Err(message) => ResponsePayload::Error { message },
                 },
+                ClientRequest::BindSession { tab_id, session_id } => {
+                    match mgr.bind_session(&tab_id, &session_id) {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                }
                 ClientRequest::RenameTab { tab_id, name } => match mgr.rename_tab(&tab_id, name) {
                     Ok(()) => {
                         let _ = mgr.save_session();
