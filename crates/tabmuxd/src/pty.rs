@@ -273,6 +273,7 @@ impl PtySession {
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TABMUX_TAB_ID", &tab_id);
+        cmd.env("TABMUX_SOCKET", tabmux_protocol::default_socket_path());
 
         let child = pair
             .slave
@@ -410,7 +411,12 @@ impl PtySession {
         }
     }
 
-    pub fn bind_session(&mut self, rules: &[AgentResumeRule], id: String) -> Result<(), String> {
+    pub fn bind_session(
+        &mut self,
+        rules: &[AgentResumeRule],
+        id: String,
+        reporter: Option<(&str, u32)>,
+    ) -> Result<bool, String> {
         let info = inspect_pty_foreground(self.master_fd, self.child_pid, rules);
         let (Some(pid), Some(agent)) = (info.agent_pid, info.agent) else {
             return Err("Start an agent in this tab before saving its chat ID.".into());
@@ -420,8 +426,23 @@ impl PtySession {
         }) {
             return Err("This agent has no session ID resume rule.".into());
         }
+        if let Some((tool, peer)) = reporter {
+            if tool != agent.tool || !crate::process::is_agent_hook(peer, pid, rules) {
+                return Err("Hook does not belong to the foreground agent.".into());
+            }
+            // PreInvocation can repeat many times during one turn.
+            if self
+                .bound_session
+                .as_ref()
+                .is_some_and(|(owner, name, current)| {
+                    *owner == pid && name == tool && *current == id
+                })
+            {
+                return Ok(false);
+            }
+        }
         self.bound_session = Some((pid, agent.tool, id));
-        Ok(())
+        Ok(true)
     }
 
     pub fn inspect(&mut self, rules: &[AgentResumeRule], saving: bool) -> ProcessInfo {

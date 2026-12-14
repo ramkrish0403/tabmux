@@ -574,6 +574,25 @@ impl SessionManager {
     }
 
     pub fn bind_session(&mut self, tab_id: &str, session_id: &str) -> Result<(), String> {
+        self.store_binding(tab_id, session_id, None)
+    }
+
+    pub fn report_session(
+        &mut self,
+        tab_id: &str,
+        session_id: &str,
+        tool: &str,
+        peer: u32,
+    ) -> Result<(), String> {
+        self.store_binding(tab_id, session_id, Some((tool, peer)))
+    }
+
+    fn store_binding(
+        &mut self,
+        tab_id: &str,
+        session_id: &str,
+        reporter: Option<(&str, u32)>,
+    ) -> Result<(), String> {
         if !self.config.restore_agent_sessions {
             return Err("Agent session restore is disabled in config.json.".into());
         }
@@ -587,7 +606,9 @@ impl SessionManager {
             .find(|tab| tab.id == tab_id)
             .and_then(|tab| tab.pty.as_mut())
             .ok_or_else(|| "Terminal no longer exists.".to_string())?;
-        pty.bind_session(rules, id.to_string())?;
+        if !pty.bind_session(rules, id.to_string(), reporter)? {
+            return Ok(());
+        }
         self.save_session()?;
         self.emit_state();
         Ok(())

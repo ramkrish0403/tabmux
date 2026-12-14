@@ -115,6 +115,11 @@ pub enum ClientRequest {
         #[serde(default)]
         name: Option<String>,
     },
+    ReportSession {
+        tab_id: String,
+        tool: String,
+        session_id: String,
+    },
     BindSession {
         tab_id: String,
         session_id: String,

@@ -40,6 +40,9 @@ chmod +x tabmux_*_amd64.AppImage
 
 ## CLI Commands
 ```bash
+tabmux hooks status      # inspect integration files without changing them
+tabmux hooks install     # set up all four agents, or specify names such as codex pi
+tabmux hooks remove      # remove Tabmux integrations for all or selected agents
 tabmux open <path>       # open a .md or .html file as a rendered preview tab
 tabmux update            # download and install latest release (prompts to restart if running)
 tabmux update --restart  # update and restart tabmuxd + GUI automatically
@@ -54,9 +57,28 @@ Right-click a workspace to open a tab, choose a folder, rename it, or close it. 
 
 ## Restoring chats after a reboot
 
+### One-time setup for new chats and switches
+
+Run `tabmux hooks status` to see the target files. Run `tabmux hooks install` from a stable installation, or select just the harnesses you use with a command like `tabmux hooks install claude codex`. Use a packaged installation with a persistent `tabmuxd` path for hooks. A temporary AppImage mount cannot provide that path.
+
+Open a new Tabmux terminal. Review and trust the Tabmux hook in Codex using `/hooks`. Approve the other harnesses’ integrations if prompted. You can then type `claude`, `codex`, `pi`, or `agy` as usual. After a Tabmux upgrade, fully quit and reopen once to load the updated daemon.
+
+| Harness | Default integration file | What reports the active chat |
+|---|---|---|
+| Claude Code | `~/.claude/settings.json` | `SessionStart` |
+| Codex | `~/.codex/hooks.json` | `SessionStart` |
+| Pi | `~/.pi/agent/extensions/tabmux-session.ts` | `session_start` for persistent sessions |
+| Antigravity CLI | `~/.gemini/config/hooks.json` | `SessionStart` and `PreInvocation` with a matching top-level conversation ID (CLI 1.5.22+) |
+
+Codex setup also appends a marked function to your Bash or Zsh startup file. It adds `--no-daemon` for bare `codex`, `codex resume` and `codex fork` inside Tabmux so the hook runs under the correct terminal. Existing aliases and functions take precedence. With a different shell or an existing wrapper, use `codex --no-daemon` explicitly. Removing the integration takes effect in new shells.
+
+The helper sends just the tab ID, tool name and conversation UUID over the local socket. Tabmux verifies that the helper belongs to the foreground agent, then saves the new ID immediately. **A switch only becomes visible when the harness reports it.** Codex can defer this until your first prompt in the selected chat. If you reboot before that, the previous chat can still be saved. `status` checks configuration files only, so it cannot tell whether a hook has been trusted or has fired.
+
+### Fallbacks
+
 Tabmux saves explicit session IDs and checks the foreground agent’s open session files or process metadata when saving. Two tabs in the same folder can resume different chats. If a chat ID is missing or another tab already restored that chat, the tab opens a shell with its scrollback and a notice. Older saves without IDs cannot identify the original chat. Legacy `continue_args` are ignored during restore.
 
-Shared servers can hide the conversation ID from the terminal. To associate a chat manually, copy its UUID while the agent is running, right-click that terminal tab and choose **Save Chat ID from Clipboard**. This overrides detection for the current agent process. If you switch chats inside that process, save the new ID. You can also start with an explicit ID, such as `codex resume <id>` or `agy --conversation <id>`.
+Shared servers can hide the conversation ID from the terminal. To associate a chat manually, copy its UUID while the agent is running, right-click that terminal tab and choose **Save Chat ID from Clipboard**. This overrides process detection until the agent exits or a new hook event updates the ID. If hooks are unavailable, save the new ID when you switch chats. You can also start with an explicit ID, such as `codex resume <id>` or `agy --conversation <id>`.
 
 ## Shortcuts
 

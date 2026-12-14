@@ -105,6 +105,11 @@ async fn handle_client(
     events_tx: broadcast::Sender<ServerEvent>,
     shutdown_notify: Arc<Notify>,
 ) {
+    let peer_pid = stream
+        .peer_cred()
+        .ok()
+        .and_then(|cred| cred.pid())
+        .and_then(|pid| u32::try_from(pid).ok());
     let (mut reader, mut writer) = stream.into_split();
     let (out_tx, mut out_rx) = mpsc::channel::<ServerMessage>(256);
 
@@ -222,6 +227,19 @@ async fn handle_client(
                     }
                     Err(message) => ResponsePayload::Error { message },
                 },
+                ClientRequest::ReportSession {
+                    tab_id,
+                    tool,
+                    session_id,
+                } => {
+                    let result = peer_pid
+                        .ok_or_else(|| "Missing hook process ID".to_string())
+                        .and_then(|pid| mgr.report_session(&tab_id, &session_id, &tool, pid));
+                    match result {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                }
                 ClientRequest::BindSession { tab_id, session_id } => {
                     match mgr.bind_session(&tab_id, &session_id) {
                         Ok(()) => ResponsePayload::Ok,

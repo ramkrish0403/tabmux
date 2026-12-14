@@ -109,7 +109,7 @@ impl DaemonClient {
     }
 }
 
-fn find_daemon_binary() -> Result<PathBuf, String> {
+pub(crate) fn find_daemon_binary() -> Result<PathBuf, String> {
     if let Ok(explicit) = std::env::var("TABMUXD_BIN") {
         let p = PathBuf::from(explicit);
         if p.exists() {

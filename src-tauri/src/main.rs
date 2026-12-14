@@ -7,6 +7,7 @@ fn print_help() {
          USAGE:\n\
          \x20 tabmux                    Launch the tabmux terminal window\n\
          \x20 tabmux open <path>        Open a Markdown or HTML file as a preview tab\n\
+         \x20 tabmux hooks [status|install|remove] [claude codex agy pi]   Manage chat restore hooks\n\
          \x20 tabmux update             Download and install the latest GitHub Release\n\
          \x20 tabmux update --restart   Update and restart tabmuxd + GUI automatically\n\
          \x20 tabmux update --check     Check whether a newer release is available\n\
@@ -46,6 +47,13 @@ fn main() {
                 }
                 return;
             }
+            "hooks" => match tabmux_lib::manage_hooks(&args[1..]) {
+                Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+                Err(err) => {
+                    eprintln!("Hook setup failed: {err}");
+                    std::process::exit(1);
+                }
+            },
             "update" => {
                 let opts = tabmux_lib::update::parse_update_args(&args[1..]);
                 if let Err(e) = tabmux_lib::update::run_update(opts) {

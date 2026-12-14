@@ -319,6 +319,62 @@ fn read_macos_argv(pid: u32) -> Option<Vec<String>> {
     }
 }
 
+// The socket peer is the short-lived Tabmux helper. A shared server, an old
+// process, or a nested agent may inherit the tab ID without owning its PTY.
+pub fn is_agent_hook(mut peer: u32, owner: u32, rules: &[AgentResumeRule]) -> bool {
+    for _ in 0..16 {
+        let Some(parent) = parent_pid(peer) else {
+            break;
+        };
+        if parent == owner {
+            return true;
+        }
+        if parent <= 1 {
+            break;
+        }
+        #[cfg(target_os = "linux")]
+        let argv = read_linux_cmdline(parent);
+        #[cfg(target_os = "macos")]
+        let argv = read_macos_argv(parent);
+        if argv
+            .as_deref()
+            .and_then(|a| detect_agent_from_argv(a, rules))
+            .is_some()
+        {
+            return false;
+        }
+        peer = parent;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+#[cfg(target_os = "macos")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    let read = unsafe {
+        libc::proc_pidinfo(
+            pid as _,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (read == size).then_some(info.pbi_ppid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
