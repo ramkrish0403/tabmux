@@ -1,0 +1,549 @@
+//! The live pages. Each browser tab is a native view placed over the page area
+//! of the interface. Sign-in popups are small windows of their own.
+
+use super::policy::{navigation_for, popup_title, unique_download_path, Navigation};
+use super::throttle::{Next, PageChange, Throttle};
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
+use tabmux_protocol::ClientRequest;
+use tauri::webview::{
+    DownloadEvent, NewWindowFeatures, NewWindowResponse, PermissionResponse, WebviewBuilder,
+};
+use tauri::{
+    AppHandle, Emitter, EventTarget, LogicalPosition, LogicalSize, Manager, Url, Webview,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry,
+};
+use tauri_plugin_opener::OpenerExt;
+
+/// A place in the interface, in CSS pixels.
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+impl Rect {
+    fn position(self) -> LogicalPosition<f64> {
+        LogicalPosition::new(self.x, self.y)
+    }
+
+    fn size(self) -> LogicalSize<f64> {
+        LogicalSize::new(self.w.max(1.0), self.h.max(1.0))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Go {
+    Back,
+    Forward,
+    Reload,
+    Stop,
+}
+
+/// The tab a page or popup belongs to, and the profile whose logins it uses.
+#[derive(Clone)]
+pub struct Origin {
+    pub app: AppHandle,
+    pub tab_id: String,
+    pub profile_id: String,
+    pub storage: PathBuf,
+}
+
+struct Page {
+    webview: Webview,
+    profile_id: String,
+}
+
+#[derive(Default)]
+pub struct Pages {
+    pages: Mutex<HashMap<String, Page>>,
+    visible: Mutex<Option<String>>,
+    throttle: Mutex<Throttle>,
+    /// Profiles whose downloads are handled already. On Linux the engine reports
+    /// a download to every page of its profile, so only the first one listens.
+    download_profiles: Mutex<HashSet<String>>,
+}
+
+fn text(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Accepts what a tab may load as its own address.
+fn tab_url(url: &str) -> Result<Url, String> {
+    let parsed = Url::parse(url).map_err(|_| format!("Not a web address: {url}"))?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        "about" if parsed.path() == "blank" => Ok(parsed),
+        _ => Err(format!("Not a web address: {url}")),
+    }
+}
+
+impl Pages {
+    fn get(&self, tab_id: &str) -> Result<Webview, String> {
+        let pages = self.pages.lock().unwrap();
+        let page = pages.get(tab_id).ok_or("This page is not open.")?;
+        Ok(page.webview.clone())
+    }
+
+    pub fn show(&self, origin: &Origin, url: &str, rect: Rect) -> Result<(), String> {
+        match self.get(&origin.tab_id) {
+            Ok(page) => {
+                self.set_rect(&origin.tab_id, rect)?;
+                page.show().map_err(text)?;
+            }
+            Err(_) => {
+                let webview = open_page(origin, tab_url(url)?, rect)?;
+                let page = Page {
+                    webview,
+                    profile_id: origin.profile_id.clone(),
+                };
+                let mut pages = self.pages.lock().unwrap();
+                pages.insert(origin.tab_id.clone(), page);
+            }
+        }
+        *self.visible.lock().unwrap() = Some(origin.tab_id.clone());
+        for (id, page) in self.pages.lock().unwrap().iter() {
+            if *id != origin.tab_id {
+                page.webview.hide().map_err(text)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_rect(&self, tab_id: &str, rect: Rect) -> Result<(), String> {
+        self.get(tab_id)?
+            .set_bounds(tauri::Rect {
+                position: rect.position().into(),
+                size: rect.size().into(),
+            })
+            .map_err(text)
+    }
+
+    pub fn hide_all(&self, app: &AppHandle) {
+        for page in self.pages.lock().unwrap().values() {
+            let _ = page.webview.hide();
+        }
+        if self.visible.lock().unwrap().take().is_some() {
+            // Otherwise the hidden page would keep the keyboard.
+            let _ = self.focus(app, None);
+        }
+    }
+
+    pub fn retain(&self, live_ids: &[String]) {
+        let live = |id: &str| live_ids.iter().any(|l| l == id);
+        self.pages.lock().unwrap().retain(|id, page| {
+            let keep = live(id);
+            if !keep {
+                let _ = page.webview.close();
+            }
+            keep
+        });
+        self.throttle.lock().unwrap().retain(live);
+        let mut visible = self.visible.lock().unwrap();
+        if visible.as_deref().is_some_and(|id| !live(id)) {
+            *visible = None;
+        }
+    }
+
+    pub fn navigate(&self, tab_id: &str, url: &str) -> Result<(), String> {
+        let url = tab_url(url)?;
+        self.get(tab_id)?.navigate(url).map_err(text)
+    }
+
+    pub fn go(&self, tab_id: &str, action: Go) -> Result<(), String> {
+        let page = self.get(tab_id)?;
+        #[cfg(target_os = "linux")]
+        let result = page.with_webview(move |view| {
+            use webkit2gtk::WebViewExt;
+            let view = view.inner();
+            match action {
+                Go::Back => view.go_back(),
+                Go::Forward => view.go_forward(),
+                Go::Reload => view.reload(),
+                Go::Stop => view.stop_loading(),
+            }
+        });
+        #[cfg(not(target_os = "linux"))]
+        let result = match action {
+            Go::Back => page.eval("history.back()"),
+            Go::Forward => page.eval("history.forward()"),
+            Go::Reload => page.reload(),
+            Go::Stop => page.eval("window.stop()"),
+        };
+        result.map_err(text)
+    }
+
+    pub fn zoom(&self, tab_id: &str, factor: f64) -> Result<(), String> {
+        let factor = if factor.is_finite() { factor } else { 1.0 };
+        self.get(tab_id)?
+            .set_zoom(factor.clamp(0.25, 5.0))
+            .map_err(text)
+    }
+
+    pub fn focus(&self, app: &AppHandle, tab_id: Option<&str>) -> Result<(), String> {
+        let target = match tab_id {
+            Some(id) => self.get(id)?,
+            None => app.get_webview("main").ok_or("no interface")?,
+        };
+        target.set_focus().map_err(text)
+    }
+
+    pub fn close_profile(&self, app: &AppHandle, profile_id: &str) {
+        self.close_where(app, |id| id == profile_id);
+    }
+
+    pub fn close_all(&self, app: &AppHandle) {
+        self.close_where(app, |_| true);
+    }
+
+    fn close_where(&self, app: &AppHandle, matches: impl Fn(&str) -> bool) {
+        for (label, window) in app.webview_windows() {
+            if popup_profile(&label).is_some_and(&matches) {
+                let _ = window.destroy();
+            }
+        }
+        self.pages.lock().unwrap().retain(|_, page| {
+            let close = matches(&page.profile_id);
+            if close {
+                let _ = page.webview.close();
+            }
+            !close
+        });
+    }
+
+    /// Whether a new page of this profile should listen for downloads.
+    fn handles_downloads(&self, profile_id: &str) -> bool {
+        !cfg!(target_os = "linux")
+            || self
+                .download_profiles
+                .lock()
+                .unwrap()
+                .insert(profile_id.to_string())
+    }
+}
+
+impl Origin {
+    fn pages(&self) -> tauri::State<'_, super::Browser> {
+        self.app.state::<super::Browser>()
+    }
+
+    /// Shows a short message in the toolbar of the visible browser tab.
+    fn notice(&self, text: String) {
+        let tab_id = self.pages().pages.visible.lock().unwrap().clone();
+        let _ = self.app.emit_to(
+            EventTarget::webview("main"),
+            "browser-notice",
+            serde_json::json!({ "tab_id": tab_id, "text": text }),
+        );
+    }
+
+    fn open_externally(&self, url: &Url) {
+        let _ = self.app.opener().open_url(url.as_str(), None::<&str>);
+    }
+
+    fn may_load(&self, url: &Url) -> bool {
+        let rule = navigation_for(url);
+        if rule == Navigation::OpenExternally {
+            self.open_externally(url);
+        }
+        rule == Navigation::Allow
+    }
+
+    fn on_download(&self, event: DownloadEvent<'_>) -> bool {
+        let name = |path: &std::path::Path| {
+            let name = path.file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        match event {
+            DownloadEvent::Requested { destination, .. } => {
+                let folder = dirs::download_dir().or_else(dirs::home_dir);
+                let Some(folder) = folder else {
+                    return false;
+                };
+                *destination = unique_download_path(&folder, &name(destination));
+                self.notice(format!("Downloading {}…", name(destination)));
+            }
+            DownloadEvent::Finished { path, success, .. } => {
+                let name = path.map_or_else(|| "file".into(), |p| name(&p));
+                self.notice(if success {
+                    format!("Saved {name} to Downloads")
+                } else {
+                    "Download failed".into()
+                });
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Tells the daemon what the page shows now.
+    fn page_changed(&self, change: PageChange) {
+        let record = |now| {
+            let browser = self.pages();
+            let mut throttle = browser.pages.throttle.lock().unwrap();
+            throttle.record(&self.tab_id, change, now)
+        };
+        match record(Instant::now()) {
+            Next::Send(change) => self.send(change),
+            Next::FlushIn(delay) => {
+                let origin = self.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(delay).await;
+                    let change = {
+                        let browser = origin.pages();
+                        let mut throttle = browser.pages.throttle.lock().unwrap();
+                        throttle.flush(&origin.tab_id, Instant::now())
+                    };
+                    if let Some(change) = change {
+                        origin.send(change);
+                    }
+                });
+            }
+            Next::Nothing => {}
+        }
+    }
+
+    fn send(&self, change: PageChange) {
+        self.request(ClientRequest::UpdateBrowserTab {
+            tab_id: self.tab_id.clone(),
+            url: change.url,
+            title: change.title,
+        });
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_tab_beside(&self, url: String) {
+        self.request(ClientRequest::OpenBrowserTab {
+            workspace_id: None,
+            source_tab_id: Some(self.tab_id.clone()),
+            url,
+            profile_id: Some(self.profile_id.clone()),
+            reuse: false,
+        });
+    }
+
+    fn request(&self, request: ClientRequest) {
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            // The tab may be gone by now, which is fine.
+            if let Some(client) = app.state::<crate::AppState>().existing_client().await {
+                let _ = client.request(request).await;
+            }
+        });
+    }
+}
+
+/// The rules every page follows, in a tab or in a popup. The two builders have
+/// the same functions but no common trait.
+macro_rules! with_page_rules {
+    ($builder:expr, $origin:expr) => {{
+        let (nav, opener) = ($origin.clone(), $origin.clone());
+        let mut builder = $builder
+            .on_navigation(move |url| nav.may_load(url))
+            .on_permission_request(|_, _| PermissionResponse::Deny)
+            .on_new_window(move |url, features| open_popup(&opener, &url, features));
+        #[cfg(target_os = "linux")]
+        {
+            builder = builder.data_directory($origin.storage.clone());
+        }
+        if $origin.pages().pages.handles_downloads(&$origin.profile_id) {
+            let downloads = $origin.clone();
+            builder = builder.on_download(move |_, event| downloads.on_download(event));
+        }
+        builder
+    }};
+}
+
+fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Webview, String> {
+    let window = origin.app.get_window("main").ok_or("no main window")?;
+    let label = format!("browser-{}", origin.tab_id);
+    let titled = origin.clone();
+    let builder = with_page_rules!(
+        WebviewBuilder::new(label, WebviewUrl::External(url)),
+        origin
+    )
+    .on_document_title_changed(move |_, title| {
+        titled.page_changed(PageChange {
+            title: Some(title),
+            url: None,
+        });
+    });
+    let page = window
+        .add_child(builder, rect.position(), rect.size())
+        .map_err(text)?;
+    #[cfg(target_os = "linux")]
+    watch_page(&page, origin.clone())?;
+    Ok(page)
+}
+
+fn popup_label(profile_id: &str) -> String {
+    static COUNT: AtomicUsize = AtomicUsize::new(0);
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    format!("popup-{n}-{profile_id}")
+}
+
+fn popup_profile(label: &str) -> Option<&str> {
+    let (_, profile_id) = label.strip_prefix("popup-")?.split_once('-')?;
+    Some(profile_id)
+}
+
+/// Opens a window a page asked for. It stays connected to that page, which
+/// "Sign in with…" needs to finish.
+fn open_popup(origin: &Origin, url: &Url, features: NewWindowFeatures) -> NewWindowResponse<Wry> {
+    if !origin.may_load(url) {
+        return NewWindowResponse::Deny;
+    }
+    let blank = Url::parse("about:blank").expect("a valid address");
+    let builder = WebviewWindowBuilder::new(
+        &origin.app,
+        popup_label(&origin.profile_id),
+        WebviewUrl::External(blank),
+    );
+    let window = with_page_rules!(builder, origin)
+        .title(popup_title(url, ""))
+        .inner_size(520.0, 680.0)
+        .window_features(features)
+        .on_document_title_changed(|window, title| set_popup_title(&window, &title))
+        .build();
+    match window {
+        Ok(window) => {
+            #[cfg(target_os = "linux")]
+            watch_popup(&window, origin.clone());
+            NewWindowResponse::Create { window }
+        }
+        Err(e) => {
+            eprintln!("tabmux: could not open a popup: {e}");
+            NewWindowResponse::Deny
+        }
+    }
+}
+
+fn set_popup_title(window: &WebviewWindow, title: &str) {
+    if let Ok(url) = window.url() {
+        let _ = window.set_title(&popup_title(&url, title));
+    }
+}
+
+/// Tauri and its plugins add scripts to every page. Websites must not get them: the
+/// dialog plugin's `confirm()` always counts as "yes", and the opener plugin breaks
+/// links that open a new tab. Call this before the page starts loading.
+#[cfg(target_os = "linux")]
+fn remove_injected_scripts(view: &webkit2gtk::WebView) {
+    use webkit2gtk::{UserContentManagerExt, WebViewExt};
+    if let Some(manager) = view.user_content_manager() {
+        manager.remove_all_scripts();
+    }
+}
+
+/// Links that ask for a new tab become browser tabs. WebKit reports them before
+/// windows opened by scripts, which go on to `open_popup`.
+#[cfg(target_os = "linux")]
+fn links_become_tabs(view: &webkit2gtk::WebView, origin: Origin) {
+    use webkit2gtk::glib::prelude::Cast;
+    use webkit2gtk::{
+        NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt,
+        PolicyDecisionType, URIRequestExt, WebViewExt,
+    };
+    view.connect_decide_policy(move |_, decision, kind| {
+        if kind != PolicyDecisionType::NewWindowAction {
+            return false;
+        }
+        let action = decision
+            .downcast_ref::<NavigationPolicyDecision>()
+            .and_then(|d| d.navigation_action());
+        let Some(action) = action else { return false };
+        let url = action.request().and_then(|r| r.uri());
+        let url = url.filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+        match url {
+            Some(url) if action.navigation_type() == NavigationType::LinkClicked => {
+                decision.ignore();
+                origin.open_tab_beside(url.to_string());
+                true
+            }
+            _ => false,
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
+    use webkit2gtk::WebViewExt;
+    page.with_webview(move |view| {
+        let view = view.inner();
+        remove_injected_scripts(&view);
+        links_become_tabs(&view, origin.clone());
+        let moved = origin.clone();
+        view.connect_uri_notify(move |view| {
+            let url = view.uri().map(|u| u.to_string());
+            if url.as_deref().is_some_and(|u| tab_url(u).is_ok()) {
+                moved.page_changed(PageChange { url, title: None });
+            }
+        });
+        view.connect_web_process_terminated(move |_, _| {
+            origin.notice("This page stopped working. Reload to try again.".into());
+        });
+    })
+    .map_err(text)
+}
+
+#[cfg(target_os = "linux")]
+fn watch_popup(window: &WebviewWindow, origin: Origin) {
+    use gtk::prelude::WidgetExt;
+    use webkit2gtk::WebViewExt;
+    let handle = window.clone();
+    let _ = window.with_webview(move |view| {
+        let view = view.inner();
+        remove_injected_scripts(&view);
+        links_become_tabs(&view, origin);
+        let moved = handle.clone();
+        view.connect_uri_notify(move |view| {
+            set_popup_title(&moved, &view.title().unwrap_or_default());
+        });
+        // A page that closes itself takes its view along, but not the window.
+        view.connect_destroy(move |_| {
+            let _ = handle.destroy();
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn popups_remember_their_profile() {
+        let label = popup_label("6f0c-1");
+        assert_eq!(popup_profile(&label), Some("6f0c-1"));
+        assert_ne!(label, popup_label("6f0c-1"));
+        for other in ["main", "browser-popup-1-x", "popup-"] {
+            assert_eq!(popup_profile(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn tabs_only_load_web_addresses() {
+        for ok in [
+            "https://a.example/",
+            "http://localhost:3000/x",
+            "about:blank",
+        ] {
+            assert!(tab_url(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "file:///etc/passwd",
+            "tauri://localhost/",
+            "data:text/html,x",
+            "about:srcdoc",
+            "x",
+        ] {
+            assert!(tab_url(bad).is_err(), "{bad}");
+        }
+    }
+}

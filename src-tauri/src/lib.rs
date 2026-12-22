@@ -135,6 +135,30 @@ fn show_message(window: tauri::Window, text: String) {
         .show(|_| {});
 }
 
+/// Asks a yes-or-no question in a native window.
+#[tauri::command]
+async fn confirm_message(
+    window: tauri::Window,
+    text: String,
+    confirm: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    window
+        .dialog()
+        .message(text)
+        .title("tabmux")
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            confirm,
+            "Cancel".into(),
+        ))
+        .parent(&window)
+        .show(move |yes| {
+            let _ = tx.send(yes);
+        });
+    rx.await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn set_workspace_folder(
     app: AppHandle,
@@ -512,6 +536,18 @@ fn resolve_relaunch_exe() -> Result<std::path::PathBuf, String> {
 #[tauri::command]
 async fn restart_ui(app: AppHandle) -> Result<(), String> {
     let exe = resolve_relaunch_exe()?;
+    // The new window needs the login folders, so stop using them first.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let browser = handle.state::<browser::Browser>();
+        browser.pages.close_all(&handle);
+        browser.release();
+        let _ = tx.send(());
+    })
+    .map_err(|e| e.to_string())?;
+    let _ = rx.await;
+
     let mut cmd = std::process::Command::new(exe);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -567,6 +603,9 @@ pub fn run() {
             client: Arc::new(Mutex::new(None)),
             preview_server: PreviewHttpServer::new(),
         })
+        .manage(browser::Browser::new(
+            tabmux_protocol::default_data_dir().join("browser"),
+        ))
         .on_window_event(|window, event| {
             if !quits_app(window.label()) {
                 return;
@@ -589,6 +628,7 @@ pub fn run() {
             tab_cwd,
             pick_workspace_folder,
             show_message,
+            confirm_message,
             set_workspace_folder,
             create_workspace,
             rename_workspace,
@@ -611,6 +651,21 @@ pub fn run() {
             write_clipboard,
             restart_ui,
             full_quit,
+            browser::browser_availability,
+            browser::browser_show,
+            browser::browser_set_rect,
+            browser::browser_hide_all,
+            browser::browser_retain,
+            browser::browser_navigate,
+            browser::browser_go,
+            browser::browser_zoom,
+            browser::browser_focus,
+            browser::browser_profiles,
+            browser::browser_profile_create,
+            browser::browser_profile_rename,
+            browser::browser_profile_delete,
+            browser::open_browser_tab,
+            browser::set_workspace_browser_profile,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tabmux");

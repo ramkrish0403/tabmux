@@ -6,6 +6,7 @@ use tauri::Url;
 /// Longest file name kept for a download, in bytes. File systems allow 255.
 const MAX_FILE_NAME: usize = 200;
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 /// The Safari release named to websites when the installed one is older or unknown.
 const SAFARI: (u32, u32) = (26, 6);
 
@@ -23,6 +24,22 @@ pub fn navigation_for(url: &Url) -> Navigation {
         "http" | "https" | "about" | "blob" | "data" => Navigation::Allow,
         "mailto" => Navigation::OpenExternally,
         _ => Navigation::Block,
+    }
+}
+
+/// The title of a login popup. It starts with the site, because the window has no
+/// address bar and people type passwords into it.
+pub fn popup_title(url: &Url, page_title: &str) -> String {
+    let site = match (url.host_str(), url.port()) {
+        (Some(host), Some(port)) => format!("{host}:{port}"),
+        (Some(host), None) => host.to_string(),
+        (None, _) => url.to_string(),
+    };
+    let words: Vec<_> = page_title.split_whitespace().collect();
+    if words.is_empty() {
+        site
+    } else {
+        format!("{site} \u{2014} {}", words.join(" "))
     }
 }
 
@@ -52,6 +69,7 @@ pub fn unique_download_path(dir: &Path, suggested: &str) -> PathBuf {
         .expect("an endless range always has a free name")
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn version(text: &str) -> Option<(u32, u32)> {
     let mut parts = text.trim().split('.');
     let major = parts.next()?.parse().ok()?;
@@ -59,6 +77,7 @@ fn version(text: &str) -> Option<(u32, u32)> {
     Some((major, minor))
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 /// Safari's own identity. WebKit inside another app leaves out the version and
 /// "Safari", which some sign-in pages refuse.
 pub fn safari_user_agent(installed: Option<&str>) -> String {
@@ -69,6 +88,7 @@ pub fn safari_user_agent(installed: Option<&str>) -> String {
     )
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 /// Older versions cannot keep logins apart, and would mix them with the app's own data.
 pub fn macos_supports_browser_tabs(product_version: &str) -> bool {
     version(product_version).is_some_and(|(major, _)| major >= 14)
@@ -97,6 +117,22 @@ mod tests {
         ] {
             assert_eq!(navigation_for(&Url::parse(url).unwrap()), want, "{url}");
         }
+    }
+
+    #[test]
+    fn popup_titles_start_with_the_site() {
+        let title = |url: &str, page: &str| popup_title(&Url::parse(url).unwrap(), page);
+        assert_eq!(
+            title("https://accounts.google.com/x?y", " Sign in\n- Google "),
+            "accounts.google.com \u{2014} Sign in - Google"
+        );
+        assert_eq!(title("http://localhost:3000/", ""), "localhost:3000");
+        // The page cannot pass itself off as another site through its address.
+        assert_eq!(
+            title("https://google.com@evil.example/", ""),
+            "evil.example"
+        );
+        assert_eq!(title("about:blank", ""), "about:blank");
     }
 
     #[test]
