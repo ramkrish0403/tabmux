@@ -19,6 +19,10 @@ use tauri::{
 };
 use tauri_plugin_opener::OpenerExt;
 
+/// Marks page views, so the shortcut handler can tell them from the interface.
+#[cfg(target_os = "linux")]
+pub const PAGE_WIDGET: &str = "tabmux-page";
+
 /// A place in the interface, in CSS pixels.
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct Rect {
@@ -474,9 +478,11 @@ fn links_become_tabs(view: &webkit2gtk::WebView, origin: Origin) {
 
 #[cfg(target_os = "linux")]
 fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
+    use gtk::prelude::WidgetExt;
     use webkit2gtk::WebViewExt;
     page.with_webview(move |view| {
         let view = view.inner();
+        view.set_widget_name(PAGE_WIDGET);
         remove_injected_scripts(&view);
         links_become_tabs(&view, origin.clone());
         let moved = origin.clone();
