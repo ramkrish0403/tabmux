@@ -1,14 +1,15 @@
 use crate::config::AgentResumeRule;
 use crate::process::{inspect_pty_foreground, ProcessInfo};
+use crate::status::{self, StatusTracker};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::os::fd::RawFd;
+use std::os::fd::{BorrowedFd, RawFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tabmux_protocol::ServerEvent;
-use tokio::sync::broadcast;
+use tabmux_protocol::{Attention, ServerEvent};
+use tokio::sync::{broadcast, Notify};
 
 const RAW_HISTORY_CAP: usize = 256 * 1024; // 256 KiB per tab
 
@@ -236,6 +237,7 @@ pub struct PtySession {
     master_fd: Option<RawFd>,
     child_pid: Option<u32>,
     bound_session: Option<(u32, String, String)>,
+    status: Arc<Mutex<StatusTracker>>,
     pub state: Arc<Mutex<TerminalState>>,
     pub exited_code: Arc<Mutex<Option<i32>>>,
 }
@@ -250,6 +252,7 @@ impl PtySession {
         notice: Option<&str>,
         resume_cmd: Option<String>,
         events: broadcast::Sender<ServerEvent>,
+        attention_changed: Arc<Notify>,
     ) -> Result<Self, String> {
         let pty_system = native_pty_system();
         let pair = pty_system
@@ -308,6 +311,14 @@ impl PtySession {
             let _ = writer.flush();
         }
 
+        let status = Arc::new(Mutex::new(StatusTracker::default()));
+        // Answers go out right here. A program takes a late one for typing, or gives up.
+        let mut answers = master_fd.and_then(|fd| {
+            let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+            fd.try_clone_to_owned().ok().map(std::fs::File::from)
+        });
+
+        let reader_status = Arc::clone(&status);
         let reader_state = Arc::clone(&state);
         let reader_exit = Arc::clone(&exited_code);
         let reader_tab_id = tab_id.clone();
@@ -324,6 +335,15 @@ impl PtySession {
                             if let Ok(mut guard) = reader_state.lock() {
                                 guard.process_output(&chunk);
                             }
+                            if let Ok(mut status) = reader_status.lock() {
+                                let fed = status.feed(&chunk, now_ms());
+                                if let Some(out) = answers.as_mut().filter(|_| fed.asked > 0) {
+                                    answer(out, fed.asked);
+                                }
+                                if fed.attention_changed {
+                                    attention_changed.notify_one();
+                                }
+                            }
                             let _ = events.send(ServerEvent::TabOutput {
                                 tab_id: reader_tab_id.clone(),
                                 data: chunk,
@@ -331,6 +351,9 @@ impl PtySession {
                         }
                         Err(_) => break,
                     }
+                }
+                if reader_status.lock().is_ok_and(|mut s| s.program_ended()) {
+                    attention_changed.notify_one();
                 }
                 let code = 0;
                 if let Ok(mut ex) = reader_exit.lock() {
@@ -352,6 +375,7 @@ impl PtySession {
             master_fd,
             child_pid,
             bound_session: None,
+            status,
             state,
             exited_code,
         })
@@ -462,6 +486,33 @@ impl PtySession {
         info
     }
 
+    pub fn attention(&self) -> Option<Attention> {
+        self.status.lock().ok()?.attention()
+    }
+
+    pub fn mark_seen(&self) {
+        if let Ok(mut status) = self.status.lock() {
+            status.mark_seen();
+        }
+    }
+
+    /// A program that was killed cannot take its request back, so look for the shell
+    /// being in front again. Returns whether that changed what the tab asks for.
+    pub fn drop_ended_report(&self, rules: &[AgentResumeRule]) -> bool {
+        if !self.status.lock().is_ok_and(|s| s.has_live()) {
+            return false;
+        }
+        let front = self.master_fd.map(|fd| unsafe { libc::tcgetpgrp(fd) });
+        if front.and_then(|pid| u32::try_from(pid).ok()) != self.child_pid {
+            return false;
+        }
+        // An agent started with `exec` takes the place of the shell.
+        inspect_pty_foreground(self.master_fd, self.child_pid, rules)
+            .agent
+            .is_none()
+            && self.status.lock().is_ok_and(|mut s| s.program_ended())
+    }
+
     pub fn poll_exit_code(&mut self) -> Option<i32> {
         if let Ok(Some(status)) = self.child.try_wait() {
             let code = status.exit_code() as i32;
@@ -517,6 +568,35 @@ impl PtySession {
         }
 
         let _ = self.child.kill();
+    }
+}
+
+fn now_ms() -> u64 {
+    let since = std::time::SystemTime::UNIX_EPOCH.elapsed();
+    since.map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Tells a program that its status reports are understood. Never waits: the program
+/// may be stuck until its output is read, which is up to the same thread.
+fn answer(terminal: &mut std::fs::File, times: usize) {
+    use std::os::fd::AsRawFd;
+    let fd = terminal.as_raw_fd();
+    if usize::try_from(fd).map_or(true, |fd| fd >= libc::FD_SETSIZE) {
+        return;
+    }
+    for _ in 0..times.min(4) {
+        // Not `poll`, which does not work with every terminal device on macOS.
+        let ready = unsafe {
+            let mut writable: libc::fd_set = std::mem::zeroed();
+            libc::FD_SET(fd, &mut writable);
+            let none = std::ptr::null_mut();
+            let mut now: libc::timeval = std::mem::zeroed();
+            libc::select(fd + 1, none, &mut writable, none, &mut now)
+        };
+        if ready != 1 {
+            return;
+        }
+        let _ = terminal.write_all(status::REPLY);
     }
 }
 

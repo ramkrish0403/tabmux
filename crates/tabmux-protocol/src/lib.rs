@@ -49,6 +49,29 @@ pub struct DetectedAgent {
     pub session_id: Option<String>,
 }
 
+/// Why a tab wants the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionReason {
+    Permission,
+    Question,
+    SignIn,
+    /// Waiting for the user without saying what for.
+    Waiting,
+    Error,
+    Finished,
+}
+
+/// What a program in a tab reported and the user has not dealt with yet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attention {
+    pub reason: AttentionReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Milliseconds since 1970.
+    pub since_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabDto {
     pub id: String,
@@ -64,6 +87,8 @@ pub struct TabDto {
     pub agent: Option<DetectedAgent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserTab>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -409,5 +434,6 @@ mod tests {
         assert!(!state.supports_browser_tabs);
         assert_eq!(state.workspaces[0].browser_profile_id, None);
         assert_eq!(state.workspaces[0].tabs[0].browser, None);
+        assert_eq!(state.workspaces[0].tabs[0].attention, None);
     }
 }

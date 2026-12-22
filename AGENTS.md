@@ -82,6 +82,12 @@ Preserve these behaviors when modifying the codebase:
    - Site icons (`browser/icons.rs`) come from a script that runs apart from the page's own ones. Its answer is still the page's word: check that the content is an image and within `MAX_ICON_BYTES`, and show it only through `<img>`. Fetch icons the page may not read without any logins.
    - A focused page receives all keys. Add shortcuts to `src/shortcuts.ts` and `src-tauri/src/browser/shortcuts.rs`, and cover both in `src/shortcuts.cases.json`.
 
+9. **Agent status (`crates/tabmuxd/src/status.rs`, `src/attention.ts`):**
+   - Programs report what they do with OSC 7501. `tabmuxd` reads the reports from terminal output and answers the question whether it understands them. It answers straight from the thread that reads the output, because a program gives up as soon as the window answers its next question. That answer may never block, or the program and the thread wait for each other.
+   - Reports are untrusted text. Keep the limits, and show messages only as text. `tabmuxd` never repeats anything from a report back to a program, and never saves one.
+   - `tabmuxd` decides what is seen: finished and failed marks go when their tab is on screen, requests only when the program takes them back or ends. The interface just hides the mark of the tab on screen.
+   - Pages cover everything outside the sidebar, so the card with details must stay inside it.
+
 ## Release & Versioning Checklist
 
 When cutting a release (`vX.Y.Z`), keep the version synchronized across all manifests and lockfiles before tagging:

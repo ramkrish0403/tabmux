@@ -19,6 +19,13 @@ export interface BrowserProfile {
   color: string;
 }
 
+/** What a program in a tab reported and the user has not dealt with yet. */
+export interface Attention {
+  reason: "permission" | "question" | "sign_in" | "waiting" | "error" | "finished";
+  message?: string | null;
+  since_ms: number;
+}
+
 export interface TabDto {
   id: string;
   name: string;
@@ -28,6 +35,7 @@ export interface TabDto {
   exited_code?: number | null;
   agent?: DetectedAgent | null;
   browser?: BrowserTab | null;
+  attention?: Attention | null;
 }
 
 export interface ResolvedPreview {

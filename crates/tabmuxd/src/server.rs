@@ -68,6 +68,26 @@ pub async fn run_daemon(
         });
     }
 
+    // Tells the windows when a program asks for the user or stops asking.
+    {
+        let mgr = Arc::clone(&manager);
+        let changed = manager.lock().await.attention_changed();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(2));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tokio::select! {
+                    _ = changed.notified() => {
+                        mgr.lock().await.emit_state();
+                        // A program can report as fast as it can write.
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    }
+                    _ = interval.tick() => mgr.lock().await.drop_ended_reports(),
+                }
+            }
+        });
+    }
+
     loop {
         tokio::select! {
             accept_res = listener.accept() => {

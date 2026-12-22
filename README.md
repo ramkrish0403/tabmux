@@ -8,8 +8,9 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 - **Read-only Markdown & HTML preview tabs:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and Rendered/Source toggle. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
 - **Browser tabs** beside your terminals. Each one stays in its workspace, while logins are shared by every workspace. Add profiles to stay signed in to several accounts at once. Needs macOS 14 or newer on a Mac. [More below](#browser-tabs).
 - **Low RAM architecture:**
-  - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
+  - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (from about 5 MB RAM, growing with the history of your tabs) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
+- **Marks for agents that need you.** Each workspace shows how many of its agents wait for you and how many have finished. [More below](#agents-that-need-you).
 - **Coding-agent session restore** remembers identified chats for `claude`, `codex`, `agy`, and `pi` after a full quit or OS reboot. Configure resume rules in `~/.config/tabmux/config.json`.
 
 ## Install (Prebuilt Binaries)
@@ -58,6 +59,20 @@ tabmux update --check    # check for updates without installing
 Choose **+ Workspace** and pick a folder. The workspace starts with the folder’s name. New terminals start there even after you run `cd` or switch to a preview. Use the sidebar folder icon to set or change the folder without moving running shells. Workspaces without a folder keep inheriting the active tab’s directory.
 
 Right-click a workspace to open a terminal or browser tab, choose its browser profile or folder, rename it, or close it. Right-click a tab to rename it, copy its directory, file path or web address, restart an exited shell, or close the tab.
+
+## Agents that need you
+
+Two small numbers on a workspace count its tabs: orange for those that wait for you, green for those that have finished. Point at the numbers to see which tabs, why and since when. Click a line to go there. In the open workspace, the same colours appear as a dot on the tab. With the sidebar hidden, the dot is on the button that brings it back.
+
+A green mark goes away when you open its tab. An orange one stays until you have answered. The tab you are looking at has no mark.
+
+This works by itself with Claude Code, Codex, Antigravity and Pi, as far as each of them reports what it does. Agents ask for this when they start, so restart those that were already running. Codex can report that it has finished while a question of its own is still open, which then shows as green. Any other program can take part by sending [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status), for example at the end of a long build:
+
+```bash
+make; printf '\033]7501;state=done:app=make\033\\'
+```
+
+After updating from a version without these marks, fully quit and reopen tabmux once.
 
 ## Browser tabs
 

@@ -6,10 +6,11 @@ use crate::persistence::{
 use crate::pty::PtySession;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tabmux_protocol::{
     BrowserTab, DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
 };
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use uuid::Uuid;
 
 mod browser;
@@ -36,6 +37,7 @@ impl TabEntry {
             exited_code,
             agent: self.agent.clone(),
             browser: self.browser.clone(),
+            attention: self.pty.as_ref().and_then(|p| p.attention()),
         }
     }
 }
@@ -53,6 +55,7 @@ pub struct SessionManager {
     workspaces: Vec<WorkspaceEntry>,
     active_workspace_id: Option<String>,
     events: broadcast::Sender<ServerEvent>,
+    attention_changed: Arc<Notify>,
     config: AppConfig,
     data_dir: PathBuf,
     workspace_counter: usize,
@@ -72,6 +75,7 @@ impl SessionManager {
             workspaces: Vec::new(),
             active_workspace_id: None,
             events,
+            attention_changed: Arc::default(),
             config,
             data_dir,
             workspace_counter: 0,
@@ -202,6 +206,7 @@ impl SessionManager {
                     notice.as_deref(),
                     resume_cmd.clone(),
                     self.events.clone(),
+                    Arc::clone(&self.attention_changed),
                 ) {
                     Ok(pty) => {
                         let agent = resume_cmd.and_then(|cmd| {
@@ -270,6 +275,7 @@ impl SessionManager {
 
     pub fn snapshot(&mut self) -> StateSnapshot {
         self.refresh_metadata(false);
+        self.mark_viewed_tab_seen();
         StateSnapshot {
             supports_workspace_folders: true,
             supports_session_binding: true,
@@ -297,9 +303,40 @@ impl SessionManager {
         }
     }
 
-    fn emit_state(&mut self) {
+    pub fn emit_state(&mut self) {
         let state = self.snapshot();
         let _ = self.events.send(ServerEvent::StateChanged { state });
+    }
+
+    /// Wakes whoever waits on it when a program asks for the user, or stops asking.
+    pub fn attention_changed(&self) -> Arc<Notify> {
+        Arc::clone(&self.attention_changed)
+    }
+
+    fn mark_viewed_tab_seen(&self) {
+        let ws = self
+            .workspaces
+            .iter()
+            .find(|ws| Some(&ws.id) == self.active_workspace_id.as_ref());
+        let tab = ws.and_then(|ws| {
+            let mut tabs = ws.tabs.iter();
+            tabs.find(|t| Some(&t.id) == ws.active_tab_id.as_ref())
+        });
+        if let Some(pty) = tab.and_then(|t| t.pty.as_ref()) {
+            pty.mark_seen();
+        }
+    }
+
+    /// Takes back requests of programs that were stopped before they could do it.
+    pub fn drop_ended_reports(&mut self) {
+        let rules = &self.config.agent_resume_rules;
+        let mut changed = false;
+        for tab in self.workspaces.iter().flat_map(|ws| &ws.tabs) {
+            changed |= tab.pty.as_ref().is_some_and(|p| p.drop_ended_report(rules));
+        }
+        if changed {
+            self.emit_state();
+        }
     }
 
     pub fn create_workspace(
@@ -326,6 +363,7 @@ impl SessionManager {
             notice.as_deref(),
             None,
             self.events.clone(),
+            Arc::clone(&self.attention_changed),
         )?;
 
         let tab = TabEntry {
@@ -354,6 +392,7 @@ impl SessionManager {
                 exited_code: None,
                 agent: None,
                 browser: None,
+                attention: None,
             }],
         };
 
@@ -481,6 +520,7 @@ impl SessionManager {
             notice.as_deref(),
             None,
             self.events.clone(),
+            Arc::clone(&self.attention_changed),
         )?;
 
         let dto = TabDto {
@@ -492,6 +532,7 @@ impl SessionManager {
             exited_code: None,
             agent: None,
             browser: None,
+            attention: None,
         };
 
         let ws = &mut self.workspaces[ws_idx];
@@ -588,6 +629,7 @@ impl SessionManager {
             exited_code: None,
             agent: None,
             browser: None,
+            attention: None,
         };
 
         let ws = &mut self.workspaces[ws_idx];
@@ -730,6 +772,7 @@ impl SessionManager {
 
     pub fn restart_tab(&mut self, tab_id: &str) -> Result<(), String> {
         let events = self.events.clone();
+        let attention_changed = Arc::clone(&self.attention_changed);
         let cols = self.last_cols;
         let rows = self.last_rows;
         let tab = self
@@ -751,6 +794,7 @@ impl SessionManager {
             notice.as_deref(),
             None,
             events,
+            attention_changed,
         )?);
         tab.cwd = cwd;
         tab.agent = None;

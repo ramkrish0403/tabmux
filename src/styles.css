@@ -12,6 +12,8 @@
   --text-muted: #5d6478;
   --accent: #56d4dd;
   --danger: #f38ba8;
+  --needs: #ffb454;
+  --done: #7ddc9a;
   --font-ui: -apple-system, BlinkMacSystemFont, "Inter", "Fira Sans", system-ui, sans-serif;
 }
 
@@ -42,6 +44,7 @@ body,
 
 /* --- Left Vertical Workspace Sidebar --- */
 .sidebar {
+  position: relative;
   width: 224px;
   min-width: 224px;
   background: var(--bg-sidebar);
@@ -171,7 +174,6 @@ body,
   font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
-  overflow: hidden;
 }
 
 .ws-item.active .ws-subtitle {
@@ -1173,4 +1175,154 @@ body,
   flex-wrap: wrap;
   justify-content: center;
   gap: 6px;
+}
+
+/* --- Tabs that want the user --- */
+.ws-marks {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 4px;
+  /* Easier to hit, without making the row taller. */
+  margin: -5px 0 -5px auto;
+  padding: 4px 0 4px 8px;
+}
+
+.ws-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 14px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ws-mark.needs {
+  background: var(--needs);
+  color: #1d1407;
+}
+
+.ws-mark.done {
+  background: color-mix(in srgb, var(--done) 17%, transparent);
+  color: var(--done);
+}
+
+.tab-marked {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.tab-marked i,
+.expand-btn:not([data-mark=""])::after {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.tab-marked > * + i {
+  position: absolute;
+  top: -2px;
+  right: -3px;
+  box-shadow: 0 0 0 2px var(--bg-tabbar);
+}
+
+.tab-item:hover .tab-marked > * + i {
+  box-shadow: 0 0 0 2px var(--bg-hover);
+}
+
+.tab-marked i.needs,
+.expand-btn[data-mark="needs"]::after {
+  background: var(--needs);
+}
+
+.tab-marked i.done,
+.expand-btn[data-mark="done"]::after {
+  background: var(--done);
+}
+
+.expand-btn {
+  position: relative;
+}
+
+.expand-btn:not([data-mark=""])::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+
+.attention-card {
+  position: absolute;
+  left: 8px;
+  width: 208px;
+  z-index: 50;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid #2e3246;
+  border-radius: 9px;
+  background: #1a1c27;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+}
+
+.attention-row {
+  display: grid;
+  grid-template-columns: 14px 1fr auto;
+  column-gap: 8px;
+  padding: 6px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.attention-row:hover {
+  background: var(--bg-active);
+}
+
+.attention-row > :first-child {
+  margin-top: 1px;
+}
+
+.attention-row b {
+  overflow: hidden;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attention-row time {
+  margin-top: 1px;
+  color: var(--text-muted);
+  font-size: 10.5px;
+}
+
+.attention-row p {
+  display: -webkit-box;
+  grid-column: 2 / 4;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.attention-row em {
+  font-style: normal;
+  font-weight: 600;
+}
+
+.attention-row em.needs {
+  color: var(--needs);
+}
+
+.attention-row em.done {
+  color: var(--done);
 }

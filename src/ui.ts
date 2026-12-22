@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { AttentionCard, attentionItems, strongestMark, type Mark } from "./attention";
 import { backend } from "./backend";
 import { BrowserManager, globeIcon, setProfileColor } from "./browserManager";
 import { showMenu, type MenuItems } from "./menu";
@@ -36,6 +37,7 @@ export class TabmuxApp {
   private readonly previews: PreviewManager;
   private readonly browser: BrowserManager;
   private readonly icons = new TabIcons(() => this.drawLists());
+  private readonly attention: AttentionCard;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -89,6 +91,14 @@ export class TabmuxApp {
     this.workspaceListEl = this.root.querySelector("#workspace-list")!;
     this.tabListEl = this.root.querySelector("#tab-list")!;
     this.terminalHostEl = this.root.querySelector("#terminal-host")!;
+    this.attention = new AttentionCard(this.sidebarEl, {
+      items: (id) => {
+        const ws = this.state.workspaces.find((w) => w.id === id);
+        return ws ? attentionItems(this.state, ws) : [];
+      },
+      icon: (tab) => this.tabIcon(tab, "card"),
+      open: (workspaceId, tabId) => void backend.selectTab(workspaceId, tabId),
+    });
     this.previews = new PreviewManager(this.terminalHostEl);
     this.browser = new BrowserManager(this.terminalHostEl, {
       getState: () => this.state,
@@ -194,10 +204,11 @@ export class TabmuxApp {
     if (this.listsOutdated) return;
     this.renderWorkspaces();
     this.renderTabs();
+    this.attention.refresh();
   }
 
   private bindItemPresses(): void {
-    for (const list of [this.workspaceListEl, this.tabListEl]) {
+    for (const list of [this.workspaceListEl, this.tabListEl, this.attention.element]) {
       // Capture: this must be known before a name field loses the keyboard.
       list.addEventListener("mousedown", (ev) => { this.itemPressed = ev.button === 0; }, true);
     }
@@ -295,6 +306,8 @@ export class TabmuxApp {
   private renderWorkspaces(): void {
     const activeWs = getActiveWorkspace(this.state);
     this.workspaceListEl.innerHTML = "";
+    // With the sidebar hidden, its button is all that can show a mark.
+    this.root.querySelector<HTMLElement>("#btn-expand")!.dataset.mark = strongestMark(this.state) ?? "";
 
     this.state.workspaces.forEach((ws, idx) => {
       const isActive = activeWs?.id === ws.id;
@@ -372,6 +385,8 @@ export class TabmuxApp {
         subText.className = "ws-subtitle-text";
         subText.textContent = getWorkspaceSubtitle(ws);
         sub.appendChild(subText);
+        const marks = this.attention.marks(ws);
+        if (marks) sub.appendChild(marks);
 
         main.appendChild(top);
         main.appendChild(sub);
@@ -437,6 +452,7 @@ export class TabmuxApp {
     const activeTab = getActiveTab(activeWs);
     this.tabListEl.innerHTML = "";
     if (!activeWs) return;
+    const marked = new Map(attentionItems(this.state, activeWs).map((i) => [i.tab.id, i.mark]));
 
     for (const tab of activeWs.tabs) {
       const isActive = activeTab?.id === tab.id;
@@ -489,7 +505,9 @@ export class TabmuxApp {
           el.appendChild(pill);
         } else {
           const icon = this.tabIcon(tab, "tab");
-          if (icon) el.appendChild(icon);
+          const mark = marked.get(tab.id);
+          if (mark) el.appendChild(withDot(icon, mark));
+          else if (icon) el.appendChild(icon);
         }
 
         const label = document.createElement("span");
@@ -569,7 +587,7 @@ export class TabmuxApp {
   }
 
   /** The logo of a terminal's agent, or the icon of a browser tab's site. */
-  private tabIcon(tab: TabDto, place: "tab" | "sidebar"): HTMLElement | null {
+  private tabIcon(tab: TabDto, place: "tab" | "sidebar" | "card"): HTMLElement | null {
     if (tab.kind === "browser") {
       const src = this.browser.siteIcon(tab.id);
       const image = src && this.icons.image(tab.id, place, src);
@@ -732,6 +750,16 @@ function profileDot(profile: BrowserProfile): HTMLElement {
   dot.title = `New browser tabs use the profile ${profile.name}`;
   setProfileColor(dot, profile);
   return dot;
+}
+
+/** Puts a coloured dot on the corner of a tab's logo, or in its place if it has none. */
+function withDot(icon: HTMLElement | null, mark: Mark): HTMLElement {
+  const wrap = document.createElement("span");
+  wrap.className = "tab-marked";
+  const dot = document.createElement("i");
+  dot.className = mark;
+  wrap.append(...(icon ? [icon] : []), dot);
+  return wrap;
 }
 
 function isPreviewTab(tab: TabDto): boolean {
