@@ -22,6 +22,21 @@ pub enum TabKind {
     Terminal,
     Markdown,
     Html,
+    Browser,
+}
+
+/// The built-in login profile. It always exists and cannot be renamed or deleted.
+pub const DEFAULT_BROWSER_PROFILE_ID: &str = "6f0c1f5e-3f0b-4b8e-9d57-1f2a7c9e4d10";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrowserTab {
+    /// The address the tab was opened with, before any redirect.
+    pub requested_url: String,
+    pub url: String,
+    pub profile_id: String,
+    /// The user named this tab, so page titles no longer change it.
+    #[serde(default)]
+    pub renamed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +59,8 @@ pub struct TabDto {
     pub exited_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<DetectedAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserTab>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +68,8 @@ pub struct WorkspaceDto {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_profile_id: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tab_id: Option<String>,
@@ -63,6 +82,8 @@ pub struct StateSnapshot {
     pub supports_workspace_folders: bool,
     #[serde(default)]
     pub supports_session_binding: bool,
+    #[serde(default)]
+    pub supports_browser_tabs: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_workspace_id: Option<String>,
     pub workspaces: Vec<WorkspaceDto>,
@@ -114,6 +135,30 @@ pub enum ClientRequest {
         kind: TabKind,
         #[serde(default)]
         name: Option<String>,
+    },
+    OpenBrowserTab {
+        #[serde(default)]
+        workspace_id: Option<String>,
+        #[serde(default)]
+        source_tab_id: Option<String>,
+        url: String,
+        #[serde(default)]
+        profile_id: Option<String>,
+        /// Select a tab already showing this address instead of adding another.
+        #[serde(default)]
+        reuse: bool,
+    },
+    UpdateBrowserTab {
+        tab_id: String,
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+    },
+    SetWorkspaceBrowserProfile {
+        workspace_id: String,
+        #[serde(default)]
+        profile_id: Option<String>,
     },
     ReportSession {
         tab_id: String,
@@ -296,5 +341,70 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, ProtocolError::FrameTooLarge(_)));
+    }
+
+    #[tokio::test]
+    async fn browser_requests_roundtrip() {
+        let requests = [
+            (
+                ClientRequest::OpenBrowserTab {
+                    workspace_id: Some("w".into()),
+                    source_tab_id: None,
+                    url: "https://example.com/".into(),
+                    profile_id: Some("p".into()),
+                    reuse: true,
+                },
+                serde_json::json!({
+                    "type": "open_browser_tab", "workspace_id": "w", "source_tab_id": null,
+                    "url": "https://example.com/", "profile_id": "p", "reuse": true
+                }),
+            ),
+            (
+                ClientRequest::UpdateBrowserTab {
+                    tab_id: "t".into(),
+                    url: None,
+                    title: Some("Docs".into()),
+                },
+                serde_json::json!({
+                    "type": "update_browser_tab", "tab_id": "t", "url": null, "title": "Docs"
+                }),
+            ),
+            (
+                ClientRequest::SetWorkspaceBrowserProfile {
+                    workspace_id: "w".into(),
+                    profile_id: None,
+                },
+                serde_json::json!({
+                    "type": "set_workspace_browser_profile", "workspace_id": "w", "profile_id": null
+                }),
+            ),
+        ];
+        for (request, wire) in requests {
+            let mut buf: Vec<u8> = Vec::new();
+            write_frame(&mut buf, &RequestEnvelope { id: 1, request })
+                .await
+                .unwrap();
+            let decoded: RequestEnvelope = read_frame(&mut std::io::Cursor::new(buf))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(serde_json::to_value(&decoded.request).unwrap(), wire);
+        }
+    }
+
+    // A daemon from v0.1.12 can outlive a UI update, so its state must still parse
+    // and must not look like it supports browser tabs.
+    #[test]
+    fn old_state_without_browser_fields_still_parses() {
+        let state: StateSnapshot = serde_json::from_str(
+            r#"{"supports_workspace_folders":true,"supports_session_binding":true,
+                "active_workspace_id":"w","workspaces":[{"id":"w","name":"api",
+                "active_tab_id":"t","tabs":[{"id":"t","name":"zsh","cwd":"/tmp",
+                "kind":"terminal"}]}]}"#,
+        )
+        .unwrap();
+        assert!(!state.supports_browser_tabs);
+        assert_eq!(state.workspaces[0].browser_profile_id, None);
+        assert_eq!(state.workspaces[0].tabs[0].browser, None);
     }
 }

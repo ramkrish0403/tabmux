@@ -228,6 +228,7 @@ impl SessionManager {
         StateSnapshot {
             supports_workspace_folders: true,
             supports_session_binding: true,
+            supports_browser_tabs: false,
             active_workspace_id: self.active_workspace_id.clone(),
             workspaces: self
                 .workspaces
@@ -236,6 +237,7 @@ impl SessionManager {
                     id: ws.id.clone(),
                     name: ws.name.clone(),
                     folder: ws.folder.clone(),
+                    browser_profile_id: None,
                     active_tab_id: ws.active_tab_id.clone(),
                     tabs: ws
                         .tabs
@@ -248,6 +250,7 @@ impl SessionManager {
                             file_path: t.file_path.clone(),
                             exited_code: t.pty.as_mut().and_then(|p| p.poll_exit_code()),
                             agent: t.agent.clone(),
+                            browser: None,
                         })
                         .collect(),
                 })
@@ -300,6 +303,7 @@ impl SessionManager {
             id: ws_id.clone(),
             name: ws_name.clone(),
             folder: cwd.clone(),
+            browser_profile_id: None,
             active_tab_id: Some(tab_id.clone()),
             tabs: vec![TabDto {
                 id: tab_id.clone(),
@@ -309,6 +313,7 @@ impl SessionManager {
                 file_path: None,
                 exited_code: None,
                 agent: None,
+                browser: None,
             }],
         };
 
@@ -445,6 +450,7 @@ impl SessionManager {
             file_path: None,
             exited_code: None,
             agent: None,
+            browser: None,
         };
 
         let ws = &mut self.workspaces[ws_idx];
@@ -491,7 +497,13 @@ impl SessionManager {
                     .as_deref()
                     .and_then(|aid| self.workspaces.iter().position(|w| w.id == aid))
             })
-            .or_else(|| if self.workspaces.is_empty() { None } else { Some(0) })
+            .or_else(|| {
+                if self.workspaces.is_empty() {
+                    None
+                } else {
+                    Some(0)
+                }
+            })
             .ok_or_else(|| "no workspace available".to_string())?;
 
         // Reuse existing preview tab for the exact same file in this workspace.
@@ -509,6 +521,7 @@ impl SessionManager {
                 file_path: existing.file_path.clone(),
                 exited_code: None,
                 agent: None,
+                browser: None,
             };
             self.workspaces[ws_idx].active_tab_id = Some(dto.id.clone());
             self.active_workspace_id = Some(ws_id.clone());
@@ -543,6 +556,7 @@ impl SessionManager {
             file_path: Some(file_path.clone()),
             exited_code: None,
             agent: None,
+            browser: None,
         };
 
         let ws = &mut self.workspaces[ws_idx];
