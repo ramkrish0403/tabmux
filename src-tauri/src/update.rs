@@ -104,16 +104,9 @@ pub fn select_asset<'a>(
                 .find(|a| a.name.ends_with(suffix))
                 .or_else(|| assets.iter().find(|a| a.name.ends_with(".AppImage")))
         }
-        InstallKind::MacosDmg => {
-            let suffix = match arch {
-                "aarch64" | "arm64" => "_aarch64.dmg",
-                _ => "_x64.dmg",
-            };
-            assets
-                .iter()
-                .find(|a| a.name.ends_with(suffix))
-                .or_else(|| assets.iter().find(|a| a.name.ends_with(".dmg")))
-        }
+        InstallKind::MacosDmg => assets
+            .iter()
+            .find(|a| arch == "aarch64" && a.name.ends_with("_aarch64.dmg")),
     }
 }
 
@@ -545,10 +538,6 @@ mod tests {
                 name: "tabmux_0.1.2_aarch64.dmg".into(),
                 browser_download_url: "https://example.com/arm64-dmg".into(),
             },
-            ReleaseAsset {
-                name: "tabmux_0.1.2_x64.dmg".into(),
-                browser_download_url: "https://example.com/x64-dmg".into(),
-            },
         ];
 
         assert_eq!(
@@ -575,12 +564,8 @@ mod tests {
                 .name,
             "tabmux_0.1.2_aarch64.dmg"
         );
-        assert_eq!(
-            select_asset(&assets, InstallKind::MacosDmg, "x86_64")
-                .unwrap()
-                .name,
-            "tabmux_0.1.2_x64.dmg"
-        );
+        // Intel Macs are not supported, and the other installer would not start there.
+        assert!(select_asset(&assets, InstallKind::MacosDmg, "x86_64").is_none());
     }
 
     #[test]
