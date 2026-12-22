@@ -23,6 +23,10 @@ export const backend = {
     return invoke("pick_workspace_folder", { initial: initial ?? null });
   },
 
+  showMessage(text: string): Promise<void> {
+    return invoke("show_message", { text });
+  },
+
   setWorkspaceFolder(workspaceId: string, folder: string): Promise<void> {
     return invoke("set_workspace_folder", { workspaceId, folder });
   },

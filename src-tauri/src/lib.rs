@@ -95,7 +95,8 @@ async fn tab_cwd(
 
 #[tauri::command]
 async fn pick_workspace_folder(
-    window: tauri::WebviewWindow,
+    // Not `WebviewWindow`: that fails once the window also holds a web page.
+    window: tauri::Window,
     initial: Option<String>,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
@@ -120,6 +121,18 @@ async fn pick_workspace_folder(
         .into_string()
         .map(Some)
         .map_err(|_| "Folder path must be UTF-8".into())
+}
+
+/// Shows a native message. One drawn by the interface could be hidden under a web page.
+#[tauri::command]
+fn show_message(window: tauri::Window, text: String) {
+    use tauri_plugin_dialog::DialogExt;
+    window
+        .dialog()
+        .message(text)
+        .title("tabmux")
+        .parent(&window)
+        .show(|_| {});
 }
 
 #[tauri::command]
@@ -539,6 +552,12 @@ fn expect_ok(resp: ResponsePayload) -> Result<(), String> {
     }
 }
 
+/// Whether closing this window quits the app and stops every shell. Login
+/// popups are windows too, and closing one must only close that popup.
+fn quits_app(window_label: &str) -> bool {
+    window_label == "main"
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -549,6 +568,9 @@ pub fn run() {
             preview_server: PreviewHttpServer::new(),
         })
         .on_window_event(|window, event| {
+            if !quits_app(window.label()) {
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let app = window.app_handle().clone();
@@ -566,6 +588,7 @@ pub fn run() {
             attach_tab,
             tab_cwd,
             pick_workspace_folder,
+            show_message,
             set_workspace_folder,
             create_workspace,
             rename_workspace,
@@ -591,4 +614,28 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tabmux");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Closing a login popup must never stop the user's shells.
+    #[test]
+    fn only_main_window_quits() {
+        assert!(quits_app("main"));
+        for other in ["popup-0", "main-2", ""] {
+            assert!(!quits_app(other), "{other:?}");
+        }
+    }
+
+    // A `windows` entry would cover web pages too, since they live in the main window.
+    #[test]
+    fn capability_covers_only_the_interface() {
+        let raw = include_str!("../capabilities/default.json");
+        let capability: serde_json::Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(capability["webviews"], serde_json::json!(["main"]));
+        assert!(capability.get("windows").is_none());
+        assert!(capability.get("remote").is_none());
+    }
 }
