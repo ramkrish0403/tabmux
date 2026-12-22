@@ -8,6 +8,7 @@ const terminal = vi.hoisted(() => ({
   loadAddon: vi.fn(), open: vi.fn(), registerLinkProvider: vi.fn(),
   attachCustomKeyEventHandler: vi.fn(), onData: vi.fn(), onBinary: vi.fn(),
   reset: vi.fn(), write: vi.fn(), scrollToBottom: vi.fn(), focus: vi.fn(),
+  input: vi.fn(),
 }));
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class { constructor() { return terminal; } } }));
@@ -46,6 +47,25 @@ it("leaves the keyboard alone while a name is being typed", async () => {
   typing = false;
   await manager.showTab("one");
   expect(terminal.focus).toHaveBeenCalledTimes(1);
+});
+
+it("sends a line feed for Shift+Enter only", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  await newManager().showTab("one");
+  const onKey = terminal.attachCustomKeyEventHandler.mock.calls[0][0];
+  const press = (held: object) => {
+    const ev = {
+      type: "keydown", key: "Enter", code: "Enter", preventDefault: vi.fn(),
+      ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...held,
+    };
+    return { passedOn: onKey(ev), prevented: ev.preventDefault.mock.calls.length > 0 };
+  };
+  expect(press({ shiftKey: true })).toEqual({ passedOn: false, prevented: true });
+  expect(terminal.input).toHaveBeenCalledWith("\n");
+  for (const held of [{}, { altKey: true }, { shiftKey: true, ctrlKey: true }]) {
+    expect(press(held)).toEqual({ passedOn: true, prevented: false });
+  }
+  expect(terminal.input).toHaveBeenCalledTimes(1);
 });
 
 it("attaches once across overlapping state updates and scrolls after xterm parses the replay", async () => {
