@@ -51,8 +51,7 @@ pub async fn run_daemon(
         let mgr = Arc::clone(&manager);
         let notify = Arc::clone(&shutdown_notify);
         tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(autosave_secs));
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(autosave_secs));
             interval.tick().await;
             loop {
                 tokio::select! {
@@ -226,6 +225,11 @@ async fn handle_client(
                         ResponsePayload::TabCreated { workspace_id, tab }
                     }
                     Err(message) => ResponsePayload::Error { message },
+                },
+                ClientRequest::OpenBrowserTab { .. }
+                | ClientRequest::UpdateBrowserTab { .. }
+                | ClientRequest::SetWorkspaceBrowserProfile { .. } => ResponsePayload::Error {
+                    message: "browser tabs are not supported yet".into(),
                 },
                 ClientRequest::ReportSession {
                     tab_id,
