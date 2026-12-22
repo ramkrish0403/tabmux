@@ -322,6 +322,14 @@ export class TerminalManager {
         return false;
       }
 
+      // xterm.js sends the same code for Enter with and without Shift. Coding agents
+      // read a line feed as a new line, and shells read it as Enter.
+      if (ev.key === "Enter" && ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        ev.preventDefault();
+        term.input("\n");
+        return false;
+      }
+
       // Let global app shortcuts bubble to window keydown listener
       return matchShortcut(keyPress(ev), this.isMac) === null;
     });
