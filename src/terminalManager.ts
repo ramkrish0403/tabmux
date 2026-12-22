@@ -275,6 +275,16 @@ export class TerminalManager {
       scrollback: 5000,
       allowProposedApi: true,
       theme: THEME,
+      // Links that programs mark themselves, as Claude Code does. xterm.js would
+      // ask with `confirm()` and open a window, and neither works here.
+      linkHandler: {
+        activate: (_ev, uri) => this.hooks.onOpenUrl(tabId, uri),
+        // Their text can differ from their address.
+        hover: (_ev, uri) => {
+          container.title = uri;
+        },
+        leave: () => container.removeAttribute("title"),
+      },
     });
 
     const fit = new FitAddon();

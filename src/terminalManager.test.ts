@@ -12,7 +12,10 @@ const terminal = vi.hoisted(() => ({
   modes: { mouseTrackingMode: "any", applicationCursorKeysMode: false },
 }));
 
-vi.mock("@xterm/xterm", () => ({ Terminal: class { constructor() { return terminal; } } }));
+const created = vi.hoisted(() => vi.fn());
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class { constructor(options: object) { created(options); return terminal; } },
+}));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
@@ -25,7 +28,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function newManager(mayTakeFocus = () => true): TerminalManager {
+function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn()): TerminalManager {
   vi.stubGlobal("ResizeObserver", class { observe() {} });
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("document", {
@@ -38,7 +41,7 @@ function newManager(mayTakeFocus = () => true): TerminalManager {
   });
   return new TerminalManager({ appendChild: vi.fn() } as unknown as HTMLElement, {
     getTabContext: () => null,
-    onOpenPreview: vi.fn(), onOpenUrl: vi.fn(), mayTakeFocus,
+    onOpenPreview: vi.fn(), onOpenUrl, mayTakeFocus,
   });
 }
 
@@ -51,6 +54,17 @@ it("leaves the keyboard alone while a name is being typed", async () => {
   typing = false;
   await manager.showTab("one");
   expect(terminal.focus).toHaveBeenCalledTimes(1);
+});
+
+it("opens links that programs mark themselves", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const onOpenUrl = vi.fn();
+  await newManager(() => true, onOpenUrl).showTab("one");
+  const { linkHandler } = created.mock.calls[0][0];
+  linkHandler.activate({}, "https://a.example/page");
+  expect(onOpenUrl).toHaveBeenCalledWith("one", "https://a.example/page");
+  // Other addresses, such as javascript:, stay plain text.
+  expect(linkHandler.allowNonHttpProtocols ?? false).toBe(false);
 });
 
 it("sends a line feed for Shift+Enter only", async () => {

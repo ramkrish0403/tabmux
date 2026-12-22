@@ -82,7 +82,7 @@ Click the globe next to **+**, press `Ctrl+Shift+L` (`Cmd+L` on a Mac), click a 
 
 **Restart and quit.** Browser tabs come back after both and load when you first look at them. Pages do not keep running through **Restart** like shells do. Sites that forget you when the browser closes ask you to sign in again.
 
-**Where logins are stored.** On Linux they are in `~/.local/share/tabmux/browser`, in a folder only your user can open. On a Mac, the system keeps them in `~/Library/WebKit/dev.tabmux.terminal`. tabmux does not encrypt the cookies, so assume that any program running as you can read them, and so can anyone with a copy of your home folder. Leave these folders out of backups and synced folders you share.
+**Where logins are stored.** On Linux they are in `~/.local/share/tabmux/browser`, in a folder only your user can open. On a Mac, the system keeps them in `~/Library/WebKit/dev.tabmux.terminal`. tabmux does not encrypt the cookies, so assume that any program running as you can read them, and so can anyone with a copy of your home folder. Leave these folders out of backups and synced folders you share. On Linux, sites embedded in other pages may keep cookies too, as in Chrome.
 
 **Limits**
 - Passkeys and security keys do not work in these pages. Use the arrow to open such sites in your default browser.

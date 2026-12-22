@@ -741,6 +741,17 @@ fn decide_navigation(view: &webkit2gtk::WebView, origin: Origin) {
     });
 }
 
+/// Lets pages embedded in other sites keep their logins, as Chrome does. WebKit
+/// refuses their cookies by default, and some sites then ask for another browser.
+/// Popups share this setting with the page that opened them.
+#[cfg(target_os = "linux")]
+fn accept_embedded_cookies(view: &webkit2gtk::WebView) {
+    use webkit2gtk::{CookieAcceptPolicy, CookieManagerExt, WebContextExt, WebViewExt};
+    if let Some(cookies) = view.context().and_then(|context| context.cookie_manager()) {
+        cookies.set_accept_policy(CookieAcceptPolicy::Always);
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
     use gtk::prelude::WidgetExt;
@@ -748,6 +759,7 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
     page.with_webview(move |view| {
         let view = view.inner();
         view.set_widget_name(PAGE_WIDGET);
+        accept_embedded_cookies(&view);
         remove_injected_scripts(&view);
         decide_navigation(&view, origin.clone());
         paint_around(&view, origin.clone());

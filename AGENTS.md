@@ -52,6 +52,7 @@ Preserve these behaviors when modifying the codebase:
    - Preserve `viewportY` / `baseY` scroll position across terminal reflows (`computePreservedScrollLine`).
    - Allow only one attach per terminal at a time. Scroll to the bottom after xterm finishes parsing the initial snapshot. Preserve manual scrolling on subsequent tab switches.
    - Agents that redraw their history make the browser report scrolling nobody did, which xterm.js takes for the user's. `BottomKeeper` in `src/terminalScroll.ts` tells them apart. Full-screen programs keep their own history, so the jump buttons type keys for them (`jumpKeys`).
+   - Programs such as Claude Code mark their links themselves (OSC 8), and `WebLinksAddon` never sees those. They need the terminal's own `linkHandler`, because the default one uses `confirm()` and `window.open()`, which do nothing here.
 4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
    - Do not rely on browser `navigator.clipboard.readText()` as primary paste — WebKitGTK rejects it silently without permissions. Keep native `read_clipboard`/`write_clipboard` commands (`gtk::Clipboard` on Linux, `pbpaste`/`pbcopy` on macOS) paired with `ev.preventDefault()` and `term.paste(text)` for single bracketed paste.
 5. **Cross-platform Linux & macOS parity:**
@@ -79,6 +80,7 @@ Preserve these behaviors when modifying the codebase:
    - `Browser::release` must run before `Restart` starts the new window, because just one process at a time may use the profile folders.
    - On macOS the interface is a child view too, and Tauri withholds `Cmd` keys from those. The event monitor in `shortcuts.rs` hands them over. Keys nobody uses go on to the menu bar, so `menu.rs` must never contain the standard "Close Window" or "Quit": the first stops every shell, the second leaves `tabmuxd` running.
    - On macOS `browser/macos.rs` adds what Tauri's web view lacks: dialogs, error pages, popups that close themselves, and telling links from scripts. Every call back from WebKit there must answer exactly once, or WebKit stops the app.
+   - On Linux `accept_embedded_cookies` lets sites embedded in other pages stay signed in. Check this over HTTPS only: such cookies need `SameSite=None; Secure`. `httpbin.org` is no use for it, because it is on the public suffix list and no browser keeps its cookies.
    - Site icons (`browser/icons.rs`) come from a script that runs apart from the page's own ones. Its answer is still the page's word: check that the content is an image and within `MAX_ICON_BYTES`, and show it only through `<img>`. Fetch icons the page may not read without any logins.
    - A focused page receives all keys. Add shortcuts to `src/shortcuts.ts` and `src-tauri/src/browser/shortcuts.rs`, and cover both in `src/shortcuts.cases.json`.
 
