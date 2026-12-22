@@ -117,6 +117,7 @@ Shared servers can hide the conversation ID from the terminal. To associate a ch
 | Prev / Next tab | `Ctrl+Shift+Tab` / `Ctrl+Tab` | `Ctrl+Shift+Tab` / `Ctrl+Tab` |
 | New line in an agent's prompt | `Shift+Enter` | `Shift+Enter` |
 | Copy / Paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` |
+| Jump to the top or bottom | Arrows at the ends of the scroll bar | Arrows at the ends of the scroll bar |
 | Preview `.md`/`.html` path in output | `Ctrl+Click` | `Cmd+Click` |
 | Address bar, or a new browser tab | `Ctrl+Shift+L` | `Cmd+L` |
 | Font zoom, or page zoom in a browser tab | `Ctrl` + `+` / `-` / `0` | `Cmd` + `+` / `-` / `0` |

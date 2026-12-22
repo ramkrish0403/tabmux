@@ -51,6 +51,7 @@ Preserve these behaviors when modifying the codebase:
    - Always run `FitAddon.fit()` and sync PTY dimensions (`resizeTab`) **before** calling `attachTab()`, and force `SIGWINCH` on alt-screen resize in `pty.rs`, so wide TUIs never render into `xterm.js`'s default `80×24` grid.
    - Preserve `viewportY` / `baseY` scroll position across terminal reflows (`computePreservedScrollLine`).
    - Allow only one attach per terminal at a time. Scroll to the bottom after xterm finishes parsing the initial snapshot. Preserve manual scrolling on subsequent tab switches.
+   - Agents that redraw their history make the browser report scrolling nobody did, which xterm.js takes for the user's. `BottomKeeper` in `src/terminalScroll.ts` tells them apart. Full-screen programs keep their own history, so the jump buttons type keys for them (`jumpKeys`).
 4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
    - Do not rely on browser `navigator.clipboard.readText()` as primary paste — WebKitGTK rejects it silently without permissions. Keep native `read_clipboard`/`write_clipboard` commands (`gtk::Clipboard` on Linux, `pbpaste`/`pbcopy` on macOS) paired with `ev.preventDefault()` and `term.paste(text)` for single bracketed paste.
 5. **Cross-platform Linux & macOS parity:**

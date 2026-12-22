@@ -6,6 +6,7 @@ import { backend } from "./backend";
 import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLinks";
 import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isMacPlatform } from "./state";
+import { BottomKeeper, jumpKeys, type JumpTarget } from "./terminalScroll";
 import type { ResolvedPreview } from "./types";
 
 export interface TerminalManagerHooks {
@@ -24,6 +25,7 @@ interface ManagedTerminal {
   term: Terminal;
   fit: FitAddon;
   container: HTMLDivElement;
+  keeper: BottomKeeper;
   attached: boolean;
   attaching: boolean;
   exited: boolean;
@@ -73,6 +75,12 @@ export class TerminalManager {
       this.scheduleFitActive();
     });
     this.resizeObserver.observe(this.host);
+    // The mouse button may be let go anywhere.
+    for (const end of ["pointerup", "pointercancel", "blur"]) {
+      window.addEventListener(end, () => {
+        for (const { keeper } of this.terminals.values()) keeper.release(performance.now());
+      });
+    }
   }
 
   public hideAll(): void {
@@ -182,6 +190,22 @@ export class TerminalManager {
     this.terminals.get(this.activeTabId)?.term.focus();
   }
 
+  /** Jumps to the first or last line of a tab's history. */
+  public jump(tabId: string, to: JumpTarget): void {
+    const entry = this.terminals.get(tabId);
+    if (!entry) return;
+    const { term, keeper } = entry;
+    if (term.buffer.active.type === "alternate") {
+      if (!entry.exited) void backend.writeInput(tabId, this.encoder.encode(jumpKeys(to, term.modes)));
+    } else if (to === "top") {
+      keeper.stopFollowing();
+      term.scrollToTop();
+    } else {
+      term.scrollToBottom();
+    }
+    term.focus();
+  }
+
   public scheduleFitActive(): void {
     if (this.resizeTimer !== null) {
       window.clearTimeout(this.resizeTimer);
@@ -214,7 +238,7 @@ export class TerminalManager {
           prevBaseY,
           nextBaseY,
         );
-        if (preservedLine === null) {
+        if (preservedLine === null || entry.keeper.follows) {
           entry.term.scrollToBottom();
         } else {
           entry.term.scrollToLine(preservedLine);
@@ -265,6 +289,9 @@ export class TerminalManager {
     term.unicode.activeVersion = "11";
 
     term.open(container);
+    const keeper = new BottomKeeper(term);
+    this.watchScrolling(container, term, keeper);
+    container.append(this.jumpButton(tabId, "top"), this.jumpButton(tabId, "bottom"));
 
     registerPreviewLinkProvider(
       term,
@@ -276,6 +303,7 @@ export class TerminalManager {
       term,
       fit,
       container,
+      keeper,
       attached: false,
       attaching: false,
       exited: false,
@@ -355,5 +383,37 @@ export class TerminalManager {
     });
 
     return entry;
+  }
+
+  /** Tells the user's own scrolling from the view moving by itself. */
+  private watchScrolling(container: HTMLElement, term: Terminal, keeper: BottomKeeper): void {
+    const acted = () => keeper.userActed(performance.now());
+    container.addEventListener("wheel", acted, { capture: true, passive: true });
+    container.addEventListener("pointerdown", () => keeper.press(), true);
+    container.addEventListener(
+      "keydown",
+      (ev) => {
+        if (ev.shiftKey && (ev.key === "PageUp" || ev.key === "PageDown")) acted();
+      },
+      true,
+    );
+    // Added after xterm's own listener, so the terminal has moved by the time this runs.
+    container
+      .querySelector(".xterm-viewport")
+      ?.addEventListener("scroll", () => keeper.scrolled(performance.now()));
+    term.onWriteParsed(() => keeper.keep());
+  }
+
+  private jumpButton(tabId: string, to: JumpTarget): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.className = `term-jump ${to}`;
+    button.title = to === "top" ? "Jump to the top" : "Jump to the bottom";
+    button.setAttribute("aria-label", button.title);
+    const path = to === "top" ? "M4 3.5h8M8 13V6.5M4.8 9.5L8 6.3l3.2 3.2" : "M4 12.5h8M8 3v6.5M4.8 6.5L8 9.7l3.2-3.2";
+    button.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+    // Keeps the keyboard in the terminal.
+    button.addEventListener("mousedown", (ev) => ev.preventDefault());
+    button.addEventListener("click", () => this.jump(tabId, to));
+    return button;
   }
 }

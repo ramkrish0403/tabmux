@@ -416,6 +416,57 @@ body,
   height: 100%;
 }
 
+/* The scroll bar ends above and below the two jump buttons. */
+.term-surface .xterm-viewport::-webkit-scrollbar {
+  width: 12px;
+}
+
+.term-surface .xterm-viewport::-webkit-scrollbar-track {
+  margin: 26px 0;
+}
+
+.term-surface .xterm-viewport::-webkit-scrollbar-thumb {
+  min-height: 28px;
+  border: 3px solid transparent;
+  border-radius: 6px;
+  background: rgba(140, 147, 168, 0.32) padding-box;
+}
+
+.term-surface .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(140, 147, 168, 0.6);
+}
+
+.term-jump {
+  position: absolute;
+  right: -5px;
+  z-index: 11;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.term-jump:hover {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.term-jump.top {
+  top: 0;
+}
+
+.term-jump.bottom {
+  bottom: 0;
+}
+
 .error-banner {
   padding: 24px;
   color: var(--danger);

@@ -8,7 +8,8 @@ const terminal = vi.hoisted(() => ({
   loadAddon: vi.fn(), open: vi.fn(), registerLinkProvider: vi.fn(),
   attachCustomKeyEventHandler: vi.fn(), onData: vi.fn(), onBinary: vi.fn(),
   reset: vi.fn(), write: vi.fn(), scrollToBottom: vi.fn(), focus: vi.fn(),
-  input: vi.fn(),
+  input: vi.fn(), onWriteParsed: vi.fn(), scrollToTop: vi.fn(),
+  modes: { mouseTrackingMode: "any", applicationCursorKeysMode: false },
 }));
 
 vi.mock("@xterm/xterm", () => ({ Terminal: class { constructor() { return terminal; } } }));
@@ -16,7 +17,7 @@ vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 vi.mock("./backend", () => ({
-  backend: { resizeTab: vi.fn(), attachTab: vi.fn(async () => [65]) },
+  backend: { resizeTab: vi.fn(), attachTab: vi.fn(async () => [65]), writeInput: vi.fn() },
 }));
 
 afterEach(() => {
@@ -26,10 +27,13 @@ afterEach(() => {
 
 function newManager(mayTakeFocus = () => true): TerminalManager {
   vi.stubGlobal("ResizeObserver", class { observe() {} });
+  vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("document", {
     createElement: () => ({
       classList: { toggle: vi.fn(), contains: () => true },
       clientWidth: 900, clientHeight: 600,
+      append: vi.fn(), addEventListener: vi.fn(), setAttribute: vi.fn(),
+      querySelector: () => null,
     }),
   });
   return new TerminalManager({ appendChild: vi.fn() } as unknown as HTMLElement, {
@@ -81,4 +85,17 @@ it("attaches once across overlapping state updates and scrolls after xterm parse
   expect(terminal.scrollToBottom).toHaveBeenCalledTimes(1);
   await manager.showTab("one");
   expect(terminal.scrollToBottom).toHaveBeenCalledTimes(1);
+});
+
+it("jumps in the scrollback, and asks full-screen programs to jump themselves", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const manager = newManager();
+  await manager.showTab("one");
+  manager.jump("one", "top");
+  expect(terminal.scrollToTop).toHaveBeenCalledTimes(1);
+  expect(backend.writeInput).not.toHaveBeenCalled();
+  terminal.buffer.active.type = "alternate";
+  manager.jump("one", "bottom");
+  terminal.buffer.active.type = "normal";
+  expect(backend.writeInput).toHaveBeenCalledWith("one", new TextEncoder().encode("\x1b[1;5F"));
 });
