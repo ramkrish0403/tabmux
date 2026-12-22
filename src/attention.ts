@@ -59,27 +59,62 @@ interface CardHooks {
   items: (workspaceId: string) => AttentionItem[];
   icon: (tab: TabDto) => HTMLElement | null;
   open: (workspaceId: string, tabId: string) => void;
+  /** Where the card is now, or null once it closed. Web pages make room for it. */
+  placed: (card: DOMRect | null) => void;
 }
 
-/** The numbers on workspaces, and the card with details that opens when the mouse is on
- * them. Web pages cover everything outside the sidebar, so the card stays inside it. */
+interface Point {
+  x: number;
+  y: number;
+}
+
+/** Whether the way from one point to another goes on to a card on the right. */
+export function headsFor(from: Point, to: Point, card: Pick<DOMRect, "left" | "top" | "bottom">): boolean {
+  const right = to.x - from.x;
+  if (right <= 0 || to.x >= card.left) return false;
+  const y = to.y + ((to.y - from.y) / right) * (card.left - to.x);
+  return y >= card.top && y <= card.bottom;
+}
+
+/** Long enough to pass over a workspace on the way to something else. */
+const OPEN_AFTER = 120;
+const CLOSE_AFTER = 180;
+/** How long the mouse may rest on its way to the card. */
+const REACH_WITHIN = 250;
+
+/** The numbers on workspaces, and the card with details that opens beside a workspace
+ * when the mouse is on it. The list stays free, so the mouse can move along it. */
 export class AttentionCard {
   public readonly element = document.createElement("div");
   private workspaceId: string | null = null;
-  private closing: number | undefined;
+  /** What is about to be shown, or closed if there is no ID. */
+  private next: { id: string | null; due: number; timer: number } | null = null;
+  /** Follows the mouse a little late, which shows where it is going. */
+  private trail: Point = { x: 0, y: 0 };
+  /** Stays closed after a click until the mouse was somewhere else. */
+  private clicked: string | null = null;
 
   constructor(
-    private readonly sidebar: HTMLElement,
+    root: HTMLElement,
+    private readonly list: HTMLElement,
     private readonly hooks: CardHooks,
   ) {
     this.element.className = "attention-card";
     this.element.hidden = true;
-    sidebar.appendChild(this.element);
+    root.appendChild(this.element);
     // The lists are redrawn at any time, and what is replaced under the mouse never
     // hears that the mouse left. So this follows the mouse itself.
-    document.addEventListener("mousemove", (ev) => this.follow(ev.target as Element | null));
+    for (const type of ["mousemove", "mouseover"] as const) {
+      document.addEventListener(type, (ev) => this.follow(ev));
+    }
     document.documentElement.addEventListener("mouseleave", () => this.follow(null));
     window.addEventListener("blur", () => this.close());
+    window.addEventListener("resize", () => this.refresh());
+    list.addEventListener("scroll", () => this.refresh());
+    list.addEventListener("mousedown", (ev) => {
+      this.close();
+      this.clicked = workspaceAt(ev);
+    });
   }
 
   /** The numbers for a workspace, or null when nothing wants the user. */
@@ -99,44 +134,76 @@ export class AttentionCard {
     return marks;
   }
 
-  /** Call after the workspaces were drawn again. */
+  /** Call after the workspaces were drawn again or moved. */
   public refresh(): void {
     if (this.workspaceId) this.show(this.workspaceId);
   }
 
-  private follow(target: Element | null): void {
-    const marks = target?.closest<HTMLElement>(".ws-marks");
-    if (marks || target?.closest(".attention-card")) {
-      window.clearTimeout(this.closing);
-      this.closing = undefined;
-      const id = marks?.dataset.workspace;
-      if (id && id !== this.workspaceId) this.show(id);
-    } else if (this.workspaceId && this.closing === undefined) {
-      // Long enough to move from the numbers to the card.
-      this.closing = window.setTimeout(() => this.close(), 180);
+  private follow(ev: MouseEvent | null): void {
+    const onCard = ev !== null && this.element.contains(ev.target as Node);
+    let over = onCard ? this.workspaceId : workspaceAt(ev);
+    if (over !== this.clicked) this.clicked = null;
+    else over = null;
+
+    const reaching =
+      ev !== null &&
+      this.workspaceId !== null &&
+      headsFor(this.trail, { x: ev.clientX, y: ev.clientY }, this.element.getBoundingClientRect());
+    if (ev) {
+      this.trail.x += (ev.clientX - this.trail.x) * 0.4;
+      this.trail.y += (ev.clientY - this.trail.y) * 0.4;
     }
+
+    if (over === this.workspaceId) this.forgetNext();
+    else if (this.workspaceId === null) this.go(over, OPEN_AFTER);
+    else if (reaching) this.go(over, REACH_WITHIN, true);
+    else this.go(over, over ? 0 : CLOSE_AFTER);
   }
 
-  private close(): void {
-    window.clearTimeout(this.closing);
-    this.closing = undefined;
+  /** Shows a workspace's card, or closes it, unless the mouse changes its mind. */
+  private go(id: string | null, ms: number, again = false): void {
+    const due = performance.now() + ms;
+    if (this.next?.id === id && this.next.due <= due && !again) return;
+    this.forgetNext();
+    const timer = window.setTimeout(() => (id ? this.show(id) : this.close()), ms);
+    this.next = { id, due, timer };
+  }
+
+  private forgetNext(): void {
+    window.clearTimeout(this.next?.timer);
+    this.next = null;
+  }
+
+  public close(): void {
+    this.forgetNext();
+    if (this.workspaceId === null) return;
     this.workspaceId = null;
     this.element.hidden = true;
+    this.highlight(null);
+    this.hooks.placed(null);
   }
 
   private show(workspaceId: string): void {
     const items = this.hooks.items(workspaceId);
-    const row = [...this.sidebar.querySelectorAll<HTMLElement>(".ws-marks")]
+    const row = [...this.list.querySelectorAll<HTMLElement>(".ws-marks")]
       .find((marks) => marks.dataset.workspace === workspaceId)
-      ?.closest(".ws-item");
+      ?.closest<HTMLElement>(".ws-item");
     if (items.length === 0 || !row) {
       this.close();
       return;
     }
+    if (this.next?.id === workspaceId) this.forgetNext();
     this.workspaceId = workspaceId;
     this.element.replaceChildren(...items.map((item) => this.row(workspaceId, item)));
     this.element.hidden = false;
+    this.highlight(row);
     this.place(row.getBoundingClientRect());
+  }
+
+  private highlight(row: HTMLElement | null): void {
+    for (const other of this.list.querySelectorAll(".ws-item")) {
+      other.classList.toggle("has-card", other === row);
+    }
   }
 
   private row(workspaceId: string, { tab, attention, mark }: AttentionItem): HTMLElement {
@@ -159,19 +226,21 @@ export class AttentionCard {
     return row;
   }
 
-  /** Below its workspace, or above it where there is more room. */
+  /** Level with its workspace, or higher if it would not fit in the window. */
   private place(row: DOMRect): void {
-    const sidebar = this.sidebar.getBoundingClientRect();
-    const [gap, edge] = [3, 8];
-    const below = sidebar.bottom - row.bottom - gap - edge;
-    const above = row.top - sidebar.top - gap - edge;
-    const style = this.element.style;
-    style.maxHeight = "";
-    const onTop = this.element.offsetHeight > below && above > below;
-    style.maxHeight = `${Math.max(onTop ? above : below, 60)}px`;
-    style.top = onTop ? "" : `${row.bottom - sidebar.top + gap}px`;
-    style.bottom = onTop ? `${sidebar.bottom - row.top + gap}px` : "";
+    const [gap, edge] = [4, 8];
+    const { style, offsetHeight } = this.element;
+    const lowest = window.innerHeight - edge - offsetHeight;
+    style.left = `${Math.round(row.right + gap)}px`;
+    style.top = `${Math.round(Math.max(edge, Math.min(row.top, lowest)))}px`;
+    this.hooks.placed(this.element.getBoundingClientRect());
   }
+}
+
+/** The workspace under the mouse, if anything in it wants the user. */
+function workspaceAt(ev: MouseEvent | null): string | null {
+  const row = ev?.target instanceof Element ? ev.target.closest(".ws-item") : null;
+  return row?.querySelector<HTMLElement>(".ws-marks")?.dataset.workspace ?? null;
 }
 
 function textElement(tag: string, className: string, text: string): HTMLElement {

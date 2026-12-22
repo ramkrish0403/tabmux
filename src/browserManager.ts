@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toAddress } from "./address";
 import { backend } from "./backend";
 import { showMenu } from "./menu";
-import { collectAllTabIds } from "./state";
+import { collectAllTabIds, isMacPlatform } from "./state";
 import type { BrowserProfile, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 const BLANK = "about:blank";
@@ -52,6 +52,8 @@ export class BrowserManager {
   private noticeTimer: number | null = null;
   private focusTimer: number | null = null;
   private lastArea = "";
+  /** How far the page is moved to the right for a card. */
+  private aside = 0;
 
   private readonly surface: HTMLDivElement;
   private readonly tools: HTMLDivElement;
@@ -249,7 +251,21 @@ export class BrowserManager {
 
   private areaRect() {
     const { left, top, width, height } = this.area.getBoundingClientRect();
-    return { x: left, y: top, w: width, h: height };
+    return { x: left + this.aside, y: top, w: width, h: height };
+  }
+
+  /** Keeps a card of the interface visible, which pages would cover. */
+  public makeRoom(card: DOMRect | null): void {
+    if (this.live.size === 0) return;
+    const { left, top } = this.area.getBoundingClientRect();
+    if (isMacPlatform()) {
+      // Pages cannot have holes there, so they step aside.
+      this.aside = this.current && card && card.bottom > top ? card.right + 4 - left : 0;
+      this.reportArea();
+      return;
+    }
+    const hole = card && { x: card.left - left, y: card.top - top, w: card.width, h: card.height };
+    void backend.browserCutOut(hole).catch(() => {});
   }
 
   private reportArea(): void {

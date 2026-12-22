@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ageText, attentionItems, reasonText, strongestMark, summary } from "./attention";
+import { ageText, attentionItems, headsFor, reasonText, strongestMark, summary } from "./attention";
 import type { Attention, StateSnapshot, TabDto } from "./types";
 
 const tab = (id: string, reason?: Attention["reason"], message?: string): TabDto => ({
@@ -70,5 +70,20 @@ describe("how it is put in words", () => {
     expect(ages.map((age) => ageText(1_000_000_000 - age, 1_000_000_000))).toEqual(
       ["now", "now", "now", "1m", "59m", "1h", "47h", "2d"],
     );
+  });
+});
+
+describe("moving from a workspace to its card", () => {
+  const card = { left: 200, top: 100, bottom: 300 };
+
+  it("knows a way that leads to the card, also across other workspaces", () => {
+    expect(headsFor({ x: 100, y: 110 }, { x: 110, y: 110 }, card)).toBe(true);
+    expect(headsFor({ x: 100, y: 110 }, { x: 110, y: 125 }, card)).toBe(true);
+  });
+
+  it("takes moving along the list for a move to another workspace", () => {
+    expect(headsFor({ x: 100, y: 110 }, { x: 100, y: 130 }, card)).toBe(false);
+    expect(headsFor({ x: 100, y: 110 }, { x: 102, y: 130 }, card)).toBe(false);
+    expect(headsFor({ x: 110, y: 110 }, { x: 100, y: 112 }, card)).toBe(false);
   });
 });

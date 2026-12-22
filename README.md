@@ -62,7 +62,7 @@ Right-click a workspace to open a terminal or browser tab, choose its browser pr
 
 ## Agents that need you
 
-Two small numbers on a workspace count its tabs: orange for those that wait for you, green for those that have finished. Point at the numbers to see which tabs, why and since when. Click a line to go there. In the open workspace, the same colours appear as a dot on the tab. With the sidebar hidden, the dot is on the button that brings it back.
+Two small numbers on a workspace count its tabs: orange for those that wait for you, green for those that have finished. Point at the workspace to see which tabs, why and since when. Click a line to go there. In the open workspace, the same colours appear as a dot on the tab. With the sidebar hidden, the dot is on the button that brings it back.
 
 A green mark goes away when you open its tab. An orange one stays until you have answered. The tab you are looking at has no mark.
 

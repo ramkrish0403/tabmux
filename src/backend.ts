@@ -129,6 +129,11 @@ export const backend = {
     return invoke("browser_set_rect", { tabId, rect });
   },
 
+  /** Leaves a part of the page free, given from the page's corner. Linux only. */
+  browserCutOut(card: AreaRect | null): Promise<void> {
+    return invoke("browser_cut_out", { card });
+  },
+
   browserHideAll(): Promise<void> {
     return invoke("browser_hide_all");
   },

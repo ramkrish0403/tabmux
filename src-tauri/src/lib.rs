@@ -659,6 +659,8 @@ pub fn run() {
             browser::browser_availability,
             browser::browser_show,
             browser::browser_set_rect,
+            #[cfg(target_os = "linux")]
+            browser::browser_cut_out,
             browser::browser_hide_all,
             browser::browser_retain,
             browser::browser_navigate,

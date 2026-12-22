@@ -185,6 +185,13 @@ pub fn browser_set_rect(
     browser.pages.set_rect(&tab_id, rect)
 }
 
+/// Shows a card of the interface through the page.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub fn browser_cut_out(browser: State<'_, Browser>, card: Option<Rect>) {
+    browser.pages.cut_out(card);
+}
+
 #[tauri::command]
 pub fn browser_hide_all(app: AppHandle, browser: State<'_, Browser>) {
     browser.pages.hide_all(&app);

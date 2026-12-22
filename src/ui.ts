@@ -91,13 +91,14 @@ export class TabmuxApp {
     this.workspaceListEl = this.root.querySelector("#workspace-list")!;
     this.tabListEl = this.root.querySelector("#tab-list")!;
     this.terminalHostEl = this.root.querySelector("#terminal-host")!;
-    this.attention = new AttentionCard(this.sidebarEl, {
+    this.attention = new AttentionCard(this.root, this.workspaceListEl, {
       items: (id) => {
         const ws = this.state.workspaces.find((w) => w.id === id);
         return ws ? attentionItems(this.state, ws) : [];
       },
       icon: (tab) => this.tabIcon(tab, "card"),
       open: (workspaceId, tabId) => void backend.selectTab(workspaceId, tabId),
+      placed: (card) => this.browser.makeRoom(card),
     });
     this.previews = new PreviewManager(this.terminalHostEl);
     this.browser = new BrowserManager(this.terminalHostEl, {
@@ -628,6 +629,7 @@ export class TabmuxApp {
   private toggleSidebar(): void {
     this.sidebarCollapsed = !this.sidebarCollapsed;
     this.sidebarEl.classList.toggle("collapsed", this.sidebarCollapsed);
+    this.attention.close();
     this.root
       .querySelector("#btn-expand")
       ?.classList.toggle("visible", this.sidebarCollapsed);

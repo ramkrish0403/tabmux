@@ -44,7 +44,6 @@ body,
 
 /* --- Left Vertical Workspace Sidebar --- */
 .sidebar {
-  position: relative;
   width: 224px;
   min-width: 224px;
   background: var(--bg-sidebar);
@@ -1182,9 +1181,8 @@ body,
   display: inline-flex;
   flex-shrink: 0;
   gap: 4px;
-  /* Easier to hit, without making the row taller. */
-  margin: -5px 0 -5px auto;
-  padding: 4px 0 4px 8px;
+  margin-left: auto;
+  padding-left: 8px;
 }
 
 .ws-mark {
@@ -1256,10 +1254,18 @@ body,
   right: 4px;
 }
 
+.ws-item.has-card {
+  background: var(--bg-hover);
+}
+
+.ws-item.active.has-card {
+  background: var(--bg-active);
+}
+
 .attention-card {
-  position: absolute;
-  left: 8px;
-  width: 208px;
+  position: fixed;
+  width: min(280px, calc(100vw - 236px));
+  max-height: calc(100vh - 16px);
   z-index: 50;
   padding: 4px;
   overflow-y: auto;

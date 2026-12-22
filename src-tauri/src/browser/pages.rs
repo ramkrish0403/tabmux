@@ -87,6 +87,9 @@ struct Page {
 pub struct Pages {
     pages: Mutex<HashMap<String, Page>>,
     visible: Mutex<Option<String>>,
+    /// Where a card of the interface shows through, given from the page's corner.
+    #[cfg(target_os = "linux")]
+    hole: Mutex<Option<Rect>>,
     throttle: Mutex<Throttle>,
     looks: Mutex<HashMap<String, Looks>>,
     /// Profiles whose downloads are handled already. On Linux the engine reports
@@ -101,6 +104,53 @@ struct Looks {
     finished: u64,
     /// Which icons the page named the last time.
     mark: String,
+}
+
+/// Keeps a page from painting over the card of the interface, if there is one.
+#[cfg(target_os = "linux")]
+fn paint_around(page: &webkit2gtk::WebView, origin: Origin) {
+    use gdk::prelude::GdkContextExt;
+    use gtk::glib::{prelude::*, translate::ToGlibPtr, Propagation};
+    use gtk::prelude::WidgetExt;
+    page.connect_draw(move |page, painter| {
+        let hole = *origin.pages().pages.hole.lock().unwrap();
+        let page: &gtk::Widget = page.upcast_ref();
+        let (Some(card), Some(paint)) = (hole, page.class().as_ref().draw) else {
+            return Propagation::Proceed;
+        };
+        painter.add_region(&all_but(card));
+        painter.clip();
+        // GTK forgets the clip once this returns, so the page has to paint right here.
+        unsafe { paint(page.to_glib_none().0, painter.to_raw_none()) };
+        Propagation::Stop
+    });
+}
+
+/// Everything outside a card with round corners.
+#[cfg(target_os = "linux")]
+fn all_but(card: Rect) -> gdk::cairo::Region {
+    use gdk::cairo::{RectangleInt, Region};
+    /// As in `.attention-card`.
+    const RADIUS: i32 = 9;
+    let (left, right) = (card.x.round() as i32, (card.x + card.w).ceil() as i32);
+    let (top, bottom) = (card.y.round() as i32, (card.y + card.h).ceil() as i32);
+    let region = Region::create_rectangle(&RectangleInt::new(0, 0, 30_000, 30_000));
+    let free = |x: i32, y: i32, height: i32| {
+        let _ = region.subtract_rectangle(&RectangleInt::new(
+            left + x,
+            y,
+            right - left - 2 * x,
+            height,
+        ));
+    };
+    free(0, top + RADIUS, bottom - top - 2 * RADIUS);
+    for line in 0..RADIUS {
+        let (radius, up) = (f64::from(RADIUS), f64::from(RADIUS - line) - 0.5);
+        let inset = (radius - (radius * radius - up * up).sqrt()).round() as i32;
+        free(inset, top + line, 1);
+        free(inset, bottom - 1 - line, 1);
+    }
+    region
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -179,6 +229,24 @@ impl Pages {
                 size: rect.size().into(),
             })
             .map_err(text)
+    }
+
+    /// Leaves a part of every page free, so that the interface shows through and gets
+    /// the mouse there. The page itself does not notice.
+    #[cfg(target_os = "linux")]
+    pub fn cut_out(&self, card: Option<Rect>) {
+        *self.hole.lock().unwrap() = card;
+        for page in self.pages.lock().unwrap().values() {
+            let _ = page.webview.with_webview(move |view| {
+                use gtk::prelude::WidgetExt;
+                let view = view.inner();
+                // The shape only counts for the mouse. `paint_around` does the rest.
+                if let Some(window) = view.window() {
+                    window.shape_combine_region(card.map(all_but).as_ref(), 0, 0);
+                }
+                view.queue_draw();
+            });
+        }
     }
 
     pub fn hide_all(&self, app: &AppHandle) {
@@ -682,6 +750,7 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
         view.set_widget_name(PAGE_WIDGET);
         remove_injected_scripts(&view);
         decide_navigation(&view, origin.clone());
+        paint_around(&view, origin.clone());
         let moved = origin.clone();
         view.connect_uri_notify(move |view| {
             let url = view.uri().map(|u| u.to_string());
@@ -750,6 +819,31 @@ fn watch_popup(window: &WebviewWindow, _: Origin) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_page_leaves_out_the_card_but_not_its_round_corners() {
+        let card = Rect {
+            x: -4.0,
+            y: 50.0,
+            w: 280.0,
+            h: 120.4,
+        };
+        let page = all_but(card);
+        for (x, y) in [
+            (100, 49),
+            (276, 100),
+            (100, 171),
+            (275, 50),
+            (275, 170),
+            (5000, 5000),
+        ] {
+            assert!(page.contains_point(x, y), "{x} {y}");
+        }
+        for (x, y) in [(0, 60), (100, 50), (100, 170), (275, 100), (270, 53)] {
+            assert!(!page.contains_point(x, y), "{x} {y}");
+        }
+    }
 
     #[test]
     fn popups_remember_their_profile() {
