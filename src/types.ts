@@ -1,8 +1,22 @@
-export type TabKind = "terminal" | "markdown" | "html";
+export type TabKind = "terminal" | "markdown" | "html" | "browser";
 
 export interface DetectedAgent {
   tool: string;
   session_id?: string | null;
+}
+
+export interface BrowserTab {
+  requested_url: string;
+  url: string;
+  profile_id: string;
+  renamed: boolean;
+}
+
+export interface BrowserProfile {
+  id: string;
+  name: string;
+  /** Empty for the built-in profile. */
+  color: string;
 }
 
 export interface TabDto {
@@ -13,6 +27,7 @@ export interface TabDto {
   file_path?: string | null;
   exited_code?: number | null;
   agent?: DetectedAgent | null;
+  browser?: BrowserTab | null;
 }
 
 export interface ResolvedPreview {
@@ -37,12 +52,15 @@ export interface WorkspaceDto {
   id: string;
   name: string;
   active_tab_id?: string | null;
+  /** The profile for new browser tabs; missing for the built-in one. */
+  browser_profile_id?: string | null;
   tabs: TabDto[];
 }
 
 export interface StateSnapshot {
   supports_workspace_folders?: boolean;
   supports_session_binding?: boolean;
+  supports_browser_tabs?: boolean;
   active_workspace_id?: string | null;
   workspaces: WorkspaceDto[];
 }

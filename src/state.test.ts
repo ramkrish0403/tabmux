@@ -8,6 +8,7 @@ import {
   getAdjacentWorkspaceId,
   getWorkspaceSubtitle,
   isMacPlatform,
+  linkTarget,
 } from "./state";
 import type { StateSnapshot } from "./types";
 
@@ -66,5 +67,23 @@ describe("workspace & tab state helpers", () => {
     expect(computePreservedScrollLine(95, 120, 145)).toBe(120);
     // Clamps cleanly to 0 if new scrollback is shorter than prior offset
     expect(computePreservedScrollLine(10, 100, 30)).toBe(0);
+  });
+});
+
+describe("linkTarget", () => {
+  const supported = { ...sampleState, supports_browser_tabs: true };
+
+  it("opens links in a tab only when the daemon and the window can", () => {
+    expect(linkTarget(supported, true)).toBe("tab");
+  });
+
+  it("keeps using the default browser with a daemon from before the update", () => {
+    // Such a daemon drops the connection on requests it does not know.
+    expect(linkTarget(sampleState, true)).toBe("external");
+    expect(linkTarget({ ...sampleState, supports_browser_tabs: false }, true)).toBe("external");
+  });
+
+  it("uses the default browser when pages cannot be shown here", () => {
+    expect(linkTarget(supported, false)).toBe("external");
   });
 });

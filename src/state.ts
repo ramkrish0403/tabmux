@@ -56,6 +56,12 @@ export function collectAllTabIds(state: StateSnapshot): Set<string> {
   return ids;
 }
 
+/** Where a link clicked in a terminal opens. A daemon from before browser tabs
+ * drops the connection when asked for one, which would close the window. */
+export function linkTarget(state: StateSnapshot, available: boolean): "tab" | "external" {
+  return state.supports_browser_tabs && available ? "tab" : "external";
+}
+
 export function isMacPlatform(navigatorPlatform?: string): boolean {
   const plat = (
     navigatorPlatform ??

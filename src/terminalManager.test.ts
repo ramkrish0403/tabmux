@@ -31,7 +31,7 @@ it("attaches once across overlapping state updates and scrolls after xterm parse
   });
   const manager = new TerminalManager({ appendChild: vi.fn() } as unknown as HTMLElement, {
     getTabContext: () => null,
-    onOpenPreview: vi.fn(),
+    onOpenPreview: vi.fn(), onOpenUrl: vi.fn(),
   });
   await Promise.all([manager.showTab("one"), manager.showTab("one")]);
   expect(backend.resizeTab).toHaveBeenCalledBefore(vi.mocked(backend.attachTab));

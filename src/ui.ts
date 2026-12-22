@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
-import { Menu, type MenuOptions } from "@tauri-apps/api/menu";
 import { backend } from "./backend";
+import { BrowserManager, globeIcon, setProfileColor } from "./browserManager";
+import { showMenu, type MenuItems } from "./menu";
 import {
   collectAllTabIds,
   getActiveTab,
@@ -9,11 +10,12 @@ import {
   getAdjacentWorkspaceId,
   getWorkspaceSubtitle,
   isMacPlatform,
+  linkTarget,
 } from "./state";
 import { PreviewManager } from "./previewManager";
 import { keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import { TerminalManager } from "./terminalManager";
-import type { ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+import type { BrowserProfile, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 export class TabmuxApp {
   private state: StateSnapshot = { active_workspace_id: null, workspaces: [] };
@@ -29,6 +31,7 @@ export class TabmuxApp {
   private readonly terminalHostEl: HTMLElement;
   private readonly terminals: TerminalManager;
   private readonly previews: PreviewManager;
+  private readonly browser: BrowserManager;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -71,6 +74,7 @@ export class TabmuxApp {
             </button>
             <div class="tab-list" id="tab-list"></div>
             <button class="icon-btn new-tab-btn" id="btn-new-tab" title="New Tab (${this.isMac ? "⌘T" : "Ctrl+Shift+T"})" aria-label="New Tab">+</button>
+            <button class="icon-btn" id="btn-new-browser" title="New Browser Tab (${this.isMac ? "⌘L" : "Ctrl+Shift+L"}). Right-click to pick a profile" aria-label="New Browser Tab">${globeIcon(14)}</button>
           </header>
           <section class="terminal-host" id="terminal-host"></section>
         </main>
@@ -82,6 +86,14 @@ export class TabmuxApp {
     this.tabListEl = this.root.querySelector("#tab-list")!;
     this.terminalHostEl = this.root.querySelector("#terminal-host")!;
     this.previews = new PreviewManager(this.terminalHostEl);
+    this.browser = new BrowserManager(this.terminalHostEl, {
+      getState: () => this.state,
+      onProfilesChanged: () => {
+        this.renderWorkspaces();
+        this.renderTabs();
+      },
+      mayTakeFocus: () => !this.editingWorkspaceId && !this.editingTabId,
+    });
     this.terminals = new TerminalManager(this.terminalHostEl, {
       getTabContext: (tabId) => {
         for (const ws of this.state.workspaces) {
@@ -100,6 +112,7 @@ export class TabmuxApp {
           ctx.cwd,
         );
       },
+      onOpenUrl: (tabId, url) => void this.openLink(tabId, url),
     });
 
     this.bindStaticControls();
@@ -110,6 +123,8 @@ export class TabmuxApp {
     try {
       const initial = await backend.connectStream((event) => this.handleEvent(event));
       this.applyState(initial);
+      // Also loads the profiles, whose names tabs and workspaces show.
+      if (initial.supports_browser_tabs) await this.browser.problem();
     } catch (err) {
       this.terminalHostEl.innerHTML = `
         <div class="error-banner">
@@ -138,19 +153,88 @@ export class TabmuxApp {
     const liveIds = collectAllTabIds(next);
     this.terminals.pruneRemovedTabs(liveIds);
     this.previews.pruneRemovedTabs(liveIds);
+    this.browser.pruneRemovedTabs(liveIds);
     this.renderWorkspaces();
     this.renderTabs();
 
     const activeWs = getActiveWorkspace(this.state);
     const activeTab = getActiveTab(activeWs);
     if (activeWs && activeTab) {
+      // Pages cover the interface, so hide them before anything else shows.
+      if (activeTab.kind !== "browser") this.browser.hideAll();
       if (isPreviewTab(activeTab)) {
         this.terminals.hideAll();
         void this.previews.showTab(activeWs.id, activeTab);
+      } else if (activeTab.kind === "browser") {
+        this.terminals.hideAll();
+        this.previews.hideAll();
+        void this.browser.showTab(activeWs, activeTab);
       } else {
         this.previews.hideAll();
         void this.terminals.showTab(activeTab.id);
       }
+    }
+  }
+
+  /** Opens an empty browser tab, in the workspace's profile unless one is given.
+   * The current tab's profile never applies. */
+  private async openBrowserTab(ws: WorkspaceDto, profileId?: string): Promise<void> {
+    try {
+      const problem = await this.browser.problem();
+      if (problem) {
+        await backend.showMessage(problem);
+        return;
+      }
+      await backend.openBrowserTab({
+        workspaceId: ws.id,
+        sourceTabId: null,
+        url: "about:blank",
+        profileId: profileId ?? this.browser.workspaceProfileId(ws),
+        reuse: false,
+      });
+    } catch (err) {
+      void backend.showMessage(String(err));
+    }
+  }
+
+  /** Opens a link clicked in a terminal, or shows the tab that has it open. */
+  private async openLink(tabId: string, url: string): Promise<void> {
+    const ws = this.state.workspaces.find((w) => w.tabs.some((t) => t.id === tabId));
+    try {
+      const available = (await this.browser.problem()) === null;
+      if (ws && linkTarget(this.state, available) === "tab") {
+        await backend.openBrowserTab({
+          workspaceId: ws.id,
+          sourceTabId: tabId,
+          url,
+          profileId: this.browser.workspaceProfileId(ws),
+          reuse: true,
+        });
+        return;
+      }
+    } catch {
+      // Fall through: a link should always open somewhere.
+    }
+    void backend.openExternalUrl(url).catch(() => {});
+  }
+
+  /** Gives the keyboard back to the active tab. */
+  private focusContent(): void {
+    if (getActiveTab(getActiveWorkspace(this.state))?.kind === "browser") {
+      this.browser.focusPageSoon();
+    } else {
+      this.terminals.focusActive();
+    }
+  }
+
+  private startRename(target: { workspaceId: string } | { tabId: string }): void {
+    this.browser.takeKeyboard();
+    if ("tabId" in target) {
+      this.editingTabId = target.tabId;
+      this.renderTabs();
+    } else {
+      this.editingWorkspaceId = target.workspaceId;
+      this.renderWorkspaces();
     }
   }
 
@@ -169,16 +253,6 @@ export class TabmuxApp {
       }
     } catch (err) {
       void backend.showMessage(String(err));
-    }
-  }
-
-  private async showMenu(event: MouseEvent, items: MenuOptions["items"]): Promise<void> {
-    event.preventDefault();
-    const menu = await Menu.new({ items });
-    try {
-      await menu.popup();
-    } finally {
-      await menu.close();
     }
   }
 
@@ -207,7 +281,7 @@ export class TabmuxApp {
           } else {
             this.renderWorkspaces();
           }
-          this.terminals.focusActive();
+          this.focusContent();
         };
         input.addEventListener("keydown", (e) => {
           e.stopPropagation();
@@ -216,7 +290,7 @@ export class TabmuxApp {
             committed = true;
             this.editingWorkspaceId = null;
             this.renderWorkspaces();
-            this.terminals.focusActive();
+            this.focusContent();
           }
         });
         input.addEventListener("blur", commit);
@@ -237,6 +311,9 @@ export class TabmuxApp {
         title.textContent = ws.name;
         top.appendChild(title);
 
+        const preferred = this.browser.profile(ws.browser_profile_id);
+        if (preferred) top.appendChild(profilePill(preferred));
+
         if (idx < 9) {
           const badge = document.createElement("span");
           badge.className = "ws-shortcut";
@@ -251,6 +328,8 @@ export class TabmuxApp {
           dot.className = `preview-dot ${activeTab.kind === "html" ? "html" : "md"}`;
           dot.title = `${activeTab.kind === "html" ? "HTML" : "Markdown"} preview`;
           sub.appendChild(dot);
+        } else if (activeTab?.kind === "browser") {
+          sub.appendChild(this.tabGlobe(activeTab, 11));
         } else if (activeTab?.agent) {
           const dot = document.createElement("span");
           dot.className = "agent-dot";
@@ -286,13 +365,14 @@ export class TabmuxApp {
           void this.chooseFolder(ws);
         });
         item.addEventListener("contextmenu", (e) => {
-          void this.showMenu(e, [
+          e.preventDefault();
+          void showMenu([
             { text: "New Tab", action: () => void backend.createTab(ws.id) },
+            { text: "New Browser Tab", action: () => void this.openBrowserTab(ws) },
+            ...this.profileChoices(ws),
+            { item: "Separator" },
             { text: ws.folder ? "Change Folder…" : "Set Folder…", action: () => void this.chooseFolder(ws) },
-            { text: "Rename Workspace", action: () => {
-              this.editingWorkspaceId = ws.id;
-              this.renderWorkspaces();
-            } },
+            { text: "Rename Workspace", action: () => this.startRename({ workspaceId: ws.id }) },
             { item: "Separator" },
             { text: "Close Workspace", action: () => void backend.closeWorkspace(ws.id) },
           ]);
@@ -306,14 +386,13 @@ export class TabmuxApp {
           if (activeWs?.id !== ws.id) {
             void backend.selectWorkspace(ws.id);
           } else {
-            this.terminals.focusActive();
+            this.focusContent();
           }
         });
 
         item.addEventListener("dblclick", (e) => {
           e.stopPropagation();
-          this.editingWorkspaceId = ws.id;
-          this.renderWorkspaces();
+          this.startRename({ workspaceId: ws.id });
         });
       }
 
@@ -347,7 +426,7 @@ export class TabmuxApp {
           } else {
             this.renderTabs();
           }
-          this.terminals.focusActive();
+          this.focusContent();
         };
         input.addEventListener("keydown", (e) => {
           e.stopPropagation();
@@ -356,7 +435,7 @@ export class TabmuxApp {
             committed = true;
             this.editingTabId = null;
             this.renderTabs();
-            this.terminals.focusActive();
+            this.focusContent();
           }
         });
         input.addEventListener("blur", commit);
@@ -376,6 +455,11 @@ export class TabmuxApp {
           pill.className = "kind-pill html";
           pill.textContent = "HTML";
           el.appendChild(pill);
+        } else if (tab.kind === "browser") {
+          const profile = this.browser.profile(tab.browser?.profile_id);
+          setProfileColor(el, profile);
+          el.appendChild(this.tabGlobe(tab, 13));
+          if (profile?.color) el.appendChild(profilePill(profile));
         } else if (tab.agent) {
           const pill = document.createElement("span");
           pill.className = "agent-pill";
@@ -386,7 +470,7 @@ export class TabmuxApp {
         const label = document.createElement("span");
         label.className = "tab-label";
         label.textContent = tab.name;
-        label.title = tab.file_path ?? tab.cwd;
+        label.title = tab.browser?.url ?? tab.file_path ?? tab.cwd;
         el.appendChild(label);
 
         const closeBtn = document.createElement("button");
@@ -403,23 +487,24 @@ export class TabmuxApp {
           if (activeTab?.id !== tab.id) {
             void backend.selectTab(activeWs.id, tab.id);
           } else {
-            this.terminals.focusActive();
+            this.focusContent();
           }
         });
 
         el.addEventListener("contextmenu", (e) => {
-          const items: NonNullable<MenuOptions["items"]> = [
-            { text: "Rename Tab", action: () => {
-              this.editingTabId = tab.id;
-              this.renderTabs();
-            } },
-            { text: tab.file_path ? "Copy File Path" : "Copy Working Directory",
-              action: async () => {
-                const path = tab.file_path ?? await backend.tabCwd(tab.id);
-                await backend.writeClipboard(path);
-              } },
+          e.preventDefault();
+          const url = tab.browser?.url;
+          const items: MenuItems = [
+            { text: "Rename Tab", action: () => this.startRename({ tabId: tab.id }) },
+            url
+              ? { text: "Copy Address", action: () => void backend.writeClipboard(url) }
+              : { text: tab.file_path ? "Copy File Path" : "Copy Working Directory",
+                  action: async () => {
+                    const path = tab.file_path ?? await backend.tabCwd(tab.id);
+                    await backend.writeClipboard(path);
+                  } },
           ];
-          if (this.state.supports_session_binding && !isPreviewTab(tab) &&
+          if (this.state.supports_session_binding && !isPreviewTab(tab) && !tab.browser &&
               tab.exited_code == null && !this.terminals.hasExited(tab.id)) {
             items.push({
               text: "Save Chat ID from Clipboard",
@@ -440,18 +525,40 @@ export class TabmuxApp {
             } });
           }
           items.push({ item: "Separator" }, { text: "Close Tab", action: () => void backend.closeTab(tab.id) });
-          void this.showMenu(e, items);
+          void showMenu(items);
         });
 
         el.addEventListener("dblclick", (e) => {
           e.stopPropagation();
-          this.editingTabId = tab.id;
-          this.renderTabs();
+          this.startRename({ tabId: tab.id });
         });
       }
 
       this.tabListEl.appendChild(el);
     }
+  }
+
+  private tabGlobe(tab: TabDto, size: number): HTMLElement {
+    const globe = document.createElement("span");
+    globe.className = "tab-globe";
+    globe.innerHTML = globeIcon(size);
+    setProfileColor(globe, this.browser.profile(tab.browser?.profile_id));
+    return globe;
+  }
+
+  /** "Browser Profile ▸" of a workspace's menu, with the current one ticked. */
+  private profileChoices(ws: WorkspaceDto): MenuItems {
+    const current = this.browser.workspaceProfileId(ws);
+    const items = this.browser.allProfiles().map((profile) => ({
+      text: profile.name,
+      checked: profile.id === current,
+      action: () => {
+        void backend
+          .setWorkspaceBrowserProfile(ws.id, profile.id)
+          .catch((err) => backend.showMessage(String(err)));
+      },
+    }));
+    return items.length > 0 ? [{ text: "Browser Profile", items }] : [];
   }
 
   private toggleSidebar(): void {
@@ -461,7 +568,7 @@ export class TabmuxApp {
       .querySelector("#btn-expand")
       ?.classList.toggle("visible", this.sidebarCollapsed);
     this.terminals.scheduleFitActive();
-    this.terminals.focusActive();
+    this.focusContent();
   }
 
   private bindStaticControls(): void {
@@ -477,6 +584,22 @@ export class TabmuxApp {
     this.root.querySelector("#btn-new-tab")?.addEventListener("click", () => {
       const ws = getActiveWorkspace(this.state);
       if (ws) void backend.createTab(ws.id);
+    });
+    const globe = this.root.querySelector<HTMLElement>("#btn-new-browser")!;
+    globe.addEventListener("click", () => {
+      const ws = getActiveWorkspace(this.state);
+      if (ws) void this.openBrowserTab(ws);
+    });
+    globe.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      const ws = getActiveWorkspace(this.state);
+      if (!ws) return;
+      const items = this.browser.allProfiles().map((profile) => ({
+        text: `New Browser Tab in ${profile.name}`,
+        action: () => void this.openBrowserTab(ws, profile.id),
+      }));
+      if (items.length > 0) void showMenu(items);
+      else void this.openBrowserTab(ws); // Says why it cannot.
     });
     this.root.querySelector("#btn-restart")?.addEventListener("click", () => {
       void backend.restartUi();
@@ -508,16 +631,10 @@ export class TabmuxApp {
         void this.chooseFolder();
         return true;
       case "rename-workspace":
-        if (ws) {
-          this.editingWorkspaceId = ws.id;
-          this.renderWorkspaces();
-        }
+        if (ws) this.startRename({ workspaceId: ws.id });
         return true;
       case "rename-tab":
-        if (tab) {
-          this.editingTabId = tab.id;
-          this.renderTabs();
-        }
+        if (tab) this.startRename({ tabId: tab.id });
         return true;
       case "toggle-sidebar":
         this.toggleSidebar();
@@ -527,6 +644,8 @@ export class TabmuxApp {
         void backend.fullQuit();
         return true;
       case "address-bar":
+        if (tab?.kind === "browser") this.browser.focusAddress();
+        else if (ws) void this.openBrowserTab(ws);
         return true;
       case "next-workspace":
       case "prev-workspace": {
@@ -541,13 +660,16 @@ export class TabmuxApp {
         return true;
       }
       case "zoom-in":
-        this.terminals.adjustFontSize(1);
+        if (tab?.kind === "browser") this.browser.zoom(1);
+        else this.terminals.adjustFontSize(1);
         return true;
       case "zoom-out":
-        this.terminals.adjustFontSize(-1);
+        if (tab?.kind === "browser") this.browser.zoom(-1);
+        else this.terminals.adjustFontSize(-1);
         return true;
       case "zoom-reset":
-        this.terminals.adjustFontSize("reset");
+        if (tab?.kind === "browser") this.browser.zoom("reset");
+        else this.terminals.adjustFontSize("reset");
         return true;
       default: {
         const target = this.state.workspaces[Number(action.slice("workspace-".length)) - 1];
@@ -556,6 +678,14 @@ export class TabmuxApp {
       }
     }
   }
+}
+
+function profilePill(profile: BrowserProfile): HTMLElement {
+  const pill = document.createElement("span");
+  pill.className = "profile-pill";
+  pill.textContent = pill.title = profile.name;
+  setProfileColor(pill, profile);
+  return pill;
 }
 
 function isPreviewTab(tab: TabDto): boolean {
