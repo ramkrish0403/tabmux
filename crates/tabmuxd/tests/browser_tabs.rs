@@ -2,7 +2,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use tabmux_protocol::{
     read_frame, write_frame, BrowserTab, ClientRequest, RequestEnvelope, ResponsePayload,
-    ServerMessage, TabDto, TabKind, WorkspaceDto, DEFAULT_BROWSER_PROFILE_ID,
+    ServerMessage, TabDto, TabKind, WorkspaceDto, DEFAULT_BROWSER_PROFILE_ID, MAX_BROWSER_URL_LEN,
 };
 use tabmuxd::manager::SessionManager;
 use tokio::sync::broadcast;
@@ -362,6 +362,26 @@ fn closing_the_last_tab_opens_a_shell() {
     mgr.shutdown_all();
 }
 
+/// A page can give itself an address of many megabytes. Saving it would make every
+/// state message too large to send, also after a restart.
+#[test]
+fn refuses_addresses_that_are_too_long() {
+    let fx = Fixture::new();
+    let mut mgr = fx.start();
+    let ws = mgr.snapshot().workspaces[0].id.clone();
+    let address = |len: usize| format!("https://example.com/{}", "x".repeat(len - 20));
+    let longest = open(&mut mgr, &ws, None, &address(MAX_BROWSER_URL_LEN));
+    let too_long = address(MAX_BROWSER_URL_LEN + 1);
+
+    let opened = mgr.open_browser_tab(Some(ws), None, too_long.clone(), None, false);
+    let refused = opened.unwrap_err();
+    assert!(refused.len() < 200, "the message repeats the address");
+    let updated = mgr.update_browser_tab(&longest.id, Some(too_long), None);
+    assert!(updated.is_err());
+    assert_eq!(tab(&mut mgr, &longest.id), longest);
+    mgr.shutdown_all();
+}
+
 #[test]
 fn preview_tabs_cannot_be_browser_tabs() {
     let fx = Fixture::new();
@@ -467,6 +487,28 @@ async fn requests_reach_the_manager_over_the_socket() {
     let ws = &state.workspaces[0];
     assert_eq!(ws.browser_profile_id.as_deref(), Some("work"));
     assert!(ws.tabs.iter().any(|t| t.id == tab.id && t.name == "Docs"));
+    // A state that does not fit in one message must not cost the connection.
+    for ws in 0..2 {
+        if ws == 1 {
+            ask(ClientRequest::CreateWorkspace {
+                name: None,
+                cwd: None,
+            })
+            .await;
+        }
+        let ResponsePayload::State { state } = ask(ClientRequest::GetState).await else {
+            panic!("no state");
+        };
+        ask(ClientRequest::RenameWorkspace {
+            workspace_id: state.workspaces[ws].id.clone(),
+            name: "x".repeat(9 * 1024 * 1024),
+        })
+        .await;
+    }
+    let refused = ask(ClientRequest::GetState).await;
+    assert!(matches!(refused, ResponsePayload::Error { .. }));
+    let alive = ask(ClientRequest::Ping).await;
+    assert!(matches!(alive, ResponsePayload::Pong));
     ask(ClientRequest::Shutdown).await;
     daemon.await.unwrap().unwrap();
 }

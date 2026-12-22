@@ -22,6 +22,8 @@ export class TabmuxApp {
   private sidebarCollapsed = false;
   private editingWorkspaceId: string | null = null;
   private editingTabId: string | null = null;
+  private itemPressed = false;
+  private listsOutdated = false;
   private readonly isMac = isMacPlatform();
 
   private readonly root: HTMLElement;
@@ -88,11 +90,8 @@ export class TabmuxApp {
     this.previews = new PreviewManager(this.terminalHostEl);
     this.browser = new BrowserManager(this.terminalHostEl, {
       getState: () => this.state,
-      onProfilesChanged: () => {
-        this.renderWorkspaces();
-        this.renderTabs();
-      },
-      mayTakeFocus: () => !this.editingWorkspaceId && !this.editingTabId,
+      onProfilesChanged: () => this.drawLists(),
+      mayTakeFocus: () => !this.isRenaming(),
     });
     this.terminals = new TerminalManager(this.terminalHostEl, {
       getTabContext: (tabId) => {
@@ -113,9 +112,11 @@ export class TabmuxApp {
         );
       },
       onOpenUrl: (tabId, url) => void this.openLink(tabId, url),
+      mayTakeFocus: () => !this.isRenaming(),
     });
 
     this.bindStaticControls();
+    this.bindItemPresses();
     this.bindKeyboardShortcuts();
   }
 
@@ -154,10 +155,12 @@ export class TabmuxApp {
     this.terminals.pruneRemovedTabs(liveIds);
     this.previews.pruneRemovedTabs(liveIds);
     this.browser.pruneRemovedTabs(liveIds);
-    this.renderWorkspaces();
-    this.renderTabs();
-
     const activeWs = getActiveWorkspace(this.state);
+    // Stop renaming what is gone or no longer listed.
+    if (!activeWs?.tabs.some((t) => t.id === this.editingTabId)) this.editingTabId = null;
+    if (!next.workspaces.some((w) => w.id === this.editingWorkspaceId)) this.editingWorkspaceId = null;
+    this.drawLists();
+
     const activeTab = getActiveTab(activeWs);
     if (activeWs && activeTab) {
       // Pages cover the interface, so hide them before anything else shows.
@@ -174,6 +177,36 @@ export class TabmuxApp {
         void this.terminals.showTab(activeTab.id);
       }
     }
+  }
+
+  private isRenaming(): boolean {
+    return this.editingWorkspaceId !== null || this.editingTabId !== null;
+  }
+
+  /** Draws the workspaces and tabs again. Pages change their titles at any time, and
+   * replacing an item then would lose the name being typed or the click being made
+   * on it. So this waits until both are finished. */
+  private drawLists(): void {
+    this.listsOutdated = this.itemPressed || this.isRenaming();
+    if (this.listsOutdated) return;
+    this.renderWorkspaces();
+    this.renderTabs();
+  }
+
+  private bindItemPresses(): void {
+    for (const list of [this.workspaceListEl, this.tabListEl]) {
+      // Capture: this must be known before a name field loses the keyboard.
+      list.addEventListener("mousedown", (ev) => { this.itemPressed = ev.button === 0; }, true);
+    }
+    const released = () => {
+      // The click itself comes right after this event.
+      window.setTimeout(() => {
+        this.itemPressed = false;
+        if (this.listsOutdated) this.drawLists();
+      });
+    };
+    window.addEventListener("mouseup", released);
+    window.addEventListener("blur", released);
   }
 
   /** Opens an empty browser tab, in the workspace's profile unless one is given.
@@ -272,14 +305,14 @@ export class TabmuxApp {
         input.value = ws.name;
         let committed = false;
         const commit = () => {
-          if (committed) return;
+          if (committed || this.editingWorkspaceId !== ws.id) return;
           committed = true;
           const val = input.value.trim();
           this.editingWorkspaceId = null;
           if (val && val !== ws.name) {
             void backend.renameWorkspace(ws.id, val);
           } else {
-            this.renderWorkspaces();
+            this.drawLists();
           }
           this.focusContent();
         };
@@ -289,7 +322,7 @@ export class TabmuxApp {
           if (e.key === "Escape") {
             committed = true;
             this.editingWorkspaceId = null;
-            this.renderWorkspaces();
+            this.drawLists();
             this.focusContent();
           }
         });
@@ -417,14 +450,14 @@ export class TabmuxApp {
         input.value = tab.name;
         let committed = false;
         const commit = () => {
-          if (committed) return;
+          if (committed || this.editingTabId !== tab.id) return;
           committed = true;
           const val = input.value.trim();
           this.editingTabId = null;
           if (val && val !== tab.name) {
             void backend.renameTab(tab.id, val);
           } else {
-            this.renderTabs();
+            this.drawLists();
           }
           this.focusContent();
         };
@@ -434,7 +467,7 @@ export class TabmuxApp {
           if (e.key === "Escape") {
             committed = true;
             this.editingTabId = null;
-            this.renderTabs();
+            this.drawLists();
             this.focusContent();
           }
         });
@@ -608,7 +641,7 @@ export class TabmuxApp {
 
   private bindKeyboardShortcuts(): void {
     window.addEventListener("keydown", (ev: KeyboardEvent) => {
-      if (this.editingWorkspaceId || this.editingTabId) return;
+      if (this.isRenaming()) return;
       const action = matchShortcut(keyPress(ev), this.isMac);
       if (action && this.runAction(action)) ev.preventDefault();
     });

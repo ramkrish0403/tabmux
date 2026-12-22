@@ -12,6 +12,8 @@ export interface TerminalManagerHooks {
   getTabContext: (tabId: string) => TerminalTabContext | null;
   onOpenPreview: (ctx: TerminalTabContext, tabId: string, resolved: ResolvedPreview) => void;
   onOpenUrl: (tabId: string, url: string) => void;
+  /** False while a name is being typed elsewhere in the interface. */
+  mayTakeFocus: () => boolean;
 }
 
 const DEFAULT_FONT_SIZE = 13.5;
@@ -122,7 +124,7 @@ export class TerminalManager {
     requestAnimationFrame(() => {
       if (this.activeTabId !== tabId || this.terminals.get(tabId) !== entry) return;
       void this.fitTabAndSync(tabId, false);
-      entry.term.focus();
+      if (this.hooks.mayTakeFocus()) entry.term.focus();
     });
   }
 

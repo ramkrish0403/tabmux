@@ -160,8 +160,9 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
         let label = label.unwrap_or_default();
         let (tab, popup) = (label.starts_with(TAB_PAGE), label.starts_with(POPUP_PAGE));
         if tab || popup {
-            // As in the interface, Option types characters such as brackets.
-            let text = if ctrl || meta {
+            // As in the interface, Option types characters such as brackets. With Cmd,
+            // keyboards for other scripts type the Latin letter.
+            let text = if ctrl {
                 event.charactersIgnoringModifiers()
             } else {
                 event.characters()

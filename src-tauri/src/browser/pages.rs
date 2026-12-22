@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
-use tabmux_protocol::ClientRequest;
+use tabmux_protocol::{ClientRequest, MAX_BROWSER_URL_LEN};
 use tauri::webview::{
     DownloadEvent, NewWindowFeatures, NewWindowResponse, PermissionResponse, WebviewBuilder,
 };
@@ -122,6 +122,9 @@ pub fn view_stopped(view: &Webview) {
 
 /// Accepts what a tab may load as its own address.
 pub fn tab_url(url: &str) -> Result<Url, String> {
+    if url.len() > MAX_BROWSER_URL_LEN {
+        return Err("This address is too long.".into());
+    }
     let parsed = Url::parse(url).map_err(|_| format!("Not a web address: {url}"))?;
     match parsed.scheme() {
         "http" | "https" => Ok(parsed),
@@ -280,6 +283,16 @@ impl Origin {
         let _ = self.app.opener().open_url(url.as_str(), None::<&str>);
     }
 
+    /// Decides whether a page goes to an address. On Linux, `decide_navigation` does.
+    fn may_follow(&self, url: &Url) -> bool {
+        #[cfg(target_os = "macos")]
+        if opens_as_tab(url, macos::clicked_for_tab()) {
+            self.open_tab_beside(url.to_string());
+            return false;
+        }
+        self.may_load(url)
+    }
+
     fn may_load(&self, url: &Url) -> bool {
         let rule = navigation_for(url);
         if rule == Navigation::OpenExternally {
@@ -388,7 +401,9 @@ macro_rules! with_page_rules {
     ($builder:expr, $origin:expr) => {{
         let (nav, opener) = ($origin.clone(), $origin.clone());
         let mut builder = $builder
-            .on_navigation(move |url| nav.may_load(url))
+            // Tauri's own handling keeps dropped files from the page.
+            .disable_drag_drop_handler()
+            .on_navigation(move |url| nav.may_follow(url))
             .on_permission_request(|_, _| PermissionResponse::Deny)
             .on_new_window(move |url, features| open_popup(&opener, &url, features));
         #[cfg(target_os = "linux")]
@@ -455,7 +470,7 @@ fn open_popup(origin: &Origin, url: &Url, features: NewWindowFeatures) -> NewWin
     if !origin.may_load(url) {
         return NewWindowResponse::Deny;
     }
-    // On Linux, `links_become_tabs` does this before a window is asked for.
+    // On Linux, `decide_navigation` does this before a window is asked for.
     #[cfg(target_os = "macos")]
     if opens_as_tab(url, macos::opened_by_link()) {
         origin.open_tab_beside(url.to_string());
@@ -512,31 +527,58 @@ fn remove_injected_scripts(view: &webkit2gtk::WebView) {
 
 /// Links that ask for a new tab become browser tabs. WebKit reports them before
 /// windows opened by scripts, which go on to `open_popup`.
+///
+/// This replaces Tauri's handler, which hides the mouse button and `Ctrl` from
+/// `may_load` and answers before any other handler is asked.
 #[cfg(target_os = "linux")]
-fn links_become_tabs(view: &webkit2gtk::WebView, origin: Origin) {
-    use webkit2gtk::glib::prelude::Cast;
+fn decide_navigation(view: &webkit2gtk::WebView, origin: Origin) {
+    use gtk::gdk::ModifierType;
+    use webkit2gtk::glib::{gobject_ffi, prelude::*, translate::IntoGlib};
     use webkit2gtk::{
         NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, PolicyDecisionExt,
         PolicyDecisionType, URIRequestExt, WebViewExt,
     };
+    // SAFETY: `view` is a live object of the type that has this signal.
+    unsafe {
+        let signal =
+            gobject_ffi::g_signal_lookup(c"decide-policy".as_ptr(), view.type_().into_glib());
+        gobject_ffi::g_signal_handlers_disconnect_matched(
+            view.as_ptr().cast(),
+            gobject_ffi::G_SIGNAL_MATCH_ID,
+            signal,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
     view.connect_decide_policy(move |_, decision, kind| {
-        if kind != PolicyDecisionType::NewWindowAction {
-            return false;
-        }
+        let new_window = match kind {
+            PolicyDecisionType::NewWindowAction => true,
+            PolicyDecisionType::NavigationAction => false,
+            _ => return false,
+        };
         let action = decision
             .downcast_ref::<NavigationPolicyDecision>()
             .and_then(|d| d.navigation_action());
         let Some(action) = action else { return false };
         let url = action.request().and_then(|r| r.uri());
+        let Some(url) = url.and_then(|url| Url::parse(&url).ok()) else {
+            return false;
+        };
         let from_link = action.navigation_type() == NavigationType::LinkClicked;
-        match url.and_then(|url| Url::parse(&url).ok()) {
-            Some(url) if opens_as_tab(&url, from_link) => {
-                decision.ignore();
-                origin.open_tab_beside(url.to_string());
-                true
-            }
-            _ => false,
+        let ctrl = ModifierType::from_bits_truncate(action.modifiers());
+        let wants_tab = action.mouse_button() == 2 || ctrl.contains(ModifierType::CONTROL_MASK);
+        if (new_window || wants_tab) && opens_as_tab(&url, from_link) {
+            decision.ignore();
+            origin.open_tab_beside(url.to_string());
+            return true;
         }
+        if new_window || origin.may_load(&url) {
+            return false;
+        }
+        decision.ignore();
+        true
     });
 }
 
@@ -548,7 +590,7 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
         let view = view.inner();
         view.set_widget_name(PAGE_WIDGET);
         remove_injected_scripts(&view);
-        links_become_tabs(&view, origin.clone());
+        decide_navigation(&view, origin.clone());
         let moved = origin.clone();
         view.connect_uri_notify(move |view| {
             let url = view.uri().map(|u| u.to_string());
@@ -577,7 +619,7 @@ fn watch_popup(window: &WebviewWindow, origin: Origin) {
     let _ = window.with_webview(move |view| {
         let view = view.inner();
         remove_injected_scripts(&view);
-        links_become_tabs(&view, origin);
+        decide_navigation(&view, origin);
         let moved = handle.clone();
         view.connect_uri_notify(move |view| {
             set_popup_title(&moved, &view.title().unwrap_or_default());
@@ -640,5 +682,7 @@ mod tests {
         ] {
             assert!(tab_url(bad).is_err(), "{bad}");
         }
+        let long = format!("https://a.example/#{}", "x".repeat(MAX_BROWSER_URL_LEN));
+        assert!(tab_url(&long).is_err_and(|message| message.len() < 200));
     }
 }

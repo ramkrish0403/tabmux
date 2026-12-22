@@ -2,8 +2,8 @@ use crate::manager::SessionManager;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tabmux_protocol::{
-    read_frame, write_frame, ClientRequest, RequestEnvelope, ResponsePayload, ServerEvent,
-    ServerMessage,
+    read_frame, write_frame, ClientRequest, ProtocolError, RequestEnvelope, ResponsePayload,
+    ServerEvent, ServerMessage,
 };
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, mpsc, Mutex, Notify};
@@ -116,7 +116,18 @@ async fn handle_client(
     // Writer task
     let writer_handle = tokio::spawn(async move {
         while let Some(msg) = out_rx.recv().await {
-            if write_frame(&mut writer, &msg).await.is_err() {
+            let mut sent = write_frame(&mut writer, &msg).await;
+            // Nothing was sent, so only this message is lost.
+            if let Err(e @ ProtocolError::FrameTooLarge(_)) = &sent {
+                tracing::warn!("message not sent: {e}");
+                let ServerMessage::Response { id, .. } = msg else {
+                    continue;
+                };
+                let message = e.to_string();
+                let payload = ResponsePayload::Error { message };
+                sent = write_frame(&mut writer, &ServerMessage::Response { id, payload }).await;
+            }
+            if sent.is_err() {
                 break;
             }
         }

@@ -5,17 +5,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::{
-    default_socket_path, read_frame, write_frame, ClientRequest, RequestEnvelope, ResponsePayload,
-    ServerEvent, ServerMessage,
+    default_socket_path, read_frame, write_frame, ClientRequest, ProtocolError, RequestEnvelope,
+    ResponsePayload, ServerEvent, ServerMessage,
 };
+use tokio::io::AsyncWrite;
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 pub type EventHandler = Arc<Mutex<Option<tauri::ipc::Channel<ServerEvent>>>>;
 
+type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<ResponsePayload>>>>;
+
 pub struct DaemonClient {
     out_tx: mpsc::Sender<RequestEnvelope>,
-    pending: Arc<Mutex<HashMap<u64, oneshot::Sender<ResponsePayload>>>>,
+    pending: Pending,
     next_id: AtomicU64,
     event_channel: EventHandler,
 }
@@ -45,20 +48,12 @@ impl DaemonClient {
             }
         };
 
-        let (mut reader, mut writer) = stream.into_split();
-        let (out_tx, mut out_rx) = mpsc::channel::<RequestEnvelope>(256);
-        let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<ResponsePayload>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let (mut reader, writer) = stream.into_split();
+        let (out_tx, out_rx) = mpsc::channel::<RequestEnvelope>(256);
+        let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let event_channel: EventHandler = Arc::new(Mutex::new(None));
 
-        // Socket writer task
-        tokio::spawn(async move {
-            while let Some(req) = out_rx.recv().await {
-                if write_frame(&mut writer, &req).await.is_err() {
-                    break;
-                }
-            }
-        });
+        tokio::spawn(write_requests(writer, out_rx, Arc::clone(&pending)));
 
         // Socket reader task
         let pending_reader = Arc::clone(&pending);
@@ -105,7 +100,22 @@ impl DaemonClient {
             .await
             .map_err(|_| "daemon connection closed".to_string())?;
         rx.await
-            .map_err(|_| "daemon closed before responding".to_string())
+            .map_err(|_| "the daemon did not answer".to_string())
+    }
+}
+
+async fn write_requests(
+    mut writer: impl AsyncWrite + Unpin,
+    mut requests: mpsc::Receiver<RequestEnvelope>,
+    pending: Pending,
+) {
+    while let Some(req) = requests.recv().await {
+        match write_frame(&mut writer, &req).await {
+            Ok(()) => {}
+            // Nothing was sent, so only this request fails.
+            Err(ProtocolError::FrameTooLarge(_)) => drop(pending.lock().await.remove(&req.id)),
+            Err(_) => break,
+        }
     }
 }
 
@@ -162,4 +172,41 @@ fn spawn_daemon_process() -> Result<(), String> {
     cmd.spawn()
         .map_err(|e| format!("failed to launch tabmuxd ({}): {e}", bin.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tabmux_protocol::MAX_FRAME_LEN;
+
+    #[tokio::test]
+    async fn a_request_that_is_too_large_does_not_stop_later_ones() {
+        let (mut daemon, gui) = tokio::io::duplex(1024);
+        let (requests, queue) = mpsc::channel(2);
+        let pending = Pending::default();
+        let (answer, answered) = oneshot::channel();
+        pending.lock().await.insert(1, answer);
+        tokio::spawn(write_requests(gui, queue, Arc::clone(&pending)));
+
+        let request = ClientRequest::OpenBrowserTab {
+            workspace_id: None,
+            source_tab_id: None,
+            url: "x".repeat(MAX_FRAME_LEN),
+            profile_id: None,
+            reuse: false,
+        };
+        requests
+            .send(RequestEnvelope { id: 1, request })
+            .await
+            .unwrap();
+        let request = ClientRequest::Ping;
+        requests
+            .send(RequestEnvelope { id: 2, request })
+            .await
+            .unwrap();
+
+        let next: Option<RequestEnvelope> = read_frame(&mut daemon).await.unwrap();
+        assert_eq!(next.map(|req| req.id), Some(2));
+        assert!(answered.await.is_err(), "nothing waits for the lost one");
+    }
 }

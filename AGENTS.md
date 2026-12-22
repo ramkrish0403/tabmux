@@ -70,12 +70,13 @@ Preserve these behaviors when modifying the codebase:
 
 8. **Browser tabs (`src-tauri/src/browser/`, `src/browserManager.ts`, `crates/tabmuxd/src/manager/browser.rs`):**
    - Pages are native child webviews of the main window and cover the interface. Hide them before showing anything else in their place, and use native menus and dialogs. `tabmuxd` only stores each tab's address, title and profile ID.
+   - Pages choose their own address and title and change them at any time. Keep the `MAX_BROWSER_URL_LEN` checks, because every state message carries all addresses and must fit in one frame. In `src/ui.ts`, redraw the lists through `drawLists`, which waits while a name is typed or an item is pressed.
    - Pages never get app access. `capabilities/default.json` lists the `main` webview only. Tauri and its plugins also inject scripts into every webview, which hijack links and make `confirm()` always say yes. `remove_injected_scripts` (`macos::prepare` on macOS) must run on every page and popup, and again when a plugin is added.
    - Only the main window may quit the app (`quits_app`). Closing a sign-in popup must not stop `tabmuxd`.
    - A profile never silently falls back to another one. A tab whose profile is missing shows a message and opens no page. New tabs opened by the interface pass the workspace's profile explicitly.
    - Send browser requests only to daemons that report `supports_browser_tabs`. Older ones drop the connection on an unknown request, which closes the GUI.
    - `Browser::release` must run before `Restart` starts the new window, because just one process at a time may use the profile folders.
-   - On macOS the interface is a child view too, and Tauri withholds `Cmd` keys from those. The event monitor in `shortcuts.rs` hands them over. Without it `Cmd+W` closes the window and quits everything.
+   - On macOS the interface is a child view too, and Tauri withholds `Cmd` keys from those. The event monitor in `shortcuts.rs` hands them over. Keys nobody uses go on to the menu bar, so `menu.rs` must never contain the standard "Close Window" or "Quit": the first stops every shell, the second leaves `tabmuxd` running.
    - On macOS `browser/macos.rs` adds what Tauri's web view lacks: dialogs, error pages, popups that close themselves, and telling links from scripts. Every call back from WebKit there must answer exactly once, or WebKit stops the app.
    - A focused page receives all keys. Add shortcuts to `src/shortcuts.ts` and `src-tauri/src/browser/shortcuts.rs`, and cover both in `src/shortcuts.cases.json`.
 

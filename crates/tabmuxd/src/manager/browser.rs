@@ -2,7 +2,7 @@
 //! GUI shows them. Profile IDs are opaque here.
 
 use super::{SessionManager, TabEntry};
-use tabmux_protocol::{BrowserTab, TabDto, TabKind, DEFAULT_BROWSER_PROFILE_ID};
+use tabmux_protocol::{BrowserTab, TabDto, TabKind, DEFAULT_BROWSER_PROFILE_ID, MAX_BROWSER_URL_LEN};
 use uuid::Uuid;
 
 const BLANK: &str = "about:blank";
@@ -24,6 +24,9 @@ fn host_of(url: &str) -> Option<&str> {
 /// them, so an address typed in a terminal compares equal to the loaded one.
 fn normalize_url(raw: &str) -> Result<String, String> {
     let url = raw.trim();
+    if url.len() > MAX_BROWSER_URL_LEN {
+        return Err("the address is too long".into());
+    }
     if url.eq_ignore_ascii_case(BLANK) {
         return Ok(BLANK.into());
     }

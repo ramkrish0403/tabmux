@@ -1,5 +1,7 @@
 mod browser;
 mod daemon_client;
+#[cfg(target_os = "macos")]
+mod menu;
 pub mod preview;
 pub mod update;
 
@@ -572,12 +574,11 @@ async fn restart_ui(app: AppHandle) -> Result<(), String> {
 
 /// Option 1 (Full Quit): snapshot scrollback/cwd/agents, shut down tabmuxd cleanly (0 MB RAM), exit.
 #[tauri::command]
-async fn full_quit(state: State<'_, AppState>, app: AppHandle) -> Result<(), String> {
-    if let Some(client) = state.existing_client().await {
+async fn full_quit(app: AppHandle) {
+    if let Some(client) = app.state::<AppState>().existing_client().await {
         let _ = client.request(ClientRequest::Shutdown).await;
     }
     app.exit(0);
-    Ok(())
 }
 
 fn expect_ok(resp: ResponsePayload) -> Result<(), String> {
@@ -598,7 +599,14 @@ fn quits_app(window_label: &str) -> bool {
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.on_web_content_process_terminate(browser::view_stopped);
+    let builder = builder
+        .on_web_content_process_terminate(browser::view_stopped)
+        .menu(menu::build)
+        .on_menu_event(|app, event| {
+            if event.id() == menu::QUIT {
+                tauri::async_runtime::spawn(full_quit(app.clone()));
+            }
+        });
     builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -616,14 +624,7 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                let app = window.app_handle().clone();
-                tauri::async_runtime::spawn(async move {
-                    let state = app.state::<AppState>();
-                    if let Some(client) = state.existing_client().await {
-                        let _ = client.request(ClientRequest::Shutdown).await;
-                    }
-                    app.exit(0);
-                });
+                tauri::async_runtime::spawn(full_quit(window.app_handle().clone()));
             }
         })
         .invoke_handler(tauri::generate_handler![
