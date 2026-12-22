@@ -7,7 +7,8 @@ For the agent working on a Mac. Read `AGENTS.md` first, above all "Browser tabs"
 
 The feature works on Linux and was tested by clicking through the real app. The macOS code was written on
 Linux from the sources of Tauri 2.13.0 and wry 0.58.2. It compiles for `aarch64-apple-darwin` but **has never
-run**. Your job is to run it, find what is wrong and fix it.
+run**. It was released in v0.1.13. Your job is to run it, find what is wrong and fix it on a new branch from
+`main`.
 
 The owner is the only user and works on Linux, so Linux must keep working. tabmux was never installed on this
 Mac, so there is no running copy or old data to protect. Intel Macs are not supported.
