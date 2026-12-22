@@ -165,7 +165,8 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
   program the user runs, including agents in tabs, can read them. The README must say so.
 - `session.json` will now hold page addresses, so it becomes readable only by the user as well.
 - Linux removes a deleted profile's folder at the next start, before any page opens, because the engine
-  can hold it open until exit. macOS uses `remove_profile` once the profile's pages are closed.
+  can hold it open until exit. macOS does the same with `remove_profile`, which
+  also refuses while the logins are in use.
 - Two tabmux windows must not use one profile folder at the same time. The GUI takes a lock on
   `<data dir>/browser`; a second window shows a message in browser tabs instead of the page. The Restart
   button closes all pages and releases the lock before starting the new GUI.
@@ -188,10 +189,13 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
   closes. It must act only on the main window, or closing a login popup would stop every shell.
 - **Mac menu.** Tauri's default Mac menu has "Close Window" on `Cmd+W` and "Quit" on `Cmd+Q`. Today the
   interface handles those keys first. With a page focused they would reach the menu: `Cmd+W` would close the
-  main window and fully quit. tabmux needs its own menu, where `Cmd+W` closes the tab and `Cmd+Q` does the
-  normal full quit. **[From source]**
+  main window and fully quit. tabmux catches its own shortcuts before the menu sees them, so `Cmd+W` closes
+  the tab and `Cmd+Q` does the normal full quit. In a sign-in popup, `Cmd+W` closes only the popup.
+  **[From source]**
 - **`unstable` Tauri feature.** Required for embedded pages. It changes how tabmux's own interface is
-  hosted. Terminal sizing stayed correct through resizes and tab switches. **[Verified]**
+  hosted. Terminal sizing stayed correct through resizes and tab switches. **[Verified]** On macOS it also
+  stops `Cmd` keys from reaching the interface, and the interface no longer gets the keyboard at launch.
+  tabmux must hand both back, with or without browser tabs. **[From source]**
 - **Folder picker.** `pick_workspace_folder` takes a `WebviewWindow`, which fails once a page is open.
   **[Verified]** Take a `Window` instead.
 - **Messages.** `src/ui.ts` uses `window.alert` in four places. WebKit is likely to draw these inside the
@@ -201,7 +205,7 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
   the `main` webview only.
 - **Shortcuts.** They are a listener inside the interface and do not fire while a page has focus. On Linux,
   catch them on the GTK window before the page sees them. **[Verified with simulated keys]** On macOS, use
-  menu accelerators. Both feed one shared list of shortcuts.
+  an event monitor. Both feed one shared list of shortcuts.
 
 ### Keeping pages contained
 
@@ -214,10 +218,12 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
 - Popups must be created as related to their opener, or "Sign in with…" flows hang. **[Verified on Linux
   with a local page; cmux hit this on macOS]**
 - Telling a new-tab link from a script-opened window: Tauri's callback does not say which it was. On
-  Linux, handle link clicks in WebKit's new-window policy decision first. On macOS, a request that states a
-  window size or position is a popup and anything else is a tab. **[From source; check on the Mac]**
+  Linux, handle link clicks in WebKit's new-window policy decision first. On macOS, wrap Tauri's function
+  for new windows, because WebKit passes it the kind of click. **[From source; check on the Mac]**
 - When a popup page closes itself on Linux, wry removes the page but not its window. Close the window too.
   On macOS wry does not react to the page closing itself at all, so that needs adding.
+  **[From source; check on the Mac]**
+- wry also leaves out `alert`, `confirm`, `prompt` and error pages on macOS, so tabmux adds them.
   **[From source; check on the Mac]**
 - Browser identity: engine default on Linux; the current Safari identity on macOS, as cmux does.
 
@@ -230,8 +236,8 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
 - By hand on Linux and macOS before release: Google sign-in, a "Sign in with…" popup including its
   closing, "Sign in with Google" using a different Google account in each of two profiles, shared and separate logins, restart and full quit, closing a popup while shells run, every
   shortcut with a page focused, terminal sizing after switching tabs, resizing and sidebar toggling.
-- macOS has only been checked by reading source. Run the throwaway app's checks on a Mac before writing
-  the macOS-specific parts. The owner has a Mac for this. Browser tabs stay off on macOS until it passes.
+- The macOS parts were written from source and only type-checked. The owner chose to build them first and
+  fix what a real Mac shows. Go through the list above on a Mac before a release.
 - Expected memory: about 140–175 MB for each of the two sign-in pages measured, plus about 25 MB per
   profile in use. **[Verified]**
 

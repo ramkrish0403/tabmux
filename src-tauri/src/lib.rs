@@ -596,7 +596,10 @@ fn quits_app(window_label: &str) -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_web_content_process_terminate(browser::view_stopped);
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
@@ -606,11 +609,7 @@ pub fn run() {
         .manage(browser::Browser::new(
             tabmux_protocol::default_data_dir().join("browser"),
         ))
-        .setup(|_app| {
-            #[cfg(target_os = "linux")]
-            browser::shortcuts::install(_app.handle())?;
-            Ok(())
-        })
+        .setup(|app| Ok(browser::start(app.handle())?))
         .on_window_event(|window, event| {
             if !quits_app(window.label()) {
                 return;

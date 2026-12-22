@@ -50,8 +50,6 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
 }
 
 impl ProfileStore {
-    /// Reads the list and removes the logins of profiles deleted last time. Call
-    /// this before any page opens, because the engine keeps its files in use.
     pub fn open(root: PathBuf) -> std::io::Result<Self> {
         create_private_dir(&root)?;
         let path = root.join("profiles.json");
@@ -71,33 +69,50 @@ impl ProfileStore {
             profiles: file.profiles,
             pending_deletion: file.pending_deletion,
         };
+        let valid = |id: &str| is_uuid(id) && id != DEFAULT_BROWSER_PROFILE_ID;
+        store.profiles.retain(|p| valid(&p.id));
+        let kept = &store.profiles;
         store
-            .profiles
-            .retain(|p| is_uuid(&p.id) && p.id != DEFAULT_BROWSER_PROFILE_ID);
-        store.finish_deletions()?;
+            .pending_deletion
+            .retain(|id| valid(id) && !kept.iter().any(|p| p.id == *id));
         Ok(store)
     }
 
-    fn finish_deletions(&mut self) -> std::io::Result<()> {
-        if self.pending_deletion.is_empty() {
-            return Ok(());
-        }
-        let root = self.root.clone();
-        let known: Vec<_> = self.profiles.iter().map(|p| p.id.clone()).collect();
-        self.pending_deletion.retain(|id| {
-            if !is_uuid(id) || id == DEFAULT_BROWSER_PROFILE_ID || known.contains(id) {
-                return false;
-            }
-            match std::fs::remove_dir_all(Self::dir_in(&root, id)) {
-                Ok(()) => false,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    /// Deleted profiles whose logins still exist, with their names on macOS.
+    pub fn to_erase(&self) -> Vec<(String, [u8; 16])> {
+        let key = |id: &String| Uuid::parse_str(id).ok().map(Uuid::into_bytes);
+        self.pending_deletion
+            .iter()
+            .filter_map(|id| Some((id.clone(), key(id)?)))
+            .collect()
+    }
+
+    /// Notes that the logins of these deleted profiles are gone.
+    pub fn erased(&mut self, ids: &[String]) -> std::io::Result<()> {
+        self.pending_deletion.retain(|id| !ids.contains(id));
+        self.save()
+    }
+
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    /// Erases the logins of deleted profiles. Call this before any page opens,
+    /// because the engine keeps its files in use.
+    pub fn erase_folders(&mut self) -> std::io::Result<()> {
+        let mut gone = self.pending_deletion.clone();
+        gone.retain(
+            |id| match std::fs::remove_dir_all(Self::dir_in(&self.root, id)) {
+                Ok(()) => true,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
                 Err(e) => {
                     eprintln!("tabmux: could not remove logins of a deleted profile: {e}");
-                    true // Try again next time.
+                    false // Try again next time.
                 }
-            }
-        });
-        self.save()
+            },
+        );
+        if gone.is_empty() {
+            return Ok(());
+        }
+        self.erased(&gone)
     }
 
     fn dir_in(root: &Path, id: &str) -> PathBuf {
@@ -221,6 +236,7 @@ impl ProfileStore {
             .ok_or_else(|| "This profile no longer exists.".to_string())
     }
 
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     /// The folder with this profile's logins, created when needed.
     pub fn storage_dir(&self, id: &str) -> Result<PathBuf, String> {
         self.known(id)?;
@@ -321,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn delete_removes_logins_at_next_open() {
+    fn deleted_logins_go_at_the_next_start() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("browser");
         let mut store = ProfileStore::open(root.clone()).unwrap();
@@ -339,10 +355,30 @@ mod tests {
         assert!(store.storage_dir(&work.id).is_err());
         assert!(store.delete(&work.id).is_err());
 
-        let store = ProfileStore::open(root).unwrap();
+        let mut store = ProfileStore::open(root).unwrap();
+        store.erase_folders().unwrap();
         assert!(!dir.exists());
         assert!(keep_dir.exists());
         assert_eq!(names(&store), ["Default", "Keep"]);
+    }
+
+    // On macOS the system erases them, and can refuse until a later start.
+    #[test]
+    fn deleted_logins_stay_listed_until_erased() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("browser");
+        let mut store = ProfileStore::open(root.clone()).unwrap();
+        let work = store.create("Work").unwrap();
+        let key = store.storage_id(&work.id).unwrap();
+        assert!(store.to_erase().is_empty());
+        store.delete(&work.id).unwrap();
+
+        let mut store = ProfileStore::open(root.clone()).unwrap();
+        assert_eq!(store.to_erase(), [(work.id.clone(), key)]);
+        store.erased(&[work.id]).unwrap();
+        assert!(store.to_erase().is_empty());
+        let store = ProfileStore::open(root).unwrap();
+        assert!(store.to_erase().is_empty());
     }
 
     #[test]
@@ -358,7 +394,9 @@ mod tests {
                 "pending_deletion":["../../precious","","."]}"#,
         )
         .unwrap();
-        let store = ProfileStore::open(root.clone()).unwrap();
+        let mut store = ProfileStore::open(root.clone()).unwrap();
+        assert!(store.to_erase().is_empty());
+        store.erase_folders().unwrap();
         assert!(outside.exists() && root.exists());
         assert_eq!(names(&store), ["Default"]);
     }

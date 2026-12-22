@@ -27,6 +27,31 @@ pub fn navigation_for(url: &Url) -> Navigation {
     }
 }
 
+/// Whether a new window a page asks for becomes a tab beside it. Windows opened by
+/// scripts stay connected to their page, which "Sign in with…" needs to finish.
+pub fn opens_as_tab(url: &Url, from_link: bool) -> bool {
+    from_link && matches!(url.scheme(), "http" | "https")
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+/// Shown on macOS when a page cannot be opened. The engine on Linux has its own.
+pub fn error_page(url: &str, reason: &str) -> String {
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    let (url, reason) = (escape(url), escape(reason));
+    format!(
+        "<!doctype html><meta charset=\"utf-8\"><title>Could not open this page</title>\
+         <style>:root{{color-scheme:light dark}}\
+         body{{font:15px/1.5 system-ui;max-width:34em;margin:18vh auto;padding:0 2em}}\
+         h1{{font-size:20px}}p{{overflow-wrap:anywhere}}</style>\
+         <h1>Could not open this page</h1><p>{url}</p><p>{reason}</p>"
+    )
+}
+
 /// The title of a login popup. It starts with the site, because the window has no
 /// address bar and people type passwords into it.
 pub fn popup_title(url: &Url, page_title: &str) -> String {
@@ -97,6 +122,32 @@ pub fn macos_supports_browser_tabs(product_version: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_links_to_websites_become_tabs() {
+        for (url, link, want) in [
+            ("https://example.com/", true, true),
+            ("http://localhost:3000/", true, true),
+            // A script that opens a sign-in window needs its answer.
+            ("https://accounts.example/", false, false),
+            ("about:blank", true, false),
+            ("blob:https://example.com/1", true, false),
+        ] {
+            let url = Url::parse(url).unwrap();
+            assert_eq!(opens_as_tab(&url, link), want, "{url} {link}");
+        }
+    }
+
+    #[test]
+    fn error_page_shows_text_as_text() {
+        let page = error_page(
+            "https://a.example/?q=<b>&x=\"1\"",
+            "It's <script>bad</script>",
+        );
+        assert!(page.contains("https://a.example/?q=&lt;b&gt;&amp;x=&quot;1&quot;"));
+        assert!(page.contains("&lt;script&gt;bad"));
+        assert!(!page.contains("<script") && !page.contains("<b>"));
+    }
 
     #[test]
     fn navigation_rules() {
