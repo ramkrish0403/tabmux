@@ -666,6 +666,7 @@ pub fn run() {
             browser::browser_zoom,
             browser::browser_focus,
             browser::browser_profiles,
+            browser::browser_icons,
             browser::browser_profile_create,
             browser::browser_profile_rename,
             browser::browser_profile_delete,

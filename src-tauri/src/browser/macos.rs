@@ -18,8 +18,8 @@ use objc2_foundation::{
     NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
 };
 use objc2_web_kit::{
-    WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationType,
-    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationType, WKUserContentController, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 use std::cell::Cell;
 use std::ffi::{c_void, CStr};
@@ -116,6 +116,30 @@ pub fn prepare(page: &PlatformWebview, label: &str) {
     complete_delegates(view);
 }
 
+/// Runs a script beside the page's own ones, which can neither see nor change it.
+pub fn run_script(page: &PlatformWebview, script: &str, done: impl FnOnce(String) + 'static) {
+    let view = view_of(page);
+    let done = Cell::new(Some(done));
+    let finished = RcBlock::new(move |value: *mut AnyObject, _: *mut NSError| {
+        // SAFETY: WebKit passes the script's result, or null after an error.
+        let text = unsafe { value.as_ref() }.and_then(|value| value.downcast_ref::<NSString>());
+        if let (Some(done), Some(text)) = (done.take(), text) {
+            done(text.to_string());
+        }
+    });
+    // SAFETY: Tauri calls this on the main thread, and the script takes no arguments.
+    unsafe {
+        let world = WKContentWorld::worldWithName(ns_string!("tabmux"), view.mtm());
+        view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+            &NSString::from_str(script),
+            None,
+            None,
+            &world,
+            Some(&finished),
+        );
+    }
+}
+
 // --- Address, loading and history ---
 
 const OBSERVED: [&str; 4] = ["URL", "loading", "canGoBack", "canGoForward"];
@@ -150,6 +174,10 @@ define_class!(
                 }
             }
             unsafe { origin.report_status(view.isLoading(), view.canGoBack(), view.canGoForward()) };
+            let loading = key.is_some_and(|key| key.isEqualToString(ns_string!("loading")));
+            if loading && !unsafe { view.isLoading() } {
+                origin.look_for_icon(true);
+            }
         }
     }
 

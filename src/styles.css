@@ -314,17 +314,6 @@ body,
   text-overflow: ellipsis;
 }
 
-.agent-pill {
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(86, 212, 221, 0.14);
-  color: var(--accent);
-  flex-shrink: 0;
-}
-
 .icon-btn {
   width: 28px;
   height: 28px;
@@ -942,36 +931,42 @@ body,
   color: var(--text-secondary);
 }
 
-.tab-globe.has-profile {
-  color: var(--profile);
+.tab-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  object-fit: contain;
+}
+
+.ws-subtitle .tab-icon {
+  width: 12px;
+  height: 12px;
+}
+
+/* Colour is the only sign of a profile, so a tab is tinted as a whole. */
+.tab-item.has-profile {
+  background: color-mix(in srgb, var(--profile) 22%, transparent);
+}
+
+.tab-item.has-profile:hover {
+  background: color-mix(in srgb, var(--profile) 30%, transparent);
+}
+
+.tab-item.has-profile.active {
+  background: color-mix(in srgb, var(--profile) 42%, transparent);
 }
 
 .tab-item.has-profile.active::after {
   background: var(--profile);
 }
 
-.profile-pill {
-  max-width: 64px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.profile-dot {
+  width: 8px;
+  height: 8px;
   flex-shrink: 0;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  background: rgba(140, 147, 168, 0.16);
-  color: var(--text-secondary);
-}
-
-.profile-pill.has-profile {
-  background: color-mix(in srgb, var(--profile) 16%, transparent);
-  color: var(--profile);
-}
-
-.ws-title-row .profile-pill {
-  max-width: 56px;
+  border-radius: 50%;
+  background: var(--profile);
 }
 
 .ws-title-row .ws-shortcut {

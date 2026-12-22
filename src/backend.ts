@@ -153,6 +153,11 @@ export const backend = {
     return invoke("browser_focus", { tabId });
   },
 
+  /** Saved site icons by tab ID, as image addresses. Forgets those of other tabs. */
+  browserIcons(liveIds: string[]): Promise<Record<string, string>> {
+    return invoke("browser_icons", { liveIds });
+  },
+
   browserProfiles(): Promise<BrowserProfile[]> {
     return invoke("browser_profiles");
   },

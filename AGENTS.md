@@ -79,6 +79,7 @@ Preserve these behaviors when modifying the codebase:
    - `Browser::release` must run before `Restart` starts the new window, because just one process at a time may use the profile folders.
    - On macOS the interface is a child view too, and Tauri withholds `Cmd` keys from those. The event monitor in `shortcuts.rs` hands them over. Keys nobody uses go on to the menu bar, so `menu.rs` must never contain the standard "Close Window" or "Quit": the first stops every shell, the second leaves `tabmuxd` running.
    - On macOS `browser/macos.rs` adds what Tauri's web view lacks: dialogs, error pages, popups that close themselves, and telling links from scripts. Every call back from WebKit there must answer exactly once, or WebKit stops the app.
+   - Site icons (`browser/icons.rs`) come from a script that runs apart from the page's own ones. Its answer is still the page's word: check that the content is an image and within `MAX_ICON_BYTES`, and show it only through `<img>`. Fetch icons the page may not read without any logins.
    - A focused page receives all keys. Add shortcuts to `src/shortcuts.ts` and `src-tauri/src/browser/shortcuts.rs`, and cover both in `src/shortcuts.cases.json`.
 
 ## Release & Versioning Checklist

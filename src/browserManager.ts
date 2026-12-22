@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { toAddress } from "./address";
 import { backend } from "./backend";
 import { showMenu } from "./menu";
+import { collectAllTabIds } from "./state";
 import type { BrowserProfile, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 const BLANK = "about:blank";
@@ -19,8 +20,8 @@ const STOP = icon(13, 1.5, '<path d="M4 4l8 8M12 4l-8 8"/>');
 
 export interface BrowserHooks {
   getState(): StateSnapshot;
-  /** Names or colours changed, so tabs and workspaces need redrawing. */
-  onProfilesChanged(): void;
+  /** Profile colours or site icons changed, so tabs and workspaces need redrawing. */
+  onMarksChanged(): void;
   /** False while the user types a new name in the interface. */
   mayTakeFocus(): boolean;
 }
@@ -42,6 +43,7 @@ export class BrowserManager {
   private readonly status = new Map<string, PageStatus>();
   private readonly notices = new Map<string, string>();
   private readonly zooms = new Map<string, number>();
+  private readonly icons = new Map<string, string>();
   /** The address when typing started; null when nobody is typing. */
   private typingOver: string | null = null;
   /** An address on its way, shown until the page reports its own. */
@@ -115,6 +117,11 @@ export class BrowserManager {
       this.status.set(payload.tab_id, payload);
       if (this.current?.tab.id === payload.tab_id) this.drawToolbar();
     });
+    void listen<{ tab_id: string; icon: string | null }>("browser-icon", ({ payload }) => {
+      if (payload.icon) this.icons.set(payload.tab_id, payload.icon);
+      else this.icons.delete(payload.tab_id);
+      this.hooks.onMarksChanged();
+    });
   }
 
   // --- Profiles ---
@@ -125,6 +132,11 @@ export class BrowserManager {
 
   public allProfiles(): readonly BrowserProfile[] {
     return this.profiles;
+  }
+
+  /** The icon of the site a tab shows, as an image address. */
+  public siteIcon(tabId: string): string | null {
+    return this.icons.get(tabId) ?? null;
   }
 
   /** The profile new browser tabs of a workspace use. */
@@ -139,16 +151,24 @@ export class BrowserManager {
     }
     try {
       const { reason } = await backend.browserAvailability();
-      if (!reason && this.profiles.length === 0) await this.loadProfiles();
+      if (!reason && this.profiles.length === 0) {
+        await this.loadIcons();
+        await this.loadProfiles();
+      }
       return reason;
     } catch (err) {
       return String(err);
     }
   }
 
+  private async loadIcons(): Promise<void> {
+    const saved = await backend.browserIcons([...collectAllTabIds(this.hooks.getState())]);
+    for (const [id, icon] of Object.entries(saved)) this.icons.set(id, icon);
+  }
+
   private async loadProfiles(): Promise<void> {
     this.profiles = await backend.browserProfiles();
-    this.hooks.onProfilesChanged();
+    this.hooks.onMarksChanged();
     if (this.current) this.drawToolbar();
   }
 
@@ -218,7 +238,7 @@ export class BrowserManager {
 
   public pruneRemovedTabs(liveIds: Set<string>): void {
     const gone = [...this.live].filter((id) => !liveIds.has(id));
-    for (const map of [this.status, this.notices, this.zooms]) {
+    for (const map of [this.status, this.notices, this.zooms, this.icons]) {
       for (const id of map.keys()) if (!liveIds.has(id)) map.delete(id);
     }
     if (this.current && !liveIds.has(this.current.tab.id)) this.hideAll();

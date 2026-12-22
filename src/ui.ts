@@ -15,6 +15,7 @@ import {
 import { PreviewManager } from "./previewManager";
 import { keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import { TerminalManager } from "./terminalManager";
+import { AGENTS, TabIcons } from "./tabIcons";
 import type { BrowserProfile, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 export class TabmuxApp {
@@ -34,6 +35,7 @@ export class TabmuxApp {
   private readonly terminals: TerminalManager;
   private readonly previews: PreviewManager;
   private readonly browser: BrowserManager;
+  private readonly icons = new TabIcons(() => this.drawLists());
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -90,7 +92,7 @@ export class TabmuxApp {
     this.previews = new PreviewManager(this.terminalHostEl);
     this.browser = new BrowserManager(this.terminalHostEl, {
       getState: () => this.state,
-      onProfilesChanged: () => this.drawLists(),
+      onMarksChanged: () => this.drawLists(),
       mayTakeFocus: () => !this.isRenaming(),
     });
     this.terminals = new TerminalManager(this.terminalHostEl, {
@@ -124,7 +126,7 @@ export class TabmuxApp {
     try {
       const initial = await backend.connectStream((event) => this.handleEvent(event));
       this.applyState(initial);
-      // Also loads the profiles, whose names tabs and workspaces show.
+      // Also loads the profile colours and site icons that tabs and workspaces show.
       if (initial.supports_browser_tabs) await this.browser.problem();
     } catch (err) {
       this.terminalHostEl.innerHTML = `
@@ -155,6 +157,7 @@ export class TabmuxApp {
     this.terminals.pruneRemovedTabs(liveIds);
     this.previews.pruneRemovedTabs(liveIds);
     this.browser.pruneRemovedTabs(liveIds);
+    this.icons.prune(liveIds);
     const activeWs = getActiveWorkspace(this.state);
     // Stop renaming what is gone or no longer listed.
     if (!activeWs?.tabs.some((t) => t.id === this.editingTabId)) this.editingTabId = null;
@@ -345,7 +348,7 @@ export class TabmuxApp {
         top.appendChild(title);
 
         const preferred = this.browser.profile(ws.browser_profile_id);
-        if (preferred) top.appendChild(profilePill(preferred));
+        if (preferred?.color) top.appendChild(profileDot(preferred));
 
         if (idx < 9) {
           const badge = document.createElement("span");
@@ -361,13 +364,9 @@ export class TabmuxApp {
           dot.className = `preview-dot ${activeTab.kind === "html" ? "html" : "md"}`;
           dot.title = `${activeTab.kind === "html" ? "HTML" : "Markdown"} preview`;
           sub.appendChild(dot);
-        } else if (activeTab?.kind === "browser") {
-          sub.appendChild(this.tabGlobe(activeTab, 11));
-        } else if (activeTab?.agent) {
-          const dot = document.createElement("span");
-          dot.className = "agent-dot";
-          dot.title = `${activeTab.agent.tool} running`;
-          sub.appendChild(dot);
+        } else if (activeTab) {
+          const icon = this.tabIcon(activeTab, "sidebar");
+          if (icon) sub.appendChild(icon);
         }
         const subText = document.createElement("span");
         subText.className = "ws-subtitle-text";
@@ -488,22 +487,20 @@ export class TabmuxApp {
           pill.className = "kind-pill html";
           pill.textContent = "HTML";
           el.appendChild(pill);
-        } else if (tab.kind === "browser") {
-          const profile = this.browser.profile(tab.browser?.profile_id);
-          setProfileColor(el, profile);
-          el.appendChild(this.tabGlobe(tab, 13));
-          if (profile?.color) el.appendChild(profilePill(profile));
-        } else if (tab.agent) {
-          const pill = document.createElement("span");
-          pill.className = "agent-pill";
-          pill.textContent = tab.agent.tool;
-          el.appendChild(pill);
+        } else {
+          const icon = this.tabIcon(tab, "tab");
+          if (icon) el.appendChild(icon);
         }
 
         const label = document.createElement("span");
         label.className = "tab-label";
         label.textContent = tab.name;
         label.title = tab.browser?.url ?? tab.file_path ?? tab.cwd;
+        if (tab.browser) {
+          const profile = this.browser.profile(tab.browser.profile_id);
+          setProfileColor(el, profile);
+          if (profile?.color) label.title += `\nProfile: ${profile.name}`;
+        }
         el.appendChild(label);
 
         const closeBtn = document.createElement("button");
@@ -571,12 +568,28 @@ export class TabmuxApp {
     }
   }
 
-  private tabGlobe(tab: TabDto, size: number): HTMLElement {
-    const globe = document.createElement("span");
-    globe.className = "tab-globe";
-    globe.innerHTML = globeIcon(size);
-    setProfileColor(globe, this.browser.profile(tab.browser?.profile_id));
-    return globe;
+  /** The logo of a terminal's agent, or the icon of a browser tab's site. */
+  private tabIcon(tab: TabDto, place: "tab" | "sidebar"): HTMLElement | null {
+    if (tab.kind === "browser") {
+      const src = this.browser.siteIcon(tab.id);
+      const image = src && this.icons.image(tab.id, place, src);
+      if (image) return image;
+      const globe = document.createElement("span");
+      globe.className = "tab-globe";
+      globe.innerHTML = globeIcon(place === "tab" ? 13 : 11);
+      return globe;
+    }
+    if (!tab.agent) return null;
+    const agent = AGENTS[tab.agent.tool];
+    const image = agent && this.icons.image(tab.id, place, agent.logo);
+    if (image) {
+      image.title = image.alt = agent.name;
+      return image;
+    }
+    const dot = document.createElement("span");
+    dot.className = "agent-dot";
+    dot.title = `${tab.agent.tool} running`;
+    return dot;
   }
 
   /** "Browser Profile ▸" of a workspace's menu, with the current one ticked. */
@@ -713,12 +726,12 @@ export class TabmuxApp {
   }
 }
 
-function profilePill(profile: BrowserProfile): HTMLElement {
-  const pill = document.createElement("span");
-  pill.className = "profile-pill";
-  pill.textContent = pill.title = profile.name;
-  setProfileColor(pill, profile);
-  return pill;
+function profileDot(profile: BrowserProfile): HTMLElement {
+  const dot = document.createElement("span");
+  dot.className = "profile-dot";
+  dot.title = `New browser tabs use the profile ${profile.name}`;
+  setProfileColor(dot, profile);
+  return dot;
 }
 
 function isPreviewTab(tab: TabDto): boolean {

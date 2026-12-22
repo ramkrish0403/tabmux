@@ -127,16 +127,18 @@ All **[Proposed]** except sharing and separation.
 - One built-in profile, "Default", is used by every workspace. It cannot be renamed or deleted.
 - More profiles can be created, renamed and deleted from the profile menu in the toolbar.
 - Each workspace has a preferred profile (Default at first), set from "Browser Profile ▸" in the
-  workspace's right-click menu. When it is not Default, the sidebar shows its name and colour beside the
+  workspace's right-click menu. When it is not Default, the sidebar shows its colour as a dot beside the
   workspace name. **[Decided]**
   New browser tabs use, in order: a profile chosen explicitly, the profile of the browser tab they were
   opened from, the workspace's preferred profile, then Default.
 - A tab's profile is fixed when it opens, because the engine binds storage at creation. Choosing another
   one in the toolbar menu reopens the same address in that profile, replacing the tab.
-- Browser tabs show a globe icon. Tabs outside Default also show the profile's colour and name, so accounts
-  are not mixed up by accident.
+- Browser tabs show the icon of their site, or a globe without one. Icons are saved, so tabs that were not
+  opened yet show them too.
+- Colour is the only sign of a profile on tabs, so accounts are not mixed up by accident. Tabs outside Default
+  are tinted. The toolbar button and the tab's tooltip tell which name a colour stands for. **[Decided]**
 - Deleting a profile asks first, names how many tabs will close, then removes its logins. Workspaces that
-  preferred it go back to Default, and their sidebar tag disappears.
+  preferred it go back to Default, and their coloured dot disappears.
 - If a saved tab names a profile that no longer exists, the tab shows a message and offers to reopen in
   another profile. It never falls back to Default silently.
 - Browser tabs need macOS 14 or newer. Older versions cannot separate logins, and would mix them with

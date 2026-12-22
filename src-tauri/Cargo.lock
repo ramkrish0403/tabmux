@@ -3331,6 +3331,7 @@ dependencies = [
 name = "tabmux"
 version = "0.1.13"
 dependencies = [
+ "base64 0.23.1",
  "block2",
  "dirs 5.0.1",
  "dispatch2",

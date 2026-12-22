@@ -1,6 +1,7 @@
 //! The live pages. Each browser tab is a native view placed over the page area
 //! of the interface. Sign-in popups are small windows of their own.
 
+use super::icons;
 #[cfg(target_os = "macos")]
 use super::macos;
 use super::policy::{navigation_for, opens_as_tab, popup_title, unique_download_path, Navigation};
@@ -87,9 +88,19 @@ pub struct Pages {
     pages: Mutex<HashMap<String, Page>>,
     visible: Mutex<Option<String>>,
     throttle: Mutex<Throttle>,
+    looks: Mutex<HashMap<String, Looks>>,
     /// Profiles whose downloads are handled already. On Linux the engine reports
     /// a download to every page of its profile, so only the first one listens.
     download_profiles: Mutex<HashSet<String>>,
+}
+
+/// A tab's searches for its site's icon. They may overtake each other.
+#[derive(Default)]
+struct Looks {
+    started: u64,
+    finished: u64,
+    /// Which icons the page named the last time.
+    mark: String,
 }
 
 fn text(e: impl std::fmt::Display) -> String {
@@ -190,6 +201,7 @@ impl Pages {
             keep
         });
         self.throttle.lock().unwrap().retain(live);
+        self.looks.lock().unwrap().retain(|id, _| live(id));
         let mut visible = self.visible.lock().unwrap();
         if visible.as_deref().is_some_and(|id| !live(id)) {
             *visible = None;
@@ -361,6 +373,57 @@ impl Origin {
             url: change.url,
             title: change.title,
         });
+        self.look_for_icon(false);
+    }
+
+    /// Finds the icon of the site a tab shows. A page can change its icon at any
+    /// time, mostly together with its title. Without `reload`, nothing is fetched
+    /// unless the page names other icons than before.
+    pub fn look_for_icon(&self, reload: bool) {
+        let origin = self.clone();
+        // WebKit may call from inside `Pages`, which is locked then.
+        tauri::async_runtime::spawn(async move {
+            let browser = origin.pages();
+            let Ok(page) = browser.pages.get(&origin.tab_id) else {
+                return;
+            };
+            let (look, known) = {
+                let mut looks = browser.pages.looks.lock().unwrap();
+                let tab = looks.entry(origin.tab_id.clone()).or_default();
+                tab.started += 1;
+                (tab.started, if reload { "" } else { &tab.mark }.to_string())
+            };
+            let script = icons::find_script(&known);
+            let done = origin.clone();
+            run_script(&page, script, move |answer| done.icon_found(look, &answer));
+        });
+    }
+
+    fn icon_found(&self, look: u64, answer: &str) {
+        let Some(answer) = icons::Answer::parse(answer) else {
+            return;
+        };
+        let origin = self.clone();
+        tauri::async_runtime::spawn(async move {
+            let (site, mark) = (answer.site.clone(), answer.mark.clone());
+            let icon = answer.image().await;
+            let browser = origin.pages();
+            {
+                let mut looks = browser.pages.looks.lock().unwrap();
+                let Some(tab) = looks.get_mut(&origin.tab_id) else {
+                    return;
+                };
+                if look < tab.finished {
+                    return;
+                }
+                tab.finished = look;
+                tab.mark = mark;
+            }
+            if let Some(icon) = browser.icons.update(&origin.tab_id, &site, icon) {
+                let payload = serde_json::json!({ "tab_id": origin.tab_id, "icon": icon });
+                emit(&origin.app, "browser-icon", payload);
+            }
+        });
     }
 
     /// Tells the toolbar whether to offer Stop, Back and Forward.
@@ -393,6 +456,34 @@ impl Origin {
             }
         });
     }
+}
+
+/// Runs a script beside the page's own ones, which can neither see nor change it.
+#[cfg(target_os = "linux")]
+fn run_script(page: &Webview, script: String, done: impl FnOnce(String) + Send + 'static) {
+    use webkit2gtk::{gio::Cancellable, WebViewExt};
+    let _ = page.with_webview(move |view| {
+        let finished = move |result: Result<_, _>| {
+            if let Ok(value) = result {
+                done(ToString::to_string(&value));
+            }
+        };
+        let world = Some("tabmux");
+        let view = view.inner();
+        view.call_async_javascript_function(
+            &script,
+            None,
+            world,
+            None,
+            Cancellable::NONE,
+            finished,
+        );
+    });
+}
+
+#[cfg(target_os = "macos")]
+fn run_script(page: &Webview, script: String, done: impl FnOnce(String) + Send + 'static) {
+    let _ = page.with_webview(move |page| macos::run_script(&page, &script, done));
 }
 
 /// The rules every page follows, in a tab or in a popup. The two builders have
@@ -603,6 +694,12 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
             status.report_status(view.is_loading(), view.can_go_back(), view.can_go_forward());
         };
         view.connect_is_loading_notify(report.clone());
+        let loaded = origin.clone();
+        view.connect_is_loading_notify(move |view| {
+            if !view.is_loading() {
+                loaded.look_for_icon(true);
+            }
+        });
         view.connect_uri_notify(report);
         view.connect_web_process_terminated(move |_, _| {
             page_stopped(&origin.app, &origin.tab_id);

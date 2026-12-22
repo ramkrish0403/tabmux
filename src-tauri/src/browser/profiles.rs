@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 const MAX_NAME_CHARS: usize = 40;
 
-/// Kept apart from the colours that already mean something in the tab bar:
-/// cyan for agents, blue for Markdown and yellow for HTML.
-const COLORS: [&str; 4] = ["#cba6f7", "#fab387", "#a6e3a1", "#f5c2e7"];
+/// The only sign of a profile on tabs, so each must be easy to tell from the others.
+const COLORS: [&str; 8] = [
+    "#cba6f7", "#fab387", "#a6e3a1", "#f38ba8", "#89b4fa", "#f9e2af", "#f5c2e7", "#94e2d5",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -305,6 +306,16 @@ mod tests {
         assert_eq!(names(&store), ["Default", "CLIENT", "Work"]);
         assert_eq!(store.storage_dir(&work.id).unwrap(), dir);
         assert_eq!(store.list()[2].color, work.color);
+    }
+
+    #[test]
+    fn eight_profiles_have_eight_colours() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut store = ProfileStore::open(tmp.path().join("browser")).unwrap();
+        let colors: std::collections::HashSet<_> = (0..8)
+            .map(|n| store.create(&format!("P{n}")).unwrap().color)
+            .collect();
+        assert_eq!(colors.len(), 8);
     }
 
     #[test]

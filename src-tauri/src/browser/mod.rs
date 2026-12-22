@@ -1,5 +1,6 @@
 //! Browser tabs: live web pages shown inside the main window.
 
+mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
 mod pages;
@@ -8,11 +9,13 @@ mod profiles;
 mod shortcuts;
 mod throttle;
 
+use icons::Icons;
 #[cfg(target_os = "macos")]
 pub use pages::view_stopped;
 use pages::{Origin, Pages, Rect};
 use profiles::{Profile, ProfileStore};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,6 +35,7 @@ pub struct Browser {
     /// Present while this window owns the profile folders.
     open: Mutex<Option<Open>>,
     pub(crate) pages: Pages,
+    icons: Icons,
 }
 
 struct Open {
@@ -76,6 +80,7 @@ impl Open {
 impl Browser {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            icons: Icons::new(root.join("icons")),
             root,
             open: Mutex::default(),
             pages: Pages::default(),
@@ -231,6 +236,16 @@ pub fn browser_focus(
 #[tauri::command]
 pub fn browser_profiles(browser: State<'_, Browser>) -> Result<Vec<Profile>, String> {
     browser.with_profiles(|profiles| Ok(profiles.list()))
+}
+
+/// The saved icons of all tabs, by tab ID.
+#[tauri::command]
+pub fn browser_icons(
+    browser: State<'_, Browser>,
+    live_ids: Vec<String>,
+) -> Result<HashMap<String, String>, String> {
+    // Only the window that owns the folder may change it.
+    browser.with_profiles(|_| Ok(browser.icons.load(&live_ids)))
 }
 
 #[tauri::command]

@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# The same version Tauri already builds.
+base64 = "0.23"
 dirs = "5"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -71,6 +73,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
     "objc2-app-kit",
+    "WKContentWorld",
     "WKFrameInfo",
     "WKNavigation",
     "WKNavigationAction",
