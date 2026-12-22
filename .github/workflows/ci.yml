@@ -40,10 +40,10 @@ jobs:
           npm test
           npm run build
 
-      - name: Stage tabmuxd sidecar & verify Tauri crate compiles
+      - name: Stage tabmuxd sidecar & test the Tauri crate
         run: |
           TARGET_TRIPLE="$(rustc -vV | awk '/host:/ { print $2 }')"
           cargo build -p tabmuxd
           mkdir -p src-tauri/binaries
           cp target/debug/tabmuxd "src-tauri/binaries/tabmuxd-${TARGET_TRIPLE}"
-          cargo check --manifest-path src-tauri/Cargo.toml
+          cargo test --manifest-path src-tauri/Cargo.toml
