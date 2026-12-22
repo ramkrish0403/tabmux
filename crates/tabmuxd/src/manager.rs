@@ -1,13 +1,18 @@
 use crate::config::AppConfig;
 use crate::persistence::{
-    load_session, save_session_atomic, PersistedSession, PersistedTab, PersistedWorkspace,
+    backup_before_browser_tabs, load_session, save_session_atomic, PersistedSession, PersistedTab,
+    PersistedWorkspace,
 };
 use crate::pty::PtySession;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use tabmux_protocol::{DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto};
+use tabmux_protocol::{
+    BrowserTab, DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
+};
 use tokio::sync::broadcast;
 use uuid::Uuid;
+
+mod browser;
 
 struct TabEntry {
     id: String,
@@ -16,11 +21,28 @@ struct TabEntry {
     kind: TabKind,
     file_path: Option<String>,
     agent: Option<DetectedAgent>,
+    browser: Option<BrowserTab>,
     pty: Option<PtySession>,
+}
+
+impl TabEntry {
+    fn dto(&self, exited_code: Option<i32>) -> TabDto {
+        TabDto {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            cwd: self.cwd.clone(),
+            kind: self.kind,
+            file_path: self.file_path.clone(),
+            exited_code,
+            agent: self.agent.clone(),
+            browser: self.browser.clone(),
+        }
+    }
 }
 
 struct WorkspaceEntry {
     folder: Option<String>,
+    browser_profile_id: Option<String>,
     id: String,
     name: String,
     active_tab_id: Option<String>,
@@ -58,6 +80,9 @@ impl SessionManager {
             last_rows: 34,
         };
 
+        if let Err(e) = backup_before_browser_tabs(&mgr.data_dir) {
+            tracing::warn!("could not back up session.json: {e}");
+        }
         if let Some(saved) = load_session(&mgr.data_dir) {
             if !saved.workspaces.is_empty() {
                 mgr.restore_from_persisted(saved);
@@ -105,6 +130,23 @@ impl SessionManager {
                     continue;
                 }
                 self.tab_counter += 1;
+                if ptab.kind == TabKind::Browser {
+                    if ptab.browser.is_none() {
+                        tracing::warn!("ignoring browser tab {} without an address", ptab.id);
+                        continue;
+                    }
+                    tabs.push(TabEntry {
+                        id: ptab.id,
+                        name: ptab.name,
+                        cwd: ptab.cwd,
+                        kind: ptab.kind,
+                        file_path: None,
+                        agent: None,
+                        browser: ptab.browser,
+                        pty: None,
+                    });
+                    continue;
+                }
                 if ptab.kind != TabKind::Terminal {
                     if let Some(ref fp) = ptab.file_path {
                         let cwd = Path::new(fp)
@@ -119,6 +161,7 @@ impl SessionManager {
                             kind: ptab.kind,
                             file_path: ptab.file_path,
                             agent: None,
+                            browser: None,
                             pty: None,
                         });
                     }
@@ -172,6 +215,7 @@ impl SessionManager {
                             kind: TabKind::Terminal,
                             file_path: None,
                             agent,
+                            browser: None,
                             pty: Some(pty),
                         });
                     }
@@ -189,6 +233,7 @@ impl SessionManager {
                     id: pws.id,
                     name: pws.name,
                     folder: pws.folder,
+                    browser_profile_id: pws.browser_profile_id,
                     active_tab_id,
                     tabs,
                 });
@@ -228,7 +273,7 @@ impl SessionManager {
         StateSnapshot {
             supports_workspace_folders: true,
             supports_session_binding: true,
-            supports_browser_tabs: false,
+            supports_browser_tabs: true,
             active_workspace_id: self.active_workspace_id.clone(),
             workspaces: self
                 .workspaces
@@ -237,20 +282,14 @@ impl SessionManager {
                     id: ws.id.clone(),
                     name: ws.name.clone(),
                     folder: ws.folder.clone(),
-                    browser_profile_id: None,
+                    browser_profile_id: ws.browser_profile_id.clone(),
                     active_tab_id: ws.active_tab_id.clone(),
                     tabs: ws
                         .tabs
                         .iter_mut()
-                        .map(|t| TabDto {
-                            id: t.id.clone(),
-                            name: t.name.clone(),
-                            cwd: t.cwd.clone(),
-                            kind: t.kind,
-                            file_path: t.file_path.clone(),
-                            exited_code: t.pty.as_mut().and_then(|p| p.poll_exit_code()),
-                            agent: t.agent.clone(),
-                            browser: None,
+                        .map(|t| {
+                            let exited_code = t.pty.as_mut().and_then(|p| p.poll_exit_code());
+                            t.dto(exited_code)
                         })
                         .collect(),
                 })
@@ -296,6 +335,7 @@ impl SessionManager {
             kind: TabKind::Terminal,
             file_path: None,
             agent: None,
+            browser: None,
             pty: Some(pty),
         };
 
@@ -321,6 +361,7 @@ impl SessionManager {
             id: ws_id.clone(),
             name: ws_name,
             folder: cwd,
+            browser_profile_id: None,
             active_tab_id: Some(tab_id),
             tabs: vec![tab],
         });
@@ -461,12 +502,33 @@ impl SessionManager {
             kind: TabKind::Terminal,
             file_path: None,
             agent: None,
+            browser: None,
             pty: Some(pty),
         });
         ws.active_tab_id = Some(tab_id);
         self.active_workspace_id = Some(workspace_id.to_string());
         self.emit_state();
         Ok(dto)
+    }
+
+    /// The explicit workspace, else the one owning the source tab, else the active or first one.
+    fn resolve_workspace_index(
+        &self,
+        workspace_id: Option<&str>,
+        source_tab_id: Option<&str>,
+    ) -> Result<usize, String> {
+        let position = |id: &str| self.workspaces.iter().position(|w| w.id == id);
+        workspace_id
+            .and_then(position)
+            .or_else(|| {
+                let tab_id = source_tab_id?;
+                self.workspaces
+                    .iter()
+                    .position(|w| w.tabs.iter().any(|t| t.id == tab_id))
+            })
+            .or_else(|| self.active_workspace_id.as_deref().and_then(position))
+            .or((!self.workspaces.is_empty()).then_some(0))
+            .ok_or_else(|| "no workspace available".to_string())
     }
 
     pub fn open_preview_tab(
@@ -477,34 +539,12 @@ impl SessionManager {
         kind: TabKind,
         name: Option<String>,
     ) -> Result<(String, TabDto), String> {
-        if kind == TabKind::Terminal {
+        if !matches!(kind, TabKind::Markdown | TabKind::Html) {
             return Err("preview tab kind must be markdown or html".into());
         }
 
-        // Resolve target workspace: explicit workspace_id -> workspace owning source_tab_id -> active workspace -> first workspace.
-        let ws_idx = workspace_id
-            .as_deref()
-            .and_then(|wid| self.workspaces.iter().position(|w| w.id == wid))
-            .or_else(|| {
-                source_tab_id.as_deref().and_then(|tid| {
-                    self.workspaces
-                        .iter()
-                        .position(|w| w.tabs.iter().any(|t| t.id == tid))
-                })
-            })
-            .or_else(|| {
-                self.active_workspace_id
-                    .as_deref()
-                    .and_then(|aid| self.workspaces.iter().position(|w| w.id == aid))
-            })
-            .or_else(|| {
-                if self.workspaces.is_empty() {
-                    None
-                } else {
-                    Some(0)
-                }
-            })
-            .ok_or_else(|| "no workspace available".to_string())?;
+        let ws_idx =
+            self.resolve_workspace_index(workspace_id.as_deref(), source_tab_id.as_deref())?;
 
         // Reuse existing preview tab for the exact same file in this workspace.
         if let Some(existing) = self.workspaces[ws_idx]
@@ -513,16 +553,7 @@ impl SessionManager {
             .find(|t| t.kind == kind && t.file_path.as_deref() == Some(file_path.as_str()))
         {
             let ws_id = self.workspaces[ws_idx].id.clone();
-            let dto = TabDto {
-                id: existing.id.clone(),
-                name: existing.name.clone(),
-                cwd: existing.cwd.clone(),
-                kind: existing.kind,
-                file_path: existing.file_path.clone(),
-                exited_code: None,
-                agent: None,
-                browser: None,
-            };
+            let dto = existing.dto(None);
             self.workspaces[ws_idx].active_tab_id = Some(dto.id.clone());
             self.active_workspace_id = Some(ws_id.clone());
             self.emit_state();
@@ -578,6 +609,7 @@ impl SessionManager {
                 kind,
                 file_path: Some(file_path),
                 agent: None,
+                browser: None,
                 pty: None,
             },
         );
@@ -637,6 +669,9 @@ impl SessionManager {
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
         tab.name = trimmed;
+        if let Some(browser) = &mut tab.browser {
+            browser.renamed = true;
+        }
         self.emit_state();
         Ok(())
     }
@@ -769,6 +804,7 @@ impl SessionManager {
                     id: ws.id.clone(),
                     name: ws.name.clone(),
                     folder: ws.folder.clone(),
+                    browser_profile_id: ws.browser_profile_id.clone(),
                     active_tab_id: ws.active_tab_id.clone(),
                     tabs: ws
                         .tabs
@@ -785,6 +821,7 @@ impl SessionManager {
                                 .map(|p| p.snapshot_scrollback_text(max_lines))
                                 .unwrap_or_default(),
                             agent: t.agent.clone(),
+                            browser: t.browser.clone(),
                         })
                         .collect(),
                 })

@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use tabmux_protocol::{DetectedAgent, TabKind};
+use tabmux_protocol::{BrowserTab, DetectedAgent, TabKind};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedTab {
@@ -15,6 +17,8 @@ pub struct PersistedTab {
     pub scrollback: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<DetectedAgent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<BrowserTab>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +26,8 @@ pub struct PersistedWorkspace {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_profile_id: Option<String>,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tab_id: Option<String>,
@@ -46,9 +52,35 @@ pub fn save_session_atomic(data_dir: &Path, session: &PersistedSession) -> std::
     let tmp = data_dir.join("session.json.tmp");
     let json = serde_json::to_vec_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    std::fs::write(&tmp, json)?;
+    write_private(&tmp, &json)?;
     std::fs::rename(&tmp, &target)?;
     Ok(())
+}
+
+/// Writes a file only the user can read, also when it already exists.
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(data)
+}
+
+/// Keeps one copy of the session from before browser tabs existed, because
+/// older versions cannot read a session that contains one.
+pub fn backup_before_browser_tabs(data_dir: &Path) -> std::io::Result<()> {
+    let backup = data_dir.join("session.json.before-browser-tabs");
+    if backup.exists() {
+        return Ok(());
+    }
+    match std::fs::read(session_file_path(data_dir)) {
+        Ok(session) => write_private(&backup, &session),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn load_session(data_dir: &Path) -> Option<PersistedSession> {
@@ -70,6 +102,7 @@ mod tests {
             workspaces: vec![PersistedWorkspace {
                 id: "ws-1".into(),
                 folder: Some("/tmp".into()),
+                browser_profile_id: None,
                 name: "Backend".into(),
                 active_tab_id: Some("t-1".into()),
                 tabs: vec![PersistedTab {
@@ -83,6 +116,7 @@ mod tests {
                         tool: "claude".into(),
                         session_id: None,
                     }),
+                    browser: None,
                 }],
             }],
         };
