@@ -41,7 +41,7 @@ fn is_uuid(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id)
 }
 
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
+pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -229,6 +229,7 @@ impl ProfileStore {
         Ok(dir)
     }
 
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     /// The same profile's name for its logins on macOS, where the system stores them.
     pub fn storage_id(&self, id: &str) -> Result<[u8; 16], String> {
         self.known(id).map(Uuid::into_bytes)
