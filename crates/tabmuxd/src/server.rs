@@ -51,7 +51,8 @@ pub async fn run_daemon(
         let mgr = Arc::clone(&manager);
         let notify = Arc::clone(&shutdown_notify);
         tokio::spawn(async move {
-            let mut interval = tokio::time::interval(std::time::Duration::from_secs(autosave_secs));
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(autosave_secs));
             interval.tick().await;
             loop {
                 tokio::select! {
@@ -226,10 +227,36 @@ async fn handle_client(
                     }
                     Err(message) => ResponsePayload::Error { message },
                 },
-                ClientRequest::OpenBrowserTab { .. }
-                | ClientRequest::UpdateBrowserTab { .. }
-                | ClientRequest::SetWorkspaceBrowserProfile { .. } => ResponsePayload::Error {
-                    message: "browser tabs are not supported yet".into(),
+                ClientRequest::OpenBrowserTab {
+                    workspace_id,
+                    source_tab_id,
+                    url,
+                    profile_id,
+                    reuse,
+                } => match mgr.open_browser_tab(workspace_id, source_tab_id, url, profile_id, reuse)
+                {
+                    Ok((workspace_id, tab)) => {
+                        let _ = mgr.save_session();
+                        ResponsePayload::TabCreated { workspace_id, tab }
+                    }
+                    Err(message) => ResponsePayload::Error { message },
+                },
+                // Pages can update often, so these are saved with the next autosave or quit.
+                ClientRequest::UpdateBrowserTab { tab_id, url, title } => {
+                    match mgr.update_browser_tab(&tab_id, url, title) {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    }
+                }
+                ClientRequest::SetWorkspaceBrowserProfile {
+                    workspace_id,
+                    profile_id,
+                } => match mgr.set_workspace_browser_profile(&workspace_id, profile_id) {
+                    Ok(()) => {
+                        let _ = mgr.save_session();
+                        ResponsePayload::Ok
+                    }
+                    Err(message) => ResponsePayload::Error { message },
                 },
                 ClientRequest::ReportSession {
                     tab_id,
