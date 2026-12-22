@@ -154,7 +154,7 @@ export class TabmuxApp {
 
   private async chooseFolder(ws?: WorkspaceDto): Promise<void> {
     if (!this.state.supports_workspace_folders) {
-      window.alert("Fully quit and reopen Tabmux to enable workspace folders with the updated daemon.");
+      void backend.showMessage("Fully quit and reopen Tabmux to enable workspace folders with the updated daemon.");
       return;
     }
     try {
@@ -166,7 +166,7 @@ export class TabmuxApp {
         await backend.createWorkspace(folder.split("/").pop() || "/", folder);
       }
     } catch (err) {
-      window.alert(String(err));
+      void backend.showMessage(String(err));
     }
   }
 
@@ -424,9 +424,9 @@ export class TabmuxApp {
               action: async () => {
                 try {
                   await backend.bindSession(tab.id);
-                  window.alert("Chat ID saved for this agent. If you switch chats, save the new ID.");
+                  void backend.showMessage("Chat ID saved for this agent. If you switch chats, save the new ID.");
                 } catch (err) {
-                  window.alert(String(err));
+                  void backend.showMessage(String(err));
                 }
               },
             });
