@@ -11,6 +11,7 @@ import type { ResolvedPreview } from "./types";
 export interface TerminalManagerHooks {
   getTabContext: (tabId: string) => TerminalTabContext | null;
   onOpenPreview: (ctx: TerminalTabContext, tabId: string, resolved: ResolvedPreview) => void;
+  onOpenUrl: (tabId: string, url: string) => void;
 }
 
 const DEFAULT_FONT_SIZE = 13.5;
@@ -254,7 +255,7 @@ export class TerminalManager {
     term.loadAddon(fit);
     term.loadAddon(
       new WebLinksAddon((_ev, uri) => {
-        void backend.openExternalUrl(uri).catch(() => {});
+        this.hooks.onOpenUrl(tabId, uri);
       }),
     );
     const unicode = new Unicode11Addon();

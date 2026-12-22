@@ -238,14 +238,21 @@ impl Origin {
         self.app.state::<super::Browser>()
     }
 
-    /// Shows a short message in the toolbar of the visible browser tab.
-    fn notice(&self, text: String) {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        let main = EventTarget::webview("main");
+        let _ = self.app.emit_to(main, event, payload);
+    }
+
+    /// Shows a short message in a browser tab's toolbar.
+    fn notice(&self, tab_id: Option<String>, text: String) {
+        let payload = serde_json::json!({ "tab_id": tab_id, "text": text });
+        self.emit("browser-notice", payload);
+    }
+
+    /// Downloads are announced in the tab the user is looking at.
+    fn download_notice(&self, text: String) {
         let tab_id = self.pages().pages.visible.lock().unwrap().clone();
-        let _ = self.app.emit_to(
-            EventTarget::webview("main"),
-            "browser-notice",
-            serde_json::json!({ "tab_id": tab_id, "text": text }),
-        );
+        self.notice(tab_id, text);
     }
 
     fn open_externally(&self, url: &Url) {
@@ -272,11 +279,11 @@ impl Origin {
                     return false;
                 };
                 *destination = unique_download_path(&folder, &name(destination));
-                self.notice(format!("Downloading {}…", name(destination)));
+                self.download_notice(format!("Downloading {}…", name(destination)));
             }
             DownloadEvent::Finished { path, success, .. } => {
                 let name = path.map_or_else(|| "file".into(), |p| name(&p));
-                self.notice(if success {
+                self.download_notice(if success {
                     format!("Saved {name} to Downloads")
                 } else {
                     "Download failed".into()
@@ -320,6 +327,19 @@ impl Origin {
             url: change.url,
             title: change.title,
         });
+    }
+
+    /// Tells the toolbar whether to offer Stop, Back and Forward.
+    #[cfg(target_os = "linux")]
+    fn report_status(&self, view: &webkit2gtk::WebView) {
+        use webkit2gtk::WebViewExt;
+        let payload = serde_json::json!({
+            "tab_id": self.tab_id,
+            "loading": view.is_loading(),
+            "can_go_back": view.can_go_back(),
+            "can_go_forward": view.can_go_forward(),
+        });
+        self.emit("browser-status", payload);
     }
 
     #[cfg(target_os = "linux")]
@@ -368,6 +388,11 @@ macro_rules! with_page_rules {
 fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Webview, String> {
     let window = origin.app.get_window("main").ok_or("no main window")?;
     let label = format!("browser-{}", origin.tab_id);
+    // The page only reports later addresses, and this one may never load.
+    origin.page_changed(PageChange {
+        url: Some(url.to_string()),
+        title: None,
+    });
     let titled = origin.clone();
     let builder = with_page_rules!(
         WebviewBuilder::new(label, WebviewUrl::External(url)),
@@ -492,8 +517,13 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
                 moved.page_changed(PageChange { url, title: None });
             }
         });
+        let status = origin.clone();
+        view.connect_is_loading_notify(move |view| status.report_status(view));
+        let status = origin.clone();
+        view.connect_uri_notify(move |view| status.report_status(view));
         view.connect_web_process_terminated(move |_, _| {
-            origin.notice("This page stopped working. Reload to try again.".into());
+            let text = "This page stopped working. Reload to try again.";
+            origin.notice(Some(origin.tab_id.clone()), text.into());
         });
     })
     .map_err(text)

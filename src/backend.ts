@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  BrowserProfile,
   PreviewFileContent,
   ResolvedPreview,
   ServerEvent,
@@ -7,6 +8,13 @@ import type {
   TabDto,
   WorkspaceDto,
 } from "./types";
+
+export interface AreaRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
 
 export const backend = {
   async connectStream(onEvent: (event: ServerEvent) => void): Promise<StateSnapshot> {
@@ -25,6 +33,10 @@ export const backend = {
 
   showMessage(text: string): Promise<void> {
     return invoke("show_message", { text });
+  },
+
+  confirmMessage(text: string, confirm: string): Promise<boolean> {
+    return invoke("confirm_message", { text, confirm });
   },
 
   setWorkspaceFolder(workspaceId: string, folder: string): Promise<void> {
@@ -89,6 +101,72 @@ export const backend = {
 
   openExternalUrl(url: string): Promise<void> {
     return invoke<void>("open_external_url", { url });
+  },
+
+  openBrowserTab(options: {
+    workspaceId: string;
+    sourceTabId: string | null;
+    url: string;
+    profileId: string | null;
+    reuse: boolean;
+  }): Promise<TabDto> {
+    return invoke("open_browser_tab", options);
+  },
+
+  setWorkspaceBrowserProfile(workspaceId: string, profileId: string | null): Promise<void> {
+    return invoke("set_workspace_browser_profile", { workspaceId, profileId });
+  },
+
+  browserAvailability(): Promise<{ available: boolean; reason: string | null }> {
+    return invoke("browser_availability");
+  },
+
+  browserShow(tabId: string, url: string, profileId: string, rect: AreaRect): Promise<void> {
+    return invoke("browser_show", { tabId, url, profileId, rect });
+  },
+
+  browserSetRect(tabId: string, rect: AreaRect): Promise<void> {
+    return invoke("browser_set_rect", { tabId, rect });
+  },
+
+  browserHideAll(): Promise<void> {
+    return invoke("browser_hide_all");
+  },
+
+  browserRetain(liveIds: string[]): Promise<void> {
+    return invoke("browser_retain", { liveIds });
+  },
+
+  browserNavigate(tabId: string, url: string): Promise<void> {
+    return invoke("browser_navigate", { tabId, url });
+  },
+
+  browserGo(tabId: string, action: "back" | "forward" | "reload" | "stop"): Promise<void> {
+    return invoke("browser_go", { tabId, action });
+  },
+
+  browserZoom(tabId: string, factor: number): Promise<void> {
+    return invoke("browser_zoom", { tabId, factor });
+  },
+
+  browserFocus(tabId: string | null): Promise<void> {
+    return invoke("browser_focus", { tabId });
+  },
+
+  browserProfiles(): Promise<BrowserProfile[]> {
+    return invoke("browser_profiles");
+  },
+
+  browserProfileCreate(name: string): Promise<BrowserProfile> {
+    return invoke("browser_profile_create", { name });
+  },
+
+  browserProfileRename(id: string, name: string): Promise<void> {
+    return invoke("browser_profile_rename", { id, name });
+  },
+
+  browserProfileDelete(id: string): Promise<void> {
+    return invoke("browser_profile_delete", { id });
   },
 
   bindSession(tabId: string): Promise<void> {
