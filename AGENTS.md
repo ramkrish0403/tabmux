@@ -8,14 +8,14 @@ Guidance for coding agents working in the `tabmux` repository.
 
 Core UI scope is intentionally minimal:
 - Left vertical sidebar of renameable **workspaces** (each showing its name and currently selected tab).
-- Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs + read-only Markdown/HTML preview tabs, no split panes).
+- Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs, browser tabs + read-only Markdown/HTML preview tabs, no split panes).
 - New workspaces use a native folder picker. Workspace and tab context menus act on the item that was right-clicked, even when it is inactive.
 
 ## Repository Layout
 
 - `crates/tabmux-protocol/` — Shared Unix-socket wire protocol (4-byte big-endian length-prefixed JSON frames) and cross-platform socket/config/data path helpers. Pure Rust, zero UI/PTY dependencies.
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
-- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML path resolver + lazy loopback preview server (`preview.rs`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
+- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
 - `docs/superpowers/specs/` — Architecture & design specs.
 - `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri.
@@ -67,6 +67,15 @@ Preserve these behaviors when modifying the codebase:
    - Changing the folder leaves running shells untouched. Restore each tab in its saved directory. Check `supports_workspace_folders` before sending folder commands to a daemon retained across a live UI restart.
    - Keep harness integration opt-in and reversible (`tabmux hooks`). Preserve existing user settings and hook trust decisions. Verify the reporting helper’s ancestry against the foreground agent before persisting its UUID. Never forward raw hook payloads. Codex hooks need a tab-local process, since shared servers can inherit another terminal’s environment.
    - Restore each tab ID once. Keep distinct tabs even when names or directories match. Restore exact agent sessions once across all workspaces. Never fall back to the latest conversation. Preserve shells and scrollback for missing or repeated IDs. Keep manual chat IDs scoped to the foreground agent process.
+
+8. **Browser tabs (`src-tauri/src/browser/`, `src/browserManager.ts`, `crates/tabmuxd/src/manager/browser.rs`):**
+   - Pages are native child webviews of the main window and cover the interface. Hide them before showing anything else in their place, and use native menus and dialogs. `tabmuxd` only stores each tab's address, title and profile ID.
+   - Pages never get app access. `capabilities/default.json` lists the `main` webview only. Tauri and its plugins also inject scripts into every webview, which hijack links and make `confirm()` always say yes. `remove_injected_scripts` must run on every page and popup, and again when a plugin is added.
+   - Only the main window may quit the app (`quits_app`). Closing a sign-in popup must not stop `tabmuxd`.
+   - A profile never silently falls back to another one. A tab whose profile is missing shows a message and opens no page. New tabs opened by the interface pass the workspace's profile explicitly.
+   - Send browser requests only to daemons that report `supports_browser_tabs`. Older ones drop the connection on an unknown request, which closes the GUI.
+   - `Browser::release` must run before `Restart` starts the new window, because just one process at a time may use the profile folders.
+   - A focused page receives all keys. Add shortcuts to `src/shortcuts.ts` and `src-tauri/src/browser/shortcuts.rs`, and cover both in `src/shortcuts.cases.json`.
 
 ## Release & Versioning Checklist
 

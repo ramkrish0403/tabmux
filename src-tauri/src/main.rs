@@ -6,7 +6,7 @@ fn print_help() {
          \n\
          USAGE:\n\
          \x20 tabmux                    Launch the tabmux terminal window\n\
-         \x20 tabmux open <path>        Open a Markdown or HTML file as a preview tab\n\
+         \x20 tabmux open <path|url>    Open a Markdown or HTML file, or a web address, in a tab\n\
          \x20 tabmux hooks [status|install|remove] [claude codex agy pi]   Manage chat restore hooks\n\
          \x20 tabmux update             Download and install the latest GitHub Release\n\
          \x20 tabmux update --restart   Update and restart tabmuxd + GUI automatically\n\
@@ -37,11 +37,16 @@ fn main() {
                 return;
             }
             "open" => {
-                let Some(path) = args.get(1) else {
-                    eprintln!("Usage: tabmux open <path-to-md-or-html>");
+                let Some(target) = args.get(1) else {
+                    eprintln!("Usage: tabmux open <path|url>");
                     std::process::exit(2);
                 };
-                if let Err(e) = tabmux_lib::preview::open_file_cli(path) {
+                let opened = if tabmux_lib::preview::is_web_url(target) {
+                    tabmux_lib::preview::open_url_cli(target)
+                } else {
+                    tabmux_lib::preview::open_file_cli(target)
+                };
+                if let Err(e) = opened {
                     eprintln!("Error: {e}");
                     std::process::exit(1);
                 }
