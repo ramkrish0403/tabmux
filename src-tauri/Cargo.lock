@@ -3331,10 +3331,16 @@ dependencies = [
 name = "tabmux"
 version = "0.1.12"
 dependencies = [
+ "block2",
  "dirs 5.0.1",
+ "dispatch2",
  "gdk",
  "gtk",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "objc2-web-kit",
  "serde",
  "serde_json",
  "tabmux-protocol",

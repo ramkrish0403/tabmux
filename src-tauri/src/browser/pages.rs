@@ -1,11 +1,12 @@
 //! The live pages. Each browser tab is a native view placed over the page area
 //! of the interface. Sign-in popups are small windows of their own.
 
-use super::policy::{navigation_for, popup_title, unique_download_path, Navigation};
+#[cfg(target_os = "macos")]
+use super::macos;
+use super::policy::{navigation_for, opens_as_tab, popup_title, unique_download_path, Navigation};
 use super::throttle::{Next, PageChange, Throttle};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -22,6 +23,21 @@ use tauri_plugin_opener::OpenerExt;
 /// Marks page views, so the shortcut handler can tell them from the interface.
 #[cfg(target_os = "linux")]
 pub const PAGE_WIDGET: &str = "tabmux-page";
+
+/// How the labels of pages start.
+pub const TAB_PAGE: &str = "browser-";
+pub const POPUP_PAGE: &str = "popup-";
+
+#[cfg(target_os = "linux")]
+type Watch = ();
+#[cfg(target_os = "macos")]
+type Watch = macos::Watch;
+
+/// Where a profile's logins are: a folder on Linux, a name the system knows on macOS.
+#[cfg(target_os = "linux")]
+pub type Storage = std::path::PathBuf;
+#[cfg(target_os = "macos")]
+pub type Storage = [u8; 16];
 
 /// A place in the interface, in CSS pixels.
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -57,12 +73,13 @@ pub struct Origin {
     pub app: AppHandle,
     pub tab_id: String,
     pub profile_id: String,
-    pub storage: PathBuf,
+    pub storage: Storage,
 }
 
 struct Page {
     webview: Webview,
     profile_id: String,
+    _watch: Watch,
 }
 
 #[derive(Default)]
@@ -79,8 +96,32 @@ fn text(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+fn emit(app: &AppHandle, event: &str, payload: serde_json::Value) {
+    let _ = app.emit_to(EventTarget::webview("main"), event, payload);
+}
+
+/// Shows a short message in a browser tab's toolbar.
+fn notice(app: &AppHandle, tab_id: Option<&str>, text: &str) {
+    let payload = serde_json::json!({ "tab_id": tab_id, "text": text });
+    emit(app, "browser-notice", payload);
+}
+
+fn page_stopped(app: &AppHandle, tab_id: &str) {
+    let text = "This page stopped working. Reload to try again.";
+    notice(app, Some(tab_id), text);
+}
+
+/// The program behind a view stopped. macOS reports this for the whole app.
+#[cfg(target_os = "macos")]
+pub fn view_stopped(view: &Webview) {
+    match view.label().strip_prefix(TAB_PAGE) {
+        Some(tab_id) => page_stopped(view.app_handle(), tab_id),
+        None => drop(view.reload()),
+    }
+}
+
 /// Accepts what a tab may load as its own address.
-fn tab_url(url: &str) -> Result<Url, String> {
+pub fn tab_url(url: &str) -> Result<Url, String> {
     let parsed = Url::parse(url).map_err(|_| format!("Not a web address: {url}"))?;
     match parsed.scheme() {
         "http" | "https" => Ok(parsed),
@@ -103,11 +144,7 @@ impl Pages {
                 page.show().map_err(text)?;
             }
             Err(_) => {
-                let webview = open_page(origin, tab_url(url)?, rect)?;
-                let page = Page {
-                    webview,
-                    profile_id: origin.profile_id.clone(),
-                };
+                let page = open_page(origin, tab_url(url)?, rect)?;
                 let mut pages = self.pages.lock().unwrap();
                 pages.insert(origin.tab_id.clone(), page);
             }
@@ -174,13 +211,8 @@ impl Pages {
                 Go::Stop => view.stop_loading(),
             }
         });
-        #[cfg(not(target_os = "linux"))]
-        let result = match action {
-            Go::Back => page.eval("history.back()"),
-            Go::Forward => page.eval("history.forward()"),
-            Go::Reload => page.reload(),
-            Go::Stop => page.eval("window.stop()"),
-        };
+        #[cfg(target_os = "macos")]
+        let result = page.with_webview(move |page| macos::go(&page, action));
         result.map_err(text)
     }
 
@@ -238,21 +270,10 @@ impl Origin {
         self.app.state::<super::Browser>()
     }
 
-    fn emit(&self, event: &str, payload: serde_json::Value) {
-        let main = EventTarget::webview("main");
-        let _ = self.app.emit_to(main, event, payload);
-    }
-
-    /// Shows a short message in a browser tab's toolbar.
-    fn notice(&self, tab_id: Option<String>, text: String) {
-        let payload = serde_json::json!({ "tab_id": tab_id, "text": text });
-        self.emit("browser-notice", payload);
-    }
-
     /// Downloads are announced in the tab the user is looking at.
     fn download_notice(&self, text: String) {
         let tab_id = self.pages().pages.visible.lock().unwrap().clone();
-        self.notice(tab_id, text);
+        notice(&self.app, tab_id.as_deref(), &text);
     }
 
     fn open_externally(&self, url: &Url) {
@@ -295,7 +316,7 @@ impl Origin {
     }
 
     /// Tells the daemon what the page shows now.
-    fn page_changed(&self, change: PageChange) {
+    pub fn page_changed(&self, change: PageChange) {
         let record = |now| {
             let browser = self.pages();
             let mut throttle = browser.pages.throttle.lock().unwrap();
@@ -330,19 +351,16 @@ impl Origin {
     }
 
     /// Tells the toolbar whether to offer Stop, Back and Forward.
-    #[cfg(target_os = "linux")]
-    fn report_status(&self, view: &webkit2gtk::WebView) {
-        use webkit2gtk::WebViewExt;
+    pub fn report_status(&self, loading: bool, can_go_back: bool, can_go_forward: bool) {
         let payload = serde_json::json!({
             "tab_id": self.tab_id,
-            "loading": view.is_loading(),
-            "can_go_back": view.can_go_back(),
-            "can_go_forward": view.can_go_forward(),
+            "loading": loading,
+            "can_go_back": can_go_back,
+            "can_go_forward": can_go_forward,
         });
-        self.emit("browser-status", payload);
+        emit(&self.app, "browser-status", payload);
     }
 
-    #[cfg(target_os = "linux")]
     fn open_tab_beside(&self, url: String) {
         self.request(ClientRequest::OpenBrowserTab {
             workspace_id: None,
@@ -377,6 +395,12 @@ macro_rules! with_page_rules {
         {
             builder = builder.data_directory($origin.storage.clone());
         }
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder
+                .profile_identifier($origin.storage)
+                .user_agent(&macos::USER_AGENT);
+        }
         if $origin.pages().pages.handles_downloads(&$origin.profile_id) {
             let downloads = $origin.clone();
             builder = builder.on_download(move |_, event| downloads.on_download(event));
@@ -385,9 +409,9 @@ macro_rules! with_page_rules {
     }};
 }
 
-fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Webview, String> {
+fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Page, String> {
     let window = origin.app.get_window("main").ok_or("no main window")?;
-    let label = format!("browser-{}", origin.tab_id);
+    let label = format!("{TAB_PAGE}{}", origin.tab_id);
     // The page only reports later addresses, and this one may never load.
     origin.page_changed(PageChange {
         url: Some(url.to_string()),
@@ -404,22 +428,24 @@ fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Webview, String> {
             url: None,
         });
     });
-    let page = window
+    let webview = window
         .add_child(builder, rect.position(), rect.size())
         .map_err(text)?;
-    #[cfg(target_os = "linux")]
-    watch_page(&page, origin.clone())?;
-    Ok(page)
+    Ok(Page {
+        _watch: watch_page(&webview, origin.clone())?,
+        webview,
+        profile_id: origin.profile_id.clone(),
+    })
 }
 
 fn popup_label(profile_id: &str) -> String {
     static COUNT: AtomicUsize = AtomicUsize::new(0);
     let n = COUNT.fetch_add(1, Ordering::Relaxed);
-    format!("popup-{n}-{profile_id}")
+    format!("{POPUP_PAGE}{n}-{profile_id}")
 }
 
 fn popup_profile(label: &str) -> Option<&str> {
-    let (_, profile_id) = label.strip_prefix("popup-")?.split_once('-')?;
+    let (_, profile_id) = label.strip_prefix(POPUP_PAGE)?.split_once('-')?;
     Some(profile_id)
 }
 
@@ -429,12 +455,26 @@ fn open_popup(origin: &Origin, url: &Url, features: NewWindowFeatures) -> NewWin
     if !origin.may_load(url) {
         return NewWindowResponse::Deny;
     }
+    // On Linux, `links_become_tabs` does this before a window is asked for.
+    #[cfg(target_os = "macos")]
+    if opens_as_tab(url, macos::opened_by_link()) {
+        origin.open_tab_beside(url.to_string());
+        return NewWindowResponse::Deny;
+    }
     let blank = Url::parse("about:blank").expect("a valid address");
     let builder = WebviewWindowBuilder::new(
         &origin.app,
         popup_label(&origin.profile_id),
         WebviewUrl::External(blank),
     );
+    #[cfg(target_os = "macos")]
+    let builder = builder.on_page_load(|window, page| {
+        // The new page's title may come late or never.
+        let started = page.event() == tauri::webview::PageLoadEvent::Started;
+        if started && matches!(page.url().scheme(), "http" | "https") {
+            let _ = window.set_title(&popup_title(page.url(), ""));
+        }
+    });
     let window = with_page_rules!(builder, origin)
         .title(popup_title(url, ""))
         .inner_size(520.0, 680.0)
@@ -443,7 +483,6 @@ fn open_popup(origin: &Origin, url: &Url, features: NewWindowFeatures) -> NewWin
         .build();
     match window {
         Ok(window) => {
-            #[cfg(target_os = "linux")]
             watch_popup(&window, origin.clone());
             NewWindowResponse::Create { window }
         }
@@ -489,9 +528,9 @@ fn links_become_tabs(view: &webkit2gtk::WebView, origin: Origin) {
             .and_then(|d| d.navigation_action());
         let Some(action) = action else { return false };
         let url = action.request().and_then(|r| r.uri());
-        let url = url.filter(|u| u.starts_with("http://") || u.starts_with("https://"));
-        match url {
-            Some(url) if action.navigation_type() == NavigationType::LinkClicked => {
+        let from_link = action.navigation_type() == NavigationType::LinkClicked;
+        match url.and_then(|url| Url::parse(&url).ok()) {
+            Some(url) if opens_as_tab(&url, from_link) => {
                 decision.ignore();
                 origin.open_tab_beside(url.to_string());
                 true
@@ -518,12 +557,13 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
             }
         });
         let status = origin.clone();
-        view.connect_is_loading_notify(move |view| status.report_status(view));
-        let status = origin.clone();
-        view.connect_uri_notify(move |view| status.report_status(view));
+        let report = move |view: &webkit2gtk::WebView| {
+            status.report_status(view.is_loading(), view.can_go_back(), view.can_go_forward());
+        };
+        view.connect_is_loading_notify(report.clone());
+        view.connect_uri_notify(report);
         view.connect_web_process_terminated(move |_, _| {
-            let text = "This page stopped working. Reload to try again.";
-            origin.notice(Some(origin.tab_id.clone()), text.into());
+            page_stopped(&origin.app, &origin.tab_id);
         });
     })
     .map_err(text)
@@ -547,6 +587,25 @@ fn watch_popup(window: &WebviewWindow, origin: Origin) {
             let _ = handle.destroy();
         });
     });
+}
+
+#[cfg(target_os = "macos")]
+fn watch_page(page: &Webview, origin: Origin) -> Result<Watch, String> {
+    let label = page.label().to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    page.with_webview(move |page| {
+        macos::prepare(&page, &label);
+        let _ = tx.send(macos::watch(&page, origin));
+    })
+    .map_err(text)?;
+    // Pages open on the main thread, where the code above has run by now.
+    rx.try_recv().map_err(text)
+}
+
+#[cfg(target_os = "macos")]
+fn watch_popup(window: &WebviewWindow, _: Origin) {
+    let label = window.label().to_string();
+    let _ = window.with_webview(move |page| macos::prepare(&page, &label));
 }
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 - **Vertical renameable workspaces** in a sleek left sidebar — each workspace displays its name and its currently selected tab.
 - **Horizontal renameable tabs** along the top bar for the active workspace (one terminal per tab, starting in the workspace folder).
 - **Read-only Markdown & HTML preview tabs:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and Rendered/Source toggle. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
-- **Browser tabs** beside your terminals, on Linux. Each one stays in its workspace, while logins are shared by every workspace. Add profiles to stay signed in to several accounts at once. macOS support is on its way. [More below](#browser-tabs).
+- **Browser tabs** beside your terminals. Each one stays in its workspace, while logins are shared by every workspace. Add profiles to stay signed in to several accounts at once. Needs macOS 14 or newer on a Mac. [More below](#browser-tabs).
 - **Low RAM architecture:**
   - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (~5 MB RAM) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
@@ -59,18 +59,19 @@ Right-click a workspace to open a terminal or browser tab, choose its browser pr
 
 ## Browser tabs
 
-Click the globe next to **+**, press `Ctrl+Shift+L`, click a web link in a terminal, or run `tabmux open http://localhost:3000`. A link that is already open shows its tab again without reloading it. The address bar takes addresses and Google searches. The arrow at the end of the toolbar opens the page in your default browser.
+Click the globe next to **+**, press `Ctrl+Shift+L` (`Cmd+L` on a Mac), click a web link in a terminal, or run `tabmux open http://localhost:3000`. A link that is already open shows its tab again without reloading it. The address bar takes addresses and Google searches. The arrow at the end of the toolbar opens the page in your default browser.
 
 **Profiles.** Every workspace starts with the **Default** profile, so signing in once is enough for all of them. To use a second account, open the profile menu in the toolbar and choose **New Profile…**. Each profile has its own logins, including the Google account that “Sign in with Google” uses. Right-click a workspace and pick **Browser Profile** to choose the profile for its new tabs. The sidebar then shows that profile’s name. Right-click the globe to use another profile just once. Deleting a profile closes its tabs, and its logins are erased the next time tabmux starts.
 
 **Restart and quit.** Browser tabs come back after both and load when you first look at them. Pages do not keep running through **Restart** like shells do. Sites that forget you when the browser closes ask you to sign in again.
 
-**Where logins are stored.** They are in `~/.local/share/tabmux/browser`, in a folder only your user can open. The cookies are not encrypted, so any program running as you can read them, and so can anyone with a copy of your home folder. Leave this folder out of backups and synced folders you share.
+**Where logins are stored.** On Linux they are in `~/.local/share/tabmux/browser`, in a folder only your user can open. On a Mac, the system keeps them in `~/Library/WebKit/dev.tabmux.terminal`. tabmux does not encrypt the cookies, so assume that any program running as you can read them, and so can anyone with a copy of your home folder. Leave these folders out of backups and synced folders you share.
 
 **Limits**
 - Passkeys and security keys do not work in these pages. Use the arrow to open such sites in your default browser.
 - Camera, microphone, location and notifications are always refused.
 - There are no extensions, bookmarks, history or saved passwords.
+- On a Mac, sites that ask for a name and password in a browser window of their own (HTTP authentication) do not work.
 - An open page takes far more memory than a terminal, about 150 MB for a sign-in page. Close the tab to free it.
 - After updating from a version without browser tabs, fully quit and reopen tabmux once.
 

@@ -1,11 +1,15 @@
 //! Browser tabs: live web pages shown inside the main window.
 
+#[cfg(target_os = "macos")]
+mod macos;
 mod pages;
 mod policy;
 mod profiles;
-pub mod shortcuts;
+mod shortcuts;
 mod throttle;
 
+#[cfg(target_os = "macos")]
+pub use pages::view_stopped;
 use pages::{Origin, Pages, Rect};
 use profiles::{Profile, ProfileStore};
 use serde::Serialize;
@@ -14,6 +18,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tabmux_protocol::{ClientRequest, ResponsePayload, TabDto};
 use tauri::{AppHandle, State};
+
+/// Connects browser tabs to the main window, which must exist.
+pub fn start(app: &AppHandle) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    macos::start(app);
+    shortcuts::install(app)
+}
 
 /// Everything about browser tabs that lives in the window's process.
 pub struct Browser {
@@ -30,8 +41,9 @@ struct Open {
 
 impl Open {
     fn new(root: &Path) -> Result<Self, String> {
-        if !cfg!(target_os = "linux") {
-            return Err("Browser tabs are not ready on macOS yet.".into());
+        #[cfg(target_os = "macos")]
+        if !policy::macos_supports_browser_tabs(&macos::system_version()) {
+            return Err("Browser tabs need macOS 14 or newer.".into());
         }
         let failed = |e: std::io::Error| format!("Browser tabs could not start: {e}");
         profiles::create_private_dir(root).map_err(failed)?;
@@ -48,8 +60,14 @@ impl Open {
             }
             TryLockError::Error(e) => failed(e),
         })?;
+        #[cfg_attr(target_os = "macos", allow(unused_mut))]
+        let mut profiles = ProfileStore::open(root.to_path_buf()).map_err(failed)?;
+        #[cfg(target_os = "linux")]
+        profiles.erase_folders().map_err(failed)?;
+        #[cfg(target_os = "macos")]
+        macos::erase_logins(profiles.to_erase());
         Ok(Self {
-            profiles: ProfileStore::open(root.to_path_buf()).map_err(failed)?,
+            profiles,
             _lock: lock,
         })
     }
@@ -79,6 +97,17 @@ impl Browser {
 
     fn availability(&self) -> Result<(), String> {
         self.with_profiles(|_| Ok(()))
+    }
+
+    /// Notes that the logins of deleted profiles are gone, unless another window
+    /// has taken over since.
+    #[cfg(target_os = "macos")]
+    fn forget_erased(&self, ids: &[String]) {
+        if let Some(open) = self.open.lock().unwrap().as_mut() {
+            if let Err(e) = open.profiles.erased(ids) {
+                eprintln!("tabmux: could not save the profile list: {e}");
+            }
+        }
     }
 
     /// Lets another window take over. Close all pages first.
@@ -121,7 +150,11 @@ pub fn browser_show(
             if !known {
                 return Err("missing-profile".into());
             }
-            profiles.storage_dir(&profile_id)
+            #[cfg(target_os = "linux")]
+            let storage = profiles.storage_dir(&profile_id);
+            #[cfg(target_os = "macos")]
+            let storage = profiles.storage_id(&profile_id);
+            storage
         })
         .and_then(|storage| {
             let origin = Origin {
@@ -271,7 +304,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(target_os = "linux")]
     fn second_window_cannot_take_the_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("browser");
