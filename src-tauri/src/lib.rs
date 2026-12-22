@@ -1,3 +1,4 @@
+mod browser;
 mod daemon_client;
 pub mod preview;
 pub mod update;
