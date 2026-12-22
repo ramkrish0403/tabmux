@@ -3,6 +3,7 @@
 mod pages;
 mod policy;
 mod profiles;
+pub mod shortcuts;
 mod throttle;
 
 use pages::{Origin, Pages, Rect};

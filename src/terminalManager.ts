@@ -4,6 +4,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { backend } from "./backend";
 import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLinks";
+import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isMacPlatform } from "./state";
 import type { ResolvedPreview } from "./types";
 
@@ -319,16 +320,7 @@ export class TerminalManager {
       }
 
       // Let global app shortcuts bubble to window keydown listener
-      if (
-        (mod && ["t", "w", "n", "q", "b", "r", "e"].includes(key)) ||
-        (ev.ctrlKey && ev.key === "Tab") ||
-        (ev.altKey && ev.key >= "1" && ev.key <= "9") ||
-        ((this.isMac ? ev.metaKey : ev.ctrlKey) && ["=", "+", "-", "0"].includes(ev.key))
-      ) {
-        return false;
-      }
-
-      return true;
+      return matchShortcut(keyPress(ev), this.isMac) === null;
     });
 
     term.onData((data) => {

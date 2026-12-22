@@ -606,6 +606,11 @@ pub fn run() {
         .manage(browser::Browser::new(
             tabmux_protocol::default_data_dir().join("browser"),
         ))
+        .setup(|_app| {
+            #[cfg(target_os = "linux")]
+            browser::shortcuts::install(_app.handle())?;
+            Ok(())
+        })
         .on_window_event(|window, event| {
             if !quits_app(window.label()) {
                 return;

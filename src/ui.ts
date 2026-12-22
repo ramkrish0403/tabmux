@@ -1,3 +1,4 @@
+import { listen } from "@tauri-apps/api/event";
 import { Menu, type MenuOptions } from "@tauri-apps/api/menu";
 import { backend } from "./backend";
 import {
@@ -10,6 +11,7 @@ import {
   isMacPlatform,
 } from "./state";
 import { PreviewManager } from "./previewManager";
+import { keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import { TerminalManager } from "./terminalManager";
 import type { ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
@@ -484,113 +486,75 @@ export class TabmuxApp {
   private bindKeyboardShortcuts(): void {
     window.addEventListener("keydown", (ev: KeyboardEvent) => {
       if (this.editingWorkspaceId || this.editingTabId) return;
+      const action = matchShortcut(keyPress(ev), this.isMac);
+      if (action && this.runAction(action)) ev.preventDefault();
+    });
+    // Keys pressed while a web page has the keyboard.
+    void listen<AppAction>("app-shortcut", (event) => this.runAction(event.payload));
+  }
 
-      const mod = this.isMac ? ev.metaKey : ev.ctrlKey && ev.shiftKey;
-      const zoomMod = this.isMac ? ev.metaKey : ev.ctrlKey;
-      const key = ev.key.toLowerCase();
-
-      // New horizontal tab
-      if (mod && key === "t") {
-        ev.preventDefault();
-        const ws = getActiveWorkspace(this.state);
+  /** Runs a shortcut. Returns false when there was nothing for it to act on. */
+  private runAction(action: AppAction): boolean {
+    const ws = getActiveWorkspace(this.state);
+    const tab = getActiveTab(ws);
+    switch (action) {
+      case "new-tab":
         if (ws) void backend.createTab(ws.id);
-        return;
-      }
-
-      // Close active tab
-      if (mod && key === "w") {
-        ev.preventDefault();
-        const tab = getActiveTab(getActiveWorkspace(this.state));
+        return true;
+      case "close-tab":
         if (tab) void backend.closeTab(tab.id);
-        return;
-      }
-
-      // New workspace
-      if (mod && key === "n") {
-        ev.preventDefault();
+        return true;
+      case "new-workspace":
         void this.chooseFolder();
-        return;
-      }
-
-      // Rename active workspace
-      if (mod && key === "r") {
-        ev.preventDefault();
-        const ws = getActiveWorkspace(this.state);
+        return true;
+      case "rename-workspace":
         if (ws) {
           this.editingWorkspaceId = ws.id;
           this.renderWorkspaces();
         }
-        return;
-      }
-
-      // Rename active tab
-      if (mod && key === "e") {
-        ev.preventDefault();
-        const tab = getActiveTab(getActiveWorkspace(this.state));
+        return true;
+      case "rename-tab":
         if (tab) {
           this.editingTabId = tab.id;
           this.renderTabs();
         }
-        return;
-      }
-
-      // Toggle sidebar
-      if (mod && key === "b") {
-        ev.preventDefault();
+        return true;
+      case "toggle-sidebar":
         this.toggleSidebar();
-        return;
-      }
-
-      // Full Quit (Option 1: save & stop daemon)
-      if (mod && key === "q") {
-        ev.preventDefault();
+        return true;
+      case "full-quit":
+        // Saves everything and stops the daemon.
         void backend.fullQuit();
-        return;
+        return true;
+      case "address-bar":
+        return true;
+      case "next-workspace":
+      case "prev-workspace": {
+        const id = getAdjacentWorkspaceId(this.state, action === "next-workspace" ? 1 : -1);
+        if (id) void backend.selectWorkspace(id);
+        return true;
       }
-
-      // Next / Prev workspace (Ctrl+Shift+Up/Down)
-      if (ev.ctrlKey && ev.shiftKey && (ev.key === "ArrowUp" || ev.key === "ArrowDown")) {
-        ev.preventDefault();
-        const nextId = getAdjacentWorkspaceId(
-          this.state,
-          ev.key === "ArrowDown" ? 1 : -1,
-        );
-        if (nextId) void backend.selectWorkspace(nextId);
-        return;
+      case "next-tab":
+      case "prev-tab": {
+        const id = getAdjacentTabId(ws, action === "next-tab" ? 1 : -1);
+        if (ws && id) void backend.selectTab(ws.id, id);
+        return true;
       }
-
-      // Next / Prev horizontal tab (Ctrl+Tab / Ctrl+Shift+Tab)
-      if (ev.ctrlKey && ev.key === "Tab") {
-        ev.preventDefault();
-        const ws = getActiveWorkspace(this.state);
-        const nextTab = getAdjacentTabId(ws, ev.shiftKey ? -1 : 1);
-        if (ws && nextTab) void backend.selectTab(ws.id, nextTab);
-        return;
-      }
-
-      // Alt+1..9 jump directly to workspace 1..9
-      if (ev.altKey && !ev.ctrlKey && !ev.metaKey && ev.key >= "1" && ev.key <= "9") {
-        const idx = Number(ev.key) - 1;
-        const ws = this.state.workspaces[idx];
-        if (ws) {
-          ev.preventDefault();
-          void backend.selectWorkspace(ws.id);
-        }
-        return;
-      }
-
-      // Font zoom
-      if (zoomMod && (ev.key === "=" || ev.key === "+")) {
-        ev.preventDefault();
+      case "zoom-in":
         this.terminals.adjustFontSize(1);
-      } else if (zoomMod && ev.key === "-") {
-        ev.preventDefault();
+        return true;
+      case "zoom-out":
         this.terminals.adjustFontSize(-1);
-      } else if (zoomMod && ev.key === "0") {
-        ev.preventDefault();
+        return true;
+      case "zoom-reset":
         this.terminals.adjustFontSize("reset");
+        return true;
+      default: {
+        const target = this.state.workspaces[Number(action.slice("workspace-".length)) - 1];
+        if (target) void backend.selectWorkspace(target.id);
+        return Boolean(target);
       }
-    });
+    }
   }
 }
 
