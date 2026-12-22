@@ -21,9 +21,6 @@ jobs:
           - platform: macos-latest
             target: aarch64-apple-darwin
             args: --target aarch64-apple-darwin --bundles dmg
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin --bundles dmg
 
     runs-on: ${{ matrix.platform }}
 
@@ -70,7 +67,7 @@ jobs:
             - **Ubuntu / Pop!_OS / Debian:** Download `.deb` and run `sudo apt install ./tabmux_*.deb`
             - **Fedora / RHEL:** Download `.rpm` and run `sudo dnf install ./tabmux-*.rpm`
             - **Any Linux:** Download `.AppImage`, `chmod +x`, and run
-            - **macOS (Apple Silicon = `aarch64`, Intel = `x64`):** Download `.dmg`, drag `tabmux.app` to Applications, then run `xattr -cr /Applications/tabmux.app` once (unsigned build)
+            - **macOS (Apple Silicon only):** Download `.dmg`, drag `tabmux.app` to Applications, then run `xattr -cr /Applications/tabmux.app` once (unsigned build)
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

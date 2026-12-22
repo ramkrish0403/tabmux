@@ -32,12 +32,14 @@ chmod +x tabmux_*_amd64.AppImage
 ./tabmux_*_amd64.AppImage
 ```
 
-### macOS (Apple Silicon & Intel)
-1. Download the `.dmg` (`aarch64` for M1/M2/M3/M4, `x64` for Intel) and drag **tabmux.app** to **Applications**.
+### macOS (Apple Silicon)
+1. Download the `.dmg` and drag **tabmux.app** to **Applications**.
 2. Since release builds are not yet notarized with an Apple Developer certificate, clear macOS quarantine once before launching:
    ```bash
    xattr -cr /Applications/tabmux.app
    ```
+
+Intel Macs are not supported.
 
 ## CLI Commands
 ```bash

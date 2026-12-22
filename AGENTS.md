@@ -86,4 +86,4 @@ When cutting a release (`vX.Y.Z`), keep the version synchronized across all mani
 - `package.json` and `package-lock.json`
 - `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` & `x64` `.dmg`) installers to the GitHub Release.
+Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` `.dmg`, no Intel) installers to the GitHub Release.
