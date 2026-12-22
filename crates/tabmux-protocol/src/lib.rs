@@ -25,6 +25,9 @@ pub enum TabKind {
     Browser,
 }
 
+/// Pages can give themselves any address, and every state message carries it.
+pub const MAX_BROWSER_URL_LEN: usize = 64 * 1024;
+
 /// The built-in login profile. It always exists and cannot be renamed or deleted.
 pub const DEFAULT_BROWSER_PROFILE_ID: &str = "6f0c1f5e-3f0b-4b8e-9d57-1f2a7c9e4d10";
 

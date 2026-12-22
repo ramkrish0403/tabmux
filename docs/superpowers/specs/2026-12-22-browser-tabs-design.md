@@ -99,9 +99,12 @@ All of this section is **[Proposed]** unless marked. The look was approved from 
 
 **Tab name.** Follows the page title until the user renames the tab; after that the name stays.
 
+**Addresses** can be up to 64 KB. A tab keeps its last shorter address when a page sets a longer one.
+
 **Links and popups inside a page**
 
-- A link that asks for a new tab opens a browser tab beside the current one, in the same profile.
+- A link that asks for a new tab, or is clicked with `Ctrl` (`Cmd` on macOS) or the middle button, opens a
+  browser tab beside the current one, in the same profile. The page it was on does not change.
 - A script-opened window (the usual "Sign in with…" popup) opens as a small real window in the same
   profile and stays connected to the page that opened it. The title bar shows the site's address, so
   the user can see where they are typing a password. When the page closes itself, the window closes.
@@ -191,6 +194,7 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
   interface handles those keys first. With a page focused they would reach the menu: `Cmd+W` would close the
   main window and fully quit. tabmux catches its own shortcuts before the menu sees them, so `Cmd+W` closes
   the tab and `Cmd+Q` does the normal full quit. In a sign-in popup, `Cmd+W` closes only the popup.
+  tabmux also has its own menu without those two items, for keys that nothing else handles.
   **[From source]**
 - **`unstable` Tauri feature.** Required for embedded pages. It changes how tabmux's own interface is
   hosted. Terminal sizing stayed correct through resizes and tab switches. **[Verified]** On macOS it also

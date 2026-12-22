@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel};
 use objc2::{define_class, ffi, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSModalResponse, NSTextField,
+    NSAlert, NSAlertFirstButtonReturn, NSEventModifierFlags, NSModalResponse, NSTextField,
     NSUserInterfaceItemIdentification,
 };
 use objc2_foundation::{
@@ -18,8 +18,8 @@ use objc2_foundation::{
     NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
 };
 use objc2_web_kit::{
-    WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationType, WKUserContentController,
-    WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy, WKNavigationType,
+    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
 };
 use std::cell::Cell;
 use std::ffi::{c_void, CStr};
@@ -107,6 +107,11 @@ pub fn prepare(page: &PlatformWebview, label: &str) {
     let scripts: &WKUserContentController = unsafe { &*page.controller().cast() };
     // See `remove_injected_scripts` in `pages.rs`.
     unsafe { scripts.removeAllUserScripts() };
+    // As on Linux, a page may open a window only when it is clicked.
+    unsafe {
+        let preferences = view.configuration().preferences();
+        preferences.setJavaScriptCanOpenWindowsAutomatically(false);
+    }
     view.setIdentifier(Some(&NSString::from_str(label)));
     complete_delegates(view);
 }
@@ -211,6 +216,13 @@ type Prompt = extern "C-unwind" fn(
 );
 
 type Failed = extern "C-unwind" fn(&AnyObject, Sel, &WKWebView, Option<&WKNavigation>, &NSError);
+type Navigate = extern "C-unwind" fn(
+    &AnyObject,
+    Sel,
+    &WKWebView,
+    &WKNavigationAction,
+    &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+);
 type NewWindow = extern "C-unwind" fn(
     &AnyObject,
     Sel,
@@ -220,9 +232,17 @@ type NewWindow = extern "C-unwind" fn(
     &WKWindowFeatures,
 ) -> *mut WKWebView;
 
-/// Tauri's own code for new windows, which `new_window` calls.
+/// Tauri's own code, which `navigate` and `new_window` call.
+static TAURI_NAVIGATE: OnceLock<Imp> = OnceLock::new();
 static TAURI_NEW_WINDOW: OnceLock<Imp> = OnceLock::new();
+static CLICKED_FOR_TAB: AtomicBool = AtomicBool::new(false);
 static OPENED_BY_LINK: AtomicBool = AtomicBool::new(false);
+
+/// Whether the page being asked for right now comes from a link clicked with `Cmd`
+/// or the middle button.
+pub fn clicked_for_tab() -> bool {
+    CLICKED_FOR_TAB.load(Ordering::Relaxed)
+}
 
 /// Whether the window being asked for right now comes from a clicked link.
 pub fn opened_by_link() -> bool {
@@ -237,14 +257,25 @@ fn complete_delegates(view: &WKWebView) {
         return;
     };
     let object: &AnyObject = (*navigation).as_ref();
-    let navigation_class: *const AnyClass = object.class();
+    let navigation_class: &AnyClass = object.class();
     let object: &AnyObject = (*ui).as_ref();
     let class: &AnyClass = object.class();
     // SAFETY: Each function has the parameters WebKit documents for its method. Adding
     // one the class has already changes nothing.
     unsafe {
+        let name = sel!(webView:decidePolicyForNavigationAction:decisionHandler:);
+        let method = navigation_class.instance_method(name);
+        if let (None, Some(method)) = (TAURI_NAVIGATE.get(), method) {
+            let _ = TAURI_NAVIGATE.set(method.implementation());
+            ffi::class_replaceMethod(
+                std::ptr::from_ref(navigation_class).cast_mut(),
+                name,
+                std::mem::transmute::<Navigate, Imp>(navigate),
+                c"v@:@@@?".as_ptr(),
+            );
+        }
         ffi::class_addMethod(
-            navigation_class.cast_mut(),
+            std::ptr::from_ref(navigation_class).cast_mut(),
             sel!(webView:didFailProvisionalNavigation:withError:),
             std::mem::transmute::<Failed, Imp>(did_fail),
             c"v@:@@@".as_ptr(),
@@ -291,6 +322,31 @@ fn complete_delegates(view: &WKWebView) {
     }
 }
 
+extern "C-unwind" fn navigate(
+    delegate: &AnyObject,
+    name: Sel,
+    view: &WKWebView,
+    action: &WKNavigationAction,
+    decide: &DynBlock<dyn Fn(WKNavigationActionPolicy)>,
+) {
+    // WebKit numbers the buttons 1, 2 and 4.
+    const MIDDLE_BUTTON: isize = 4;
+    let for_tab = unsafe {
+        action.navigationType() == WKNavigationType::LinkActivated
+            && (action
+                .modifierFlags()
+                .contains(NSEventModifierFlags::Command)
+                || action.buttonNumber() == MIDDLE_BUTTON)
+    };
+    CLICKED_FOR_TAB.store(for_tab, Ordering::Relaxed);
+    let Some(original) = TAURI_NAVIGATE.get() else {
+        return decide.call((WKNavigationActionPolicy::Cancel,));
+    };
+    // SAFETY: This is the function `complete_delegates` replaced with this one.
+    let original = unsafe { std::mem::transmute::<Imp, Navigate>(*original) };
+    original(delegate, name, view, action, decide);
+}
+
 extern "C-unwind" fn new_window(
     delegate: &AnyObject,
     name: Sel,
@@ -299,7 +355,11 @@ extern "C-unwind" fn new_window(
     action: &WKNavigationAction,
     features: &WKWindowFeatures,
 ) -> *mut WKWebView {
-    let Some(original) = TAURI_NEW_WINDOW.get() else {
+    // Tauri's code stops the app if the page is on no screen.
+    let on_screen = view
+        .window()
+        .is_some_and(|window| window.screen().is_some());
+    let Some(original) = TAURI_NEW_WINDOW.get().filter(|_| on_screen) else {
         return std::ptr::null_mut();
     };
     let from_link = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
