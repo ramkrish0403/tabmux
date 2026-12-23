@@ -1,4 +1,4 @@
-import { getActiveTab, getActiveWorkspace } from "./state";
+import { allWorkspaces, getActiveTab, getActiveWorkspace } from "./state";
 import type { Attention, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 /** Orange for tabs that wait for the user, green for finished ones. */
@@ -23,7 +23,7 @@ export function attentionItems(state: StateSnapshot, ws: WorkspaceDto): Attentio
 }
 
 export function strongestMark(state: StateSnapshot): Mark | null {
-  const marks = state.workspaces.flatMap((ws) => attentionItems(state, ws)).map((i) => i.mark);
+  const marks = allWorkspaces(state).flatMap((ws) => attentionItems(state, ws)).map((i) => i.mark);
   return marks.includes("needs") ? "needs" : (marks[0] ?? null);
 }
 
@@ -121,18 +121,8 @@ export class AttentionCard {
 
   /** The numbers for a workspace, or null when nothing wants the user. */
   public marks(ws: WorkspaceDto): HTMLElement | null {
-    const items = this.hooks.items(ws.id);
-    if (items.length === 0) return null;
-    const needs = items.filter((i) => i.mark === "needs").length;
-    const done = items.length - needs;
-    const marks = document.createElement("span");
-    marks.className = "ws-marks";
-    marks.dataset.workspace = ws.id;
-    marks.setAttribute("role", "img");
-    marks.setAttribute("aria-label", summary(needs, done));
-    for (const [mark, count] of [["needs", needs], ["done", done]] as const) {
-      if (count > 0) marks.appendChild(textElement("span", `ws-mark ${mark}`, String(count)));
-    }
+    const marks = countMarks(this.hooks.items(ws.id));
+    if (marks) marks.dataset.workspace = ws.id;
     return marks;
   }
 
@@ -237,6 +227,21 @@ export class AttentionCard {
     style.top = `${Math.round(Math.max(edge, Math.min(row.top, lowest)))}px`;
     this.hooks.placed(this.element.getBoundingClientRect());
   }
+}
+
+/** The two numbers, or null when nothing wants the user. */
+export function countMarks(items: AttentionItem[]): HTMLElement | null {
+  if (items.length === 0) return null;
+  const needs = items.filter((i) => i.mark === "needs").length;
+  const done = items.length - needs;
+  const marks = document.createElement("span");
+  marks.className = "ws-marks";
+  marks.setAttribute("role", "img");
+  marks.setAttribute("aria-label", summary(needs, done));
+  for (const [mark, count] of [["needs", needs], ["done", done]] as const) {
+    if (count > 0) marks.appendChild(textElement("span", `ws-mark ${mark}`, String(count)));
+  }
+  return marks;
 }
 
 /** The workspace under the mouse, if anything in it wants the user. */

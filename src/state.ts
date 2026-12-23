@@ -1,12 +1,24 @@
-import type { StateSnapshot, TabDto, WorkspaceDto } from "./types";
+import type { LaptopDto, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+
+/** IDs of what is on another laptop start with that laptop. */
+export function isFar(id: string): boolean {
+  return id.includes("/");
+}
+
+/** The own workspaces and then those of the other laptops, as in the sidebar. */
+export function allWorkspaces(state: StateSnapshot, folded?: ReadonlySet<string>): WorkspaceDto[] {
+  const laptops = (state.laptops ?? []).filter((laptop) => !folded?.has(laptop.id));
+  return [...state.workspaces, ...laptops.flatMap((laptop) => laptop.workspaces)];
+}
+
+/** The laptop a workspace is on, or null for this one. */
+export function laptopOf(state: StateSnapshot, workspaceId: string): LaptopDto | null {
+  return state.laptops?.find((l) => l.workspaces.some((ws) => ws.id === workspaceId)) ?? null;
+}
 
 export function getActiveWorkspace(state: StateSnapshot): WorkspaceDto | null {
-  if (state.workspaces.length === 0) return null;
-  if (state.active_workspace_id) {
-    const found = state.workspaces.find((w) => w.id === state.active_workspace_id);
-    if (found) return found;
-  }
-  return state.workspaces[0];
+  const active = allWorkspaces(state).find((ws) => ws.id === state.active_workspace_id);
+  return active ?? state.workspaces[0] ?? null;
 }
 
 export function getActiveTab(ws: WorkspaceDto | null): TabDto | null {
@@ -28,13 +40,15 @@ export function getWorkspaceSubtitle(ws: WorkspaceDto): string {
 export function getAdjacentWorkspaceId(
   state: StateSnapshot,
   delta: -1 | 1,
+  folded?: ReadonlySet<string>,
 ): string | null {
-  if (state.workspaces.length <= 1) return null;
   const active = getActiveWorkspace(state);
-  if (!active) return null;
-  const idx = state.workspaces.findIndex((w) => w.id === active.id);
-  const next = (idx + delta + state.workspaces.length) % state.workspaces.length;
-  return state.workspaces[next].id;
+  const listed = allWorkspaces(state, folded);
+  // One that is folded away is left past the end of its list.
+  const at = listed.findIndex((ws) => ws.id === active?.id);
+  const from = at < 0 && delta < 0 ? listed.length : at < 0 ? -1 : at;
+  const next = listed[(from + delta + listed.length) % listed.length];
+  return next && next.id !== active?.id ? next.id : null;
 }
 
 export function getAdjacentTabId(ws: WorkspaceDto | null, delta: -1 | 1): string | null {
@@ -48,7 +62,7 @@ export function getAdjacentTabId(ws: WorkspaceDto | null, delta: -1 | 1): string
 
 export function collectAllTabIds(state: StateSnapshot): Set<string> {
   const ids = new Set<string>();
-  for (const ws of state.workspaces) {
+  for (const ws of allWorkspaces(state)) {
     for (const tab of ws.tabs) {
       ids.add(tab.id);
     }

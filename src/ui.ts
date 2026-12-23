@@ -1,17 +1,22 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { AttentionCard, attentionItems, strongestMark, type Mark } from "./attention";
-import { backend } from "./backend";
+import { AttentionCard, attentionItems, countMarks, strongestMark, type Mark } from "./attention";
+import { backend, run } from "./backend";
 import { BrowserManager, globeIcon, setProfileColor } from "./browserManager";
+import { h, icon } from "./dom";
+import { LaptopPanel } from "./laptopPanel";
 import { showMenu, type MenuItems } from "./menu";
 import {
+  allWorkspaces,
   collectAllTabIds,
   getActiveTab,
   getActiveWorkspace,
   getAdjacentTabId,
   getAdjacentWorkspaceId,
   getWorkspaceSubtitle,
+  isFar,
   isMacPlatform,
+  laptopOf,
   linkTarget,
 } from "./state";
 import { PhonePanel } from "./phonePanel";
@@ -19,7 +24,10 @@ import { PreviewManager } from "./previewManager";
 import { keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import { TerminalManager } from "./terminalManager";
 import { AGENTS, TabIcons } from "./tabIcons";
-import type { BrowserProfile, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+import type { BrowserProfile, LaptopDto, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+
+/** The laptops whose workspaces are folded away. */
+const FOLDED_KEY = "folded-laptops";
 
 export class TabmuxApp {
   private state: StateSnapshot = { active_workspace_id: null, workspaces: [] };
@@ -41,6 +49,10 @@ export class TabmuxApp {
   private readonly icons = new TabIcons(() => this.drawLists());
   private readonly attention: AttentionCard;
   private readonly phone: PhonePanel;
+  private readonly laptops: LaptopPanel;
+  private readonly folded = new Set<string>(loadFolded());
+  /** Covers the bottom of a terminal that cannot be used at the moment. */
+  private readonly note = h("div", { class: "terminal-note", hidden: true });
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -52,7 +64,7 @@ export class TabmuxApp {
               <img class="brand-icon" src="/icon.png" alt="tabmux" width="18" height="18" />
               <span class="brand-name">tabmux</span>
             </div>
-            <button class="icon-btn phone-btn-open" id="btn-phone" title="Phone" aria-label="Phone" hidden>
+            <button class="icon-btn phone-btn-open" id="btn-phone" title="Phone and laptops" aria-label="Phone and laptops" hidden>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
                 <rect x="4" y="1.5" width="8" height="13" rx="1.8"/><path d="M7.2 12h1.6"/>
               </svg>
@@ -86,6 +98,7 @@ export class TabmuxApp {
                 <line x1="6" y1="2.5" x2="6" y2="13.5" stroke="currentColor" stroke-width="1.4"/>
               </svg>
             </button>
+            <span class="where" id="where" hidden></span>
             <div class="tab-list" id="tab-list"></div>
             <button class="icon-btn new-tab-btn" id="btn-new-tab" title="New Tab (${this.isMac ? "⌘T" : "Ctrl+Shift+T"})" aria-label="New Tab">+</button>
             <button class="icon-btn" id="btn-new-browser" title="New Browser Tab (${this.isMac ? "⌘L" : "Ctrl+Shift+L"}). Right-click to pick a profile" aria-label="New Browser Tab">${globeIcon(14)}</button>
@@ -101,15 +114,24 @@ export class TabmuxApp {
     this.terminalHostEl = this.root.querySelector("#terminal-host")!;
     this.attention = new AttentionCard(this.root, this.workspaceListEl, {
       items: (id) => {
-        const ws = this.state.workspaces.find((w) => w.id === id);
+        const ws = allWorkspaces(this.state).find((w) => w.id === id);
         return ws ? attentionItems(this.state, ws) : [];
       },
       icon: (tab) => this.tabIcon(tab, "card"),
       open: (workspaceId, tabId) => void backend.selectTab(workspaceId, tabId),
-      mayOpen: () => !this.phone.isOpen,
+      mayOpen: () => !this.phone.isOpen && !this.laptops.isOpen,
       placed: (card) => this.browser.makeRoom(card),
     });
     this.phone = new PhonePanel(this.root, this.root.querySelector("#btn-phone")!, {
+      placed: (panel) => this.browser.makeRoom(panel),
+      opened: () => {
+        this.attention.close();
+        this.laptops.close();
+      },
+      closed: () => { if (!this.isRenaming()) this.focusContent(); },
+    });
+    this.laptops = new LaptopPanel(this.root, {
+      row: (id) => this.laptopRow(id)?.getBoundingClientRect() ?? null,
       placed: (panel) => this.browser.makeRoom(panel),
       opened: () => this.attention.close(),
       closed: () => { if (!this.isRenaming()) this.focusContent(); },
@@ -142,6 +164,7 @@ export class TabmuxApp {
       mayTakeFocus: () => !this.isRenaming(),
     });
 
+    this.terminalHostEl.append(this.note);
     this.bindStaticControls();
     this.bindItemPresses();
     this.bindKeyboardShortcuts();
@@ -171,6 +194,13 @@ export class TabmuxApp {
       case "tab_output":
         this.terminals.writeOutput(event.tab_id, new Uint8Array(event.data));
         break;
+      case "tab_picture": {
+        this.terminals.drawPicture(event.tab_id, event);
+        const tabs = allWorkspaces(this.state).flatMap((ws) => ws.tabs);
+        const code = tabs.find((t) => t.id === event.tab_id)?.exited_code;
+        if (code != null) this.terminals.markExited(event.tab_id, code);
+        break;
+      }
       case "tab_exited":
         this.terminals.markExited(event.tab_id, event.code);
         break;
@@ -178,21 +208,29 @@ export class TabmuxApp {
   }
 
   private applyState(next: StateSnapshot): void {
+    const ended = new Set(allWorkspaces(this.state).flatMap((ws) => ws.tabs).filter((t) => t.exited_code != null).map((t) => t.id));
     this.state = next;
+    const tabs = allWorkspaces(next).flatMap((ws) => ws.tabs);
     const liveIds = collectAllTabIds(next);
     this.terminals.pruneRemovedTabs(liveIds);
     this.previews.pruneRemovedTabs(liveIds);
     this.browser.pruneRemovedTabs(liveIds);
     this.icons.prune(liveIds);
     this.phone.update(next.phone ?? null);
-    this.terminals.setSizes(next.workspaces.flatMap((ws) => ws.tabs));
+    this.terminals.setSizes(tabs);
+    // Somebody may have started a new shell on the other laptop.
+    for (const tab of tabs) {
+      if (tab.exited_code == null && ended.has(tab.id) && this.terminals.hasExited(tab.id)) this.terminals.markRestarted(tab.id);
+    }
     const activeWs = getActiveWorkspace(this.state);
     // Stop renaming what is gone or no longer listed.
     if (!activeWs?.tabs.some((t) => t.id === this.editingTabId)) this.editingTabId = null;
-    if (!next.workspaces.some((w) => w.id === this.editingWorkspaceId)) this.editingWorkspaceId = null;
+    if (!allWorkspaces(next).some((w) => w.id === this.editingWorkspaceId)) this.editingWorkspaceId = null;
     this.drawLists();
+    this.laptops.update(next.laptops ?? []);
 
     const activeTab = getActiveTab(activeWs);
+    this.showNote(activeWs, activeTab);
     if (activeWs && activeTab) {
       // Pages cover the interface, so hide them before anything else shows.
       if (activeTab.kind !== "browser") this.browser.hideAll();
@@ -207,7 +245,27 @@ export class TabmuxApp {
         this.previews.hideAll();
         void this.terminals.showTab(activeTab.id);
       }
+    } else {
+      // Everything in a workspace on another laptop can be something else than a terminal.
+      this.browser.hideAll();
+      this.previews.hideAll();
+      this.terminals.hideAll();
     }
+  }
+
+  /** Says why nothing happens in the terminal of another laptop. */
+  private showNote(ws: WorkspaceDto | null, tab: TabDto | null): void {
+    const laptop = ws && laptopOf(this.state, ws.id);
+    const isAway = laptop != null && isAwayFrom(laptop);
+    this.terminalHostEl.classList.toggle("away", isAway);
+    this.note.hidden = !laptop || (!isAway && tab !== null);
+    if (!laptop || this.note.hidden) return;
+    const [first, rest] = laptop.status === "asleep"
+      ? [`${laptop.name} is asleep.`, " Its agents pause until it wakes up."]
+      : isAway
+        ? [`tabmux is closed on ${laptop.name}.`, " Open it there to go on."]
+        : ["No terminals in here.", " Press + to open one."];
+    this.note.replaceChildren(h("b", {}, first), rest);
   }
 
   /** Marks of finished agents only go once the user can have seen them. */
@@ -251,6 +309,8 @@ export class TabmuxApp {
   /** Opens an empty browser tab, in the workspace's profile unless one is given.
    * The current tab's profile never applies. */
   private async openBrowserTab(ws: WorkspaceDto, profileId?: string): Promise<void> {
+    // Pages open on this laptop only.
+    if (isFar(ws.id)) return;
     try {
       const problem = await this.browser.problem();
       if (problem) {
@@ -334,142 +394,224 @@ export class TabmuxApp {
     // With the sidebar hidden, its button is all that can show a mark.
     this.root.querySelector<HTMLElement>("#btn-expand")!.dataset.mark = strongestMark(this.state) ?? "";
 
-    this.state.workspaces.forEach((ws, idx) => {
-      const isActive = activeWs?.id === ws.id;
-      const activeTab = getActiveTab(ws);
-      const item = document.createElement("div");
-      item.className = `ws-item${isActive ? " active" : ""}`;
+    let number = 0;
+    const list = (workspaces: WorkspaceDto[], laptop: LaptopDto | null) =>
+      this.workspaceListEl.append(...workspaces.map((ws) => this.workspaceItem(ws, ++number, activeWs, laptop)));
+    list(this.state.workspaces, null);
+    for (const laptop of this.state.laptops ?? []) {
+      if (["found", "asking", "too_old"].includes(laptop.status)) {
+        this.workspaceListEl.append(this.laptopToConnect(laptop));
+        continue;
+      }
+      this.workspaceListEl.append(this.laptopHeading(laptop, activeWs));
+      if (!this.folded.has(laptop.id)) list(laptop.workspaces, laptop);
+    }
+  }
 
-      if (this.editingWorkspaceId === ws.id) {
-        const input = document.createElement("input");
-        input.className = "inline-rename";
-        input.value = ws.name;
-        let committed = false;
-        const commit = () => {
-          if (committed || this.editingWorkspaceId !== ws.id) return;
-          committed = true;
-          const val = input.value.trim();
-          this.editingWorkspaceId = null;
-          if (val && val !== ws.name) {
-            void backend.renameWorkspace(ws.id, val);
-          } else {
-            this.drawLists();
-          }
-          this.focusContent();
-        };
-        input.addEventListener("keydown", (e) => {
-          e.stopPropagation();
-          if (e.key === "Enter") commit();
-          if (e.key === "Escape") {
-            committed = true;
-            this.editingWorkspaceId = null;
-            this.drawLists();
-            this.focusContent();
-          }
-        });
-        input.addEventListener("blur", commit);
-        item.appendChild(input);
-        requestAnimationFrame(() => {
-          input.focus();
-          input.select();
-        });
+  private laptopRow(id: string): HTMLElement | undefined {
+    return [...this.workspaceListEl.querySelectorAll<HTMLElement>("[data-laptop]")].find((row) => row.dataset.laptop === id);
+  }
+
+  private laptopToConnect(laptop: LaptopDto): HTMLElement {
+    const text = {
+      found: `Connect ${laptop.name}`,
+      asking: `Waiting for ${laptop.name}…`,
+      too_old: `Update tabmux on ${laptop.name}`,
+    }[laptop.status as "found" | "asking" | "too_old"];
+    const row = h("button", { class: "laptop-connect", "data-laptop": laptop.id }, laptopIcon(), h("span", {}, text));
+    row.addEventListener("click", () => {
+      if (laptop.status === "too_old") {
+        void backend.showMessage(`${laptop.name} has an older version of tabmux. Update it there, and then you can connect it here.`);
       } else {
-        const main = document.createElement("div");
-        main.className = "ws-content";
+        this.laptops.connect(laptop);
+      }
+    });
+    return row;
+  }
 
-        const top = document.createElement("div");
-        top.className = "ws-title-row";
+  /** The name of another laptop above its workspaces. */
+  private laptopHeading(laptop: LaptopDto, activeWs: WorkspaceDto | null): HTMLElement {
+    const isFolded = this.folded.has(laptop.id);
+    const isAway = isAwayFrom(laptop);
+    const holdsActive = isFolded && laptop.workspaces.some((ws) => ws.id === activeWs?.id);
+    const marks = isFolded && countMarks(laptop.workspaces.flatMap((ws) => attentionItems(this.state, ws)));
+    const status = { asleep: "asleep", closed: "closed", connecting: "connecting…" }[laptop.status as string];
+    const add = h("button", { class: "icon-btn", title: `New Workspace on ${laptop.name}`, "aria-label": `New Workspace on ${laptop.name}` }, "+");
+    add.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this.laptops.chooseFolder(laptop);
+    });
+    const row = h("div", {
+      class: `laptop${isFolded ? " folded" : ""}${isAway ? " away" : ""}${holdsActive ? " active" : ""}`,
+      "data-laptop": laptop.id,
+      title: `${isFolded ? "Show" : "Hide"} the workspaces on ${laptop.name}`,
+    }, icon("chevron", 2.6), h("b", {}, laptop.name), h("i", {}), status && h("small", {}, status), marks, !isAway && add);
+    row.addEventListener("click", () => {
+      if (!this.folded.delete(laptop.id)) this.folded.add(laptop.id);
+      saveFolded(this.folded);
+      this.drawLists();
+      this.focusContent();
+    });
+    row.addEventListener("contextmenu", (ev) => {
+      ev.preventDefault();
+      const disconnect = async () => {
+        const question = `Disconnect ${laptop.name}? The two laptops no longer see each other's terminals. What runs there goes on.`;
+        if (await backend.confirmMessage(question, "Disconnect")) await backend.forgetLaptop(laptop.id);
+      };
+      void showMenu([
+        ...(isAway ? [] : [{ text: "New Workspace…", action: () => this.laptops.chooseFolder(laptop) }, { item: "Separator" as const }]),
+        { text: `Disconnect ${laptop.name}…`, action: () => run(disconnect()) },
+      ]);
+    });
+    return row;
+  }
 
-        const title = document.createElement("span");
-        title.className = "ws-title";
-        title.textContent = ws.name;
-        top.appendChild(title);
+  /** `laptop` is the one it is on, if that is another one. */
+  private workspaceItem(ws: WorkspaceDto, number: number, activeWs: WorkspaceDto | null, laptop: LaptopDto | null): HTMLElement {
+    const isActive = activeWs?.id === ws.id;
+    const isAway = laptop !== null && isAwayFrom(laptop);
+    const activeTab = getActiveTab(ws);
+    const item = document.createElement("div");
+    item.className = `ws-item${isActive ? " active" : ""}${isAway ? " away" : ""}`;
 
-        const preferred = this.browser.profile(ws.browser_profile_id);
-        if (preferred?.color) top.appendChild(profileDot(preferred));
-
-        if (idx < 9) {
-          const badge = document.createElement("span");
-          badge.className = "ws-shortcut";
-          badge.textContent = `${idx + 1}`;
-          top.appendChild(badge);
+    if (this.editingWorkspaceId === ws.id) {
+      const input = document.createElement("input");
+      input.className = "inline-rename";
+      input.value = ws.name;
+      let committed = false;
+      const commit = () => {
+        if (committed || this.editingWorkspaceId !== ws.id) return;
+        committed = true;
+        const val = input.value.trim();
+        this.editingWorkspaceId = null;
+        if (val && val !== ws.name) {
+          run(backend.renameWorkspace(ws.id, val).finally(() => this.drawLists()));
+        } else {
+          this.drawLists();
         }
-
-        const sub = document.createElement("div");
-        sub.className = "ws-subtitle";
-        if (activeTab && isPreviewTab(activeTab)) {
-          const dot = document.createElement("span");
-          dot.className = `preview-dot ${activeTab.kind === "html" ? "html" : "md"}`;
-          dot.title = `${activeTab.kind === "html" ? "HTML" : "Markdown"} preview`;
-          sub.appendChild(dot);
-        } else if (activeTab) {
-          const icon = this.tabIcon(activeTab, "sidebar");
-          if (icon) sub.appendChild(icon);
+        this.focusContent();
+      };
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") commit();
+        if (e.key === "Escape") {
+          committed = true;
+          this.editingWorkspaceId = null;
+          this.drawLists();
+          this.focusContent();
         }
-        const subText = document.createElement("span");
-        subText.className = "ws-subtitle-text";
-        subText.textContent = getWorkspaceSubtitle(ws);
-        sub.appendChild(subText);
-        const marks = this.attention.marks(ws);
-        if (marks) sub.appendChild(marks);
+      });
+      input.addEventListener("blur", commit);
+      item.appendChild(input);
+      requestAnimationFrame(() => {
+        input.focus();
+        input.select();
+      });
+    } else {
+      const main = document.createElement("div");
+      main.className = "ws-content";
 
-        main.appendChild(top);
-        main.appendChild(sub);
+      const top = document.createElement("div");
+      top.className = "ws-title-row";
 
-        const closeBtn = document.createElement("button");
-        closeBtn.className = "item-close";
-        closeBtn.title = "Close Workspace";
-        closeBtn.textContent = "×";
-        closeBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          void backend.closeWorkspace(ws.id);
-        });
+      const title = document.createElement("span");
+      title.className = "ws-title";
+      title.textContent = ws.name;
+      top.appendChild(title);
 
-        const folderBtn = document.createElement("button");
-        folderBtn.className = "item-close workspace-folder";
-        folderBtn.title = ws.folder ? `Change workspace folder — ${ws.folder}` : "Set workspace folder";
-        folderBtn.setAttribute("aria-label", folderBtn.title);
-        folderBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M2 3h4l2 2h6v8H2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-        </svg>`;
-        folderBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          void this.chooseFolder(ws);
-        });
-        item.addEventListener("contextmenu", (e) => {
-          e.preventDefault();
-          void showMenu([
-            { text: "New Tab", action: () => void backend.createTab(ws.id) },
-            { text: "New Browser Tab", action: () => void this.openBrowserTab(ws) },
-            ...this.profileChoices(ws),
-            { item: "Separator" },
-            { text: ws.folder ? "Change Folder…" : "Set Folder…", action: () => void this.chooseFolder(ws) },
-            { text: "Rename Workspace", action: () => this.startRename({ workspaceId: ws.id }) },
-            { item: "Separator" },
-            { text: "Close Workspace", action: () => void backend.closeWorkspace(ws.id) },
-          ]);
-        });
+      const preferred = laptop ? null : this.browser.profile(ws.browser_profile_id);
+      if (preferred?.color) top.appendChild(profileDot(preferred));
 
-        item.appendChild(main);
-        item.appendChild(folderBtn);
-        item.appendChild(closeBtn);
-
-        item.addEventListener("click", () => {
-          if (activeWs?.id !== ws.id) {
-            void backend.selectWorkspace(ws.id);
-          } else {
-            this.focusContent();
-          }
-        });
-
-        item.addEventListener("dblclick", (e) => {
-          e.stopPropagation();
-          this.startRename({ workspaceId: ws.id });
-        });
+      if (number <= 9) {
+        const badge = document.createElement("span");
+        badge.className = "ws-shortcut";
+        badge.textContent = `${number}`;
+        top.appendChild(badge);
       }
 
-      this.workspaceListEl.appendChild(item);
-    });
+      const sub = document.createElement("div");
+      sub.className = "ws-subtitle";
+      if (activeTab && isPreviewTab(activeTab)) {
+        const dot = document.createElement("span");
+        dot.className = `preview-dot ${activeTab.kind === "html" ? "html" : "md"}`;
+        dot.title = `${activeTab.kind === "html" ? "HTML" : "Markdown"} preview`;
+        sub.appendChild(dot);
+      } else if (activeTab) {
+        const icon = this.tabIcon(activeTab, "sidebar");
+        if (icon) sub.appendChild(icon);
+      }
+      const subText = document.createElement("span");
+      subText.className = "ws-subtitle-text";
+      subText.textContent = getWorkspaceSubtitle(ws);
+      sub.appendChild(subText);
+      const marks = this.attention.marks(ws);
+      if (marks) sub.appendChild(marks);
+
+      main.appendChild(top);
+      main.appendChild(sub);
+
+      const closeBtn = document.createElement("button");
+      closeBtn.className = "item-close";
+      closeBtn.title = "Close Workspace";
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void backend.closeWorkspace(ws.id);
+      });
+
+      const folderBtn = document.createElement("button");
+      folderBtn.className = "item-close workspace-folder";
+      folderBtn.title = ws.folder ? `Change workspace folder — ${ws.folder}` : "Set workspace folder";
+      folderBtn.setAttribute("aria-label", folderBtn.title);
+      folderBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path d="M2 3h4l2 2h6v8H2Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+      </svg>`;
+      folderBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        void this.chooseFolder(ws);
+      });
+      item.addEventListener("contextmenu", (e) => {
+        e.preventDefault();
+        if (isAway) return;
+        if (laptop) {
+          void showMenu([
+            { text: `New Tab on ${laptop.name}`, action: () => run(backend.createTab(ws.id)) },
+            { text: "Rename Workspace", action: () => this.startRename({ workspaceId: ws.id }) },
+            { item: "Separator" },
+            { text: `Close Workspace on ${laptop.name}`, action: () => run(backend.closeWorkspace(ws.id)) },
+          ]);
+          return;
+        }
+        void showMenu([
+          { text: "New Tab", action: () => void backend.createTab(ws.id) },
+          { text: "New Browser Tab", action: () => void this.openBrowserTab(ws) },
+          ...this.profileChoices(ws),
+          { item: "Separator" },
+          { text: ws.folder ? "Change Folder…" : "Set Folder…", action: () => void this.chooseFolder(ws) },
+          { text: "Rename Workspace", action: () => this.startRename({ workspaceId: ws.id }) },
+          { item: "Separator" },
+          { text: "Close Workspace", action: () => void backend.closeWorkspace(ws.id) },
+        ]);
+      });
+
+      item.appendChild(main);
+      // On another laptop, its menu does the same, and names that laptop.
+      if (!laptop) item.append(folderBtn, closeBtn);
+
+      item.addEventListener("click", () => {
+        if (activeWs?.id !== ws.id) {
+          void backend.selectWorkspace(ws.id);
+        } else {
+          this.focusContent();
+        }
+      });
+
+      item.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        if (!isAway) this.startRename({ workspaceId: ws.id });
+      });
+    }
+    return item;
   }
 
   private renderTabs(): void {
@@ -477,12 +619,17 @@ export class TabmuxApp {
     const activeTab = getActiveTab(activeWs);
     this.tabListEl.innerHTML = "";
     if (!activeWs) return;
+    const laptop = laptopOf(this.state, activeWs.id);
+    const isAway = laptop !== null && isAwayFrom(laptop);
+    this.showWhere(laptop);
+    this.root.querySelector<HTMLElement>("#btn-new-browser")!.hidden = laptop !== null;
+    this.root.querySelector<HTMLElement>("#btn-new-tab")!.hidden = isAway;
     const marked = new Map(attentionItems(this.state, activeWs).map((i) => [i.tab.id, i.mark]));
 
     for (const tab of activeWs.tabs) {
       const isActive = activeTab?.id === tab.id;
       const el = document.createElement("div");
-      el.className = `tab-item${isActive ? " active" : ""}`;
+      el.className = `tab-item${isActive ? " active" : ""}${isAway ? " away" : ""}`;
 
       if (this.editingTabId === tab.id) {
         const input = document.createElement("input");
@@ -495,7 +642,7 @@ export class TabmuxApp {
           const val = input.value.trim();
           this.editingTabId = null;
           if (val && val !== tab.name) {
-            void backend.renameTab(tab.id, val);
+            run(backend.renameTab(tab.id, val).finally(() => this.drawLists()));
           } else {
             this.drawLists();
           }
@@ -552,9 +699,9 @@ export class TabmuxApp {
         closeBtn.textContent = "×";
         closeBtn.addEventListener("click", (e) => {
           e.stopPropagation();
-          void backend.closeTab(tab.id);
+          run(backend.closeTab(tab.id));
         });
-        el.appendChild(closeBtn);
+        if (!isAway) el.appendChild(closeBtn);
 
         el.addEventListener("click", () => {
           if (activeTab?.id !== tab.id) {
@@ -566,6 +713,7 @@ export class TabmuxApp {
 
         el.addEventListener("contextmenu", (e) => {
           e.preventDefault();
+          if (isAway) return;
           const url = tab.browser?.url;
           const items: MenuItems = [
             { text: "Rename Tab", action: () => this.startRename({ tabId: tab.id }) },
@@ -577,7 +725,7 @@ export class TabmuxApp {
                     await backend.writeClipboard(path);
                   } },
           ];
-          if (this.state.supports_session_binding && !isPreviewTab(tab) && !tab.browser &&
+          if (this.state.supports_session_binding && !laptop && !isPreviewTab(tab) && !tab.browser &&
               tab.exited_code == null && !this.terminals.hasExited(tab.id)) {
             items.push({
               text: "Save Chat ID from Clipboard",
@@ -592,23 +740,31 @@ export class TabmuxApp {
             });
           }
           if (tab.exited_code != null || this.terminals.hasExited(tab.id)) {
-            items.push({ text: "Restart Shell", action: async () => {
-              await backend.restartTab(tab.id);
-              this.terminals.markRestarted(tab.id);
-            } });
+            items.push({ text: "Restart Shell", action: () =>
+              run(backend.restartTab(tab.id).then(() => this.terminals.markRestarted(tab.id))) });
           }
-          items.push({ item: "Separator" }, { text: "Close Tab", action: () => void backend.closeTab(tab.id) });
+          items.push({ item: "Separator" }, { text: laptop ? `Close Tab on ${laptop.name}` : "Close Tab", action: () => run(backend.closeTab(tab.id)) });
           void showMenu(items);
         });
 
         el.addEventListener("dblclick", (e) => {
           e.stopPropagation();
-          this.startRename({ tabId: tab.id });
+          if (!isAway) this.startRename({ tabId: tab.id });
         });
       }
 
       this.tabListEl.appendChild(el);
     }
+  }
+
+  /** Names the laptop these tabs are on, so that nobody types on the wrong one. */
+  private showWhere(laptop: LaptopDto | null): void {
+    const where = this.root.querySelector<HTMLElement>("#where")!;
+    where.hidden = !laptop;
+    if (!laptop) return;
+    where.title = `These tabs run on ${laptop.name}`;
+    where.classList.toggle("away", isAwayFrom(laptop));
+    where.replaceChildren(laptopIcon(), laptop.name);
   }
 
   /** The logo of a terminal's agent, or the icon of a browser tab's site. */
@@ -654,6 +810,7 @@ export class TabmuxApp {
     this.sidebarCollapsed = !this.sidebarCollapsed;
     this.sidebarEl.classList.toggle("collapsed", this.sidebarCollapsed);
     this.attention.close();
+    this.laptops.close();
     this.phone.place();
     this.root
       .querySelector("#btn-expand")
@@ -674,7 +831,7 @@ export class TabmuxApp {
     });
     this.root.querySelector("#btn-new-tab")?.addEventListener("click", () => {
       const ws = getActiveWorkspace(this.state);
-      if (ws) void backend.createTab(ws.id);
+      if (ws) run(backend.createTab(ws.id));
     });
     const globe = this.root.querySelector<HTMLElement>("#btn-new-browser")!;
     globe.addEventListener("click", () => {
@@ -713,10 +870,10 @@ export class TabmuxApp {
     const tab = getActiveTab(ws);
     switch (action) {
       case "new-tab":
-        if (ws) void backend.createTab(ws.id);
+        if (ws) run(backend.createTab(ws.id));
         return true;
       case "close-tab":
-        if (tab) void backend.closeTab(tab.id);
+        if (tab) run(backend.closeTab(tab.id));
         return true;
       case "new-workspace":
         void this.chooseFolder();
@@ -740,7 +897,7 @@ export class TabmuxApp {
         return true;
       case "next-workspace":
       case "prev-workspace": {
-        const id = getAdjacentWorkspaceId(this.state, action === "next-workspace" ? 1 : -1);
+        const id = getAdjacentWorkspaceId(this.state, action === "next-workspace" ? 1 : -1, this.folded);
         if (id) void backend.selectWorkspace(id);
         return true;
       }
@@ -763,11 +920,36 @@ export class TabmuxApp {
         else this.terminals.adjustFontSize("reset");
         return true;
       default: {
-        const target = this.state.workspaces[Number(action.slice("workspace-".length)) - 1];
+        const target = allWorkspaces(this.state, this.folded)[Number(action.slice("workspace-".length)) - 1];
         if (target) void backend.selectWorkspace(target.id);
         return Boolean(target);
       }
     }
+  }
+}
+
+/** Whether nothing can be done there at the moment. */
+function isAwayFrom(laptop: LaptopDto): boolean {
+  return laptop.status !== "open";
+}
+
+function laptopIcon(): SVGSVGElement {
+  return icon("laptop", 2);
+}
+
+function loadFolded(): string[] {
+  try {
+    return JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveFolded(folded: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(FOLDED_KEY, JSON.stringify([...folded]));
+  } catch {
+    // Not remembered then.
   }
 }
 

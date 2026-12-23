@@ -13,7 +13,7 @@ use tabmux_protocol::{Attention, ServerEvent, SizeChange, TermSize};
 use tokio::sync::{broadcast, Notify};
 
 /// How much of the history phones get. Theirs is a slower connection.
-const PICTURE_HISTORY: usize = 96 * 1024;
+pub const PICTURE_HISTORY: usize = 96 * 1024;
 
 const ALT_ENTER_SEQS: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
 const ALT_EXIT_SEQS: &[&[u8]] = &[b"\x1b[?1049l", b"\x1b[?1047l", b"\x1b[?47l"];
@@ -136,10 +136,11 @@ impl TerminalState {
         self.normal_history.resize(TermSize { cols, rows });
     }
 
-    /// The end of the history and the current screen, in the sizes they were drawn for.
-    pub fn picture(&self) -> Vec<Part> {
-        let mut parts = self.normal_history.parts(PICTURE_HISTORY);
-        if self.normal_history.len() <= PICTURE_HISTORY {
+    /// The current screen and up to `history` bytes from before, in the sizes they were
+    /// drawn for.
+    pub fn picture(&self, history: usize) -> Vec<Part> {
+        let mut parts = self.normal_history.parts(history);
+        if self.normal_history.len() <= history {
             parts[0]
                 .bytes
                 .splice(..0, self.restored_prefix.iter().copied());
@@ -427,9 +428,10 @@ impl PtySession {
     pub fn follow(
         &self,
         events: &broadcast::Sender<ServerEvent>,
+        history: usize,
     ) -> (Vec<Part>, broadcast::Receiver<ServerEvent>) {
         let state = self.state.lock();
-        let picture = state.as_ref().map(|s| s.picture());
+        let picture = state.as_ref().map(|s| s.picture(history));
         (picture.unwrap_or_default(), events.subscribe())
     }
 

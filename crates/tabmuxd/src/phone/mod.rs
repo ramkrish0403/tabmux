@@ -4,12 +4,14 @@ mod awake;
 mod connection;
 mod desk;
 mod http;
-mod new_tab;
+pub(crate) mod messages;
+pub(crate) mod new_tab;
 mod page;
 mod tailscale;
 
 use crate::manager::SessionManager;
 use desk::Desk;
+pub(crate) use desk::Key;
 use http::Request;
 use new_tab::NewTab;
 use std::collections::{HashMap, VecDeque};
@@ -19,9 +21,10 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
+pub(crate) use tailscale::Other;
 use tailscale::{Me, Peer};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
-use tokio::sync::{Mutex, Notify, Semaphore};
+use tokio::sync::{watch, Mutex, Notify, Semaphore};
 use tokio::task::AbortHandle;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
@@ -29,11 +32,14 @@ pub use tailscale::Tailscale;
 
 /// Tailscale can be switched on and off at any time.
 const LOOK_AGAIN: Duration = Duration::from_secs(15);
+/// Where the user's other laptops connect. Older versions have nothing there.
+pub(crate) const LAPTOP_PATH: &str = "/laptop";
 /// How long an address belongs to the same device for sure.
 const REMEMBER_PEER: Duration = Duration::from_secs(20);
 /// A page only sends the messages again that were not confirmed yet.
 const REMEMBERED_MESSAGES: usize = 200;
-const MAX_CONNECTIONS: usize = 64;
+/// A laptop has one for each terminal it shows.
+const MAX_CONNECTIONS: usize = 256;
 /// More would only pile up on a slow connection, and arrive late.
 const SEND_BUFFER: u32 = 128 * 1024;
 /// Agents take text and Enter that arrive together for pasted text.
@@ -45,6 +51,15 @@ fn is_from_a_laptop(request: &Request, me: &Me) -> bool {
         || request.origin().is_some_and(|(host, port)| {
             port == request.port() && me.others.iter().any(|o| o.answers_to(host))
         })
+}
+
+/// What `laptops` has to know to connect to the others.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Network {
+    pub port: u16,
+    /// None while Tailscale does not say.
+    pub others: Option<Vec<Other>>,
+    pub keys: Vec<Key>,
 }
 
 pub struct Phone {
@@ -60,6 +75,7 @@ pub struct Phone {
     /// The last messages by ID, newest first, and what became of them. Locked while
     /// typing, so that messages do not mix.
     done: Mutex<VecDeque<(String, Outcome)>>,
+    network: watch::Sender<Network>,
 }
 
 impl Phone {
@@ -78,6 +94,7 @@ impl Phone {
             changed: Notify::new(),
             connections: AtomicU64::new(1),
             done: Default::default(),
+            network: Default::default(),
         });
         tokio::spawn(Arc::clone(&phone).stay_reachable());
         tokio::spawn(Arc::clone(&phone).stay_awake());
@@ -88,11 +105,66 @@ impl Phone {
         self.desk.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Shows the current state in the interface.
+    /// Shows the current state in the interface, and tells `laptops`.
     async fn publish(&self) {
         let mut manager = self.manager.lock().await;
-        let state = self.desk().state();
+        let (state, network) = {
+            let desk = self.desk();
+            let others = match (&desk.me, desk.settings.enabled) {
+                (Some(me), true) => Some(me.others.clone()),
+                (None, true) => None,
+                (_, false) => Some(Vec::new()),
+            };
+            let network = Network {
+                port: desk.settings.port,
+                others,
+                keys: desk.keys().to_vec(),
+            };
+            (desk.state(), network)
+        };
         manager.set_phone(state);
+        self.network.send_if_modified(|now| {
+            let changed = *now != network;
+            *now = network;
+            changed
+        });
+    }
+
+    pub(crate) fn network(&self) -> watch::Receiver<Network> {
+        self.network.subscribe()
+    }
+
+    /// Another laptop lets this one in with this token.
+    pub(crate) async fn keep_key(&self, node: &str, token: String) {
+        let kept = self.change(|desk| {
+            desk.keep_key(node, token);
+            Ok(())
+        });
+        if let Err(e) = kept.await {
+            tracing::warn!("{e}");
+        }
+    }
+
+    /// Lets another laptop in, and returns the token for it.
+    pub(crate) async fn share_with(&self, other: &Other) -> String {
+        let mut token = String::new();
+        let shared = self.change(|desk| {
+            token = desk.share_with(&other.id, other.short_name());
+            Ok(())
+        });
+        if let Err(e) = shared.await {
+            tracing::warn!("{e}");
+        }
+        token
+    }
+
+    /// Ends it for both directions. The other laptop notices when it is refused.
+    pub(crate) async fn forget_laptop(&self, node: &str) -> Result<(), String> {
+        self.change(|desk| {
+            desk.forget_laptop(node);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn set(&self, enabled: Option<bool>, keep_awake: Option<bool>) -> Result<(), String> {
@@ -261,11 +333,16 @@ impl Phone {
             Err(reason) => return refuse(&mut stream, "403 Forbidden", &reason).await,
         };
         match (request.method.as_str(), request.path.as_str()) {
-            ("GET", "/ws") => {
+            ("GET", path @ ("/ws" | LAPTOP_PATH)) => {
+                let is_laptop = path == LAPTOP_PATH;
                 let key = request.header("sec-websocket-key");
                 let version = request.header("sec-websocket-version");
-                let (Some(key), Some("13"), true) = (key, version, is_from_a_laptop(&request, &me))
-                else {
+                let may_come = match is_laptop {
+                    // Browsers always say which page asks, and no page has to go here.
+                    true => !request.has("origin"),
+                    false => is_from_a_laptop(&request, &me),
+                };
+                let (Some(key), Some("13"), true) = (key, version, may_come) else {
                     return refuse(&mut stream, "403 Forbidden", "Only this page may connect.")
                         .await;
                 };
@@ -276,7 +353,7 @@ impl Phone {
                     ("Sec-WebSocket-Accept", accept.as_str()),
                 ];
                 http::respond(&mut stream, "101 Switching Protocols", &headers, &[]).await?;
-                connection::run(self, stream, peer, me.short_name()).await;
+                connection::run(self, stream, peer, me.short_name(), is_laptop).await;
                 Ok(())
             }
             ("GET", path) => page::send(&mut stream, path, &request, &me).await,
@@ -356,7 +433,30 @@ impl Phone {
             Task::Open(new) => self.open_tab(new).await.map(Done::Opened),
             Task::Close { tab_id } => {
                 self.manager.lock().await.close_for_phone(&tab_id);
-                Ok(Done::Closed)
+                Ok(Done::Changed)
+            }
+            Task::CloseWorkspace { workspace_id } => {
+                let mut manager = self.manager.lock().await;
+                manager.close_workspace_for_laptop(&workspace_id);
+                Ok(Done::Changed)
+            }
+            Task::Rename {
+                tab_id,
+                workspace_id,
+                name,
+            } => {
+                let mut manager = self.manager.lock().await;
+                match (tab_id, workspace_id) {
+                    (Some(id), _) => manager.rename_tab(&id, name)?,
+                    (None, Some(id)) => manager.rename_workspace(&id, name)?,
+                    (None, None) => return Err("There is nothing to rename.".into()),
+                }
+                let _ = manager.save_session();
+                Ok(Done::Changed)
+            }
+            Task::Restart { tab_id } => {
+                self.manager.lock().await.restart_tab(&tab_id)?;
+                Ok(Done::Changed)
             }
         }
     }
@@ -386,6 +486,17 @@ enum Task {
     Close {
         tab_id: String,
     },
+    CloseWorkspace {
+        workspace_id: String,
+    },
+    Rename {
+        tab_id: Option<String>,
+        workspace_id: Option<String>,
+        name: String,
+    },
+    Restart {
+        tab_id: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -393,7 +504,8 @@ enum Done {
     Typed,
     /// The ID of the new tab.
     Opened(String),
-    Closed,
+    /// Something in the list.
+    Changed,
 }
 
 type Outcome = Result<Done, String>;

@@ -1,12 +1,19 @@
-//! Terminals that are shown on phones too.
+//! Terminals that are shown on other devices too: on phones, and on the user's other
+//! laptops.
 use super::SessionManager;
-use crate::history::Part;
+use crate::history::{Part, CAP};
+use crate::pty::PICTURE_HISTORY;
 use std::path::Path;
 use tabmux_protocol::{PhoneState, ServerEvent, TermSize};
 use tokio::sync::broadcast;
 
 /// Below this, programs draw nothing useful.
 const SMALLEST: TermSize = TermSize { cols: 20, rows: 8 };
+/// Far more than any screen shows.
+const LARGEST: TermSize = TermSize {
+    cols: 1000,
+    rows: 500,
+};
 
 /// Where the user looks on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,12 +24,21 @@ pub(super) enum Focus {
     Off,
 }
 
-/// The phones that show a terminal, by the number of their connection.
+/// A device that shows a terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Device {
+    /// The number of its connection.
+    pub connection: u64,
+    pub is_laptop: bool,
+}
+
+/// The devices that show a terminal.
 #[derive(Default)]
 pub(super) struct Phones {
+    /// Those that have it on their screen, by the number of their connection.
     viewers: Vec<u64>,
     /// The one that decides the size, if it was used last.
-    holder: Option<(u64, TermSize)>,
+    holder: Option<(Device, TermSize)>,
 }
 
 impl Phones {
@@ -32,6 +48,10 @@ impl Phones {
 
     pub fn size(&self) -> Option<TermSize> {
         self.holder.map(|(_, size)| size)
+    }
+
+    pub fn holder(&self) -> Option<Device> {
+        self.holder.map(|(device, _)| device)
     }
 }
 
@@ -54,6 +74,11 @@ pub struct OpenedTab {
 impl SessionManager {
     pub fn events(&self) -> broadcast::Receiver<ServerEvent> {
         self.events.subscribe()
+    }
+
+    /// For what happens in terminals of other laptops.
+    pub fn event_sender(&self) -> broadcast::Sender<ServerEvent> {
+        self.events.clone()
     }
 
     /// The folders of all workspaces that have one.
@@ -91,38 +116,59 @@ impl SessionManager {
         }
     }
 
-    /// Shows a terminal on a phone, in the size it has.
-    pub fn view_tab(&mut self, tab_id: &str, connection: u64) -> Result<OpenedTab, String> {
+    /// Closes a workspace for another laptop.
+    pub fn close_workspace_for_laptop(&mut self, workspace_id: &str) {
+        if self.close_workspace(workspace_id).is_ok() {
+            let _ = self.save_session();
+        }
+    }
+
+    /// Shows a terminal on a device, in the size it has.
+    pub fn view_tab(
+        &mut self,
+        tab_id: &str,
+        device: Device,
+        looking: bool,
+    ) -> Result<OpenedTab, String> {
         let events = self.events.clone();
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or("This tab was closed on the laptop.")?;
         let pty = tab.pty.as_ref().ok_or("This tab has no terminal.")?;
-        let (picture, events) = pty.follow(&events);
-        if !tab.phones.viewers.contains(&connection) {
-            tab.phones.viewers.push(connection);
-        }
+        let history = if device.is_laptop {
+            CAP
+        } else {
+            PICTURE_HISTORY
+        };
+        let (picture, events) = pty.follow(&events, history);
+        self.look_at(tab_id, device.connection, looking);
         self.emit_state();
         Ok(OpenedTab { picture, events })
     }
 
-    /// Lets a phone decide the size, within the one on this computer.
+    /// Lets a device decide the size. A phone stays within the one on this computer.
     pub fn hold_tab(
         &mut self,
         tab_id: &str,
-        connection: u64,
+        device: Device,
         wanted: TermSize,
     ) -> Result<(), String> {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or("This tab was closed on the laptop.")?;
-        let here = tab.size_here;
+        let most = if device.is_laptop {
+            LARGEST
+        } else {
+            tab.size_here
+        };
         let size = TermSize {
-            cols: wanted.cols.max(SMALLEST.cols).min(here.cols),
-            rows: wanted.rows.max(SMALLEST.rows).min(here.rows),
+            cols: wanted.cols.max(SMALLEST.cols).min(most.cols),
+            rows: wanted.rows.max(SMALLEST.rows).min(most.rows),
         };
         let before = tab.size();
-        tab.phones.holder = Some((connection, size));
+        if tab.phones.holder.replace((device, size)) == Some((device, size)) {
+            return Ok(());
+        }
         self.emit_state();
         if size == before {
             return Ok(());
@@ -130,20 +176,40 @@ impl SessionManager {
         self.apply_size(tab_id)
     }
 
-    /// The phone's screen went dark, but it may be back in a moment.
-    pub fn look_away(&mut self, tab_id: &str, connection: u64) {
-        if let Some(tab) = self.find_tab_mut(tab_id) {
-            tab.phones.viewers.retain(|c| *c != connection);
-        }
-    }
-
-    /// A phone no longer shows the terminal.
-    pub fn leave_tab(&mut self, tab_id: &str, connection: u64) {
-        self.look_away(tab_id, connection);
+    /// Whether a device has the terminal on its screen. It may be back in a moment, so
+    /// this does not change the size.
+    pub fn look_at(&mut self, tab_id: &str, connection: u64, on: bool) {
         let Some(tab) = self.find_tab_mut(tab_id) else {
             return;
         };
-        if tab.phones.holder.is_some_and(|(c, _)| c == connection) {
+        let viewers = &mut tab.phones.viewers;
+        let before = viewers.len();
+        viewers.retain(|c| *c != connection);
+        if on {
+            viewers.push(connection);
+        }
+        // Somebody sees the result of an agent now.
+        if viewers.len() > before {
+            self.emit_state();
+        }
+    }
+
+    pub fn is_looked_at(&mut self, tab_id: &str, connection: u64) -> bool {
+        let tab = self.find_tab_mut(tab_id);
+        tab.is_some_and(|t| t.phones.viewers.contains(&connection))
+    }
+
+    /// A device no longer shows the terminal.
+    pub fn leave_tab(&mut self, tab_id: &str, connection: u64) {
+        self.look_at(tab_id, connection, false);
+        let Some(tab) = self.find_tab_mut(tab_id) else {
+            return;
+        };
+        if tab
+            .phones
+            .holder()
+            .is_some_and(|d| d.connection == connection)
+        {
             let _ = self.use_tab_here(tab_id);
         }
     }

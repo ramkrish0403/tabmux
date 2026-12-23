@@ -119,7 +119,7 @@ impl SessionManager {
             }
         };
         ws.active_tab_id = Some(dto.id.clone());
-        self.active_workspace_id = Some(ws_id.clone());
+        self.select_own(&ws_id);
         self.emit_state();
         Ok((ws_id, dto))
     }

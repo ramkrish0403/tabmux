@@ -46,7 +46,7 @@ export interface PhoneState {
   problem?: string | null;
   /** What helps: a command for a terminal, or a website. */
   fix?: { run: string } | { open: string } | null;
-  devices: { id: string; name: string; connected: boolean }[];
+  devices: { id: string; name: string; connected: boolean; laptop?: boolean }[];
   requests: PhoneRequest[];
 }
 
@@ -55,6 +55,26 @@ export interface PhoneRequest {
   id: string;
   name: string;
   code: string;
+  /** It is a laptop, and the permission counts for both directions. */
+  laptop?: boolean;
+}
+
+/** Another laptop of the user that runs tabmux. */
+export interface LaptopDto {
+  id: string;
+  name: string;
+  status: "found" | "asking" | "too_old" | "connecting" | "open" | "asleep" | "closed";
+  /** The number both show while the user has to allow it there. */
+  code?: string | null;
+  workspaces: WorkspaceDto[];
+}
+
+/** A folder of another laptop. */
+export interface FolderDto {
+  path: string;
+  label: string;
+  parent?: string | null;
+  folders: string[];
 }
 
 export interface TabDto {
@@ -68,8 +88,10 @@ export interface TabDto {
   browser?: BrowserTab | null;
   attention?: Attention | null;
   size?: TermSize | null;
-  /** A phone decides the size at the moment. */
+  /** Another device decides the size at the moment. */
   on_phone?: boolean;
+  /** That device is a laptop. It also answers the questions of programs. */
+  on_laptop?: boolean;
 }
 
 export interface ResolvedPreview {
@@ -105,6 +127,8 @@ export interface StateSnapshot {
   supports_browser_tabs?: boolean;
   /** Missing with a daemon from before the phone page. */
   phone?: PhoneState | null;
+  /** Missing with a daemon that cannot connect to them. */
+  laptops?: LaptopDto[] | null;
   active_workspace_id?: string | null;
   workspaces: WorkspaceDto[];
 }
@@ -112,4 +136,6 @@ export interface StateSnapshot {
 export type ServerEvent =
   | { type: "state_changed"; state: StateSnapshot }
   | { type: "tab_output"; tab_id: string; data: number[] }
-  | { type: "tab_exited"; tab_id: string; code: number };
+  | { type: "tab_exited"; tab_id: string; code: number }
+  /** A terminal of another laptop starts over. */
+  | ({ type: "tab_picture"; tab_id: string } & TabSnapshot);

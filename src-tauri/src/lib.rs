@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use tabmux_protocol::{
-    ClientRequest, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto, TabKind,
+    ClientRequest, FolderDto, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto, TabKind,
     WorkspaceDto,
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
@@ -93,6 +93,13 @@ async fn tab_cwd(
         ResponsePayload::State { state } => state
             .workspaces
             .into_iter()
+            .chain(
+                state
+                    .laptops
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|l| l.workspaces),
+            )
             .flat_map(|ws| ws.tabs)
             .find(|tab| tab.id == tab_id)
             .map(|tab| tab.cwd)
@@ -192,12 +199,15 @@ async fn create_workspace(
     state: State<'_, AppState>,
     name: Option<String>,
     cwd: Option<String>,
+    laptop_id: Option<String>,
 ) -> Result<WorkspaceDto, String> {
     let client = state.client(&app).await?;
-    match client
-        .request(ClientRequest::CreateWorkspace { name, cwd })
-        .await?
-    {
+    let request = ClientRequest::CreateWorkspace {
+        name,
+        cwd,
+        laptop_id,
+    };
+    match client.request(request).await? {
         ResponsePayload::WorkspaceCreated { workspace } => Ok(workspace),
         ResponsePayload::Error { message } => Err(message),
         _ => Err("unexpected daemon response".into()),
@@ -512,6 +522,55 @@ async fn answer_phone(
 }
 
 #[tauri::command]
+async fn connect_laptop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    laptop_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::ConnectLaptop { laptop_id };
+    expect_ok(client.request(request).await?)
+}
+
+#[tauri::command]
+async fn stop_connecting(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    laptop_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::StopConnecting { laptop_id };
+    expect_ok(client.request(request).await?)
+}
+
+#[tauri::command]
+async fn forget_laptop(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    laptop_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::ForgetLaptop { laptop_id };
+    expect_ok(client.request(request).await?)
+}
+
+#[tauri::command]
+async fn list_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    laptop_id: String,
+    path: Option<String>,
+) -> Result<FolderDto, String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::ListFolder { laptop_id, path };
+    match client.request(request).await? {
+        ResponsePayload::Folder { folder } => Ok(folder),
+        ResponsePayload::Error { message } => Err(message),
+        _ => Err("unexpected daemon response".into()),
+    }
+}
+
+#[tauri::command]
 async fn forget_phone(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -738,6 +797,10 @@ pub fn run() {
             set_phone,
             answer_phone,
             forget_phone,
+            connect_laptop,
+            stop_connecting,
+            forget_laptop,
+            list_folder,
             read_clipboard,
             write_clipboard,
             restart_ui,

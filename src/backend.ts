@@ -1,6 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   BrowserProfile,
+  FolderDto,
   PreviewFileContent,
   ResolvedPreview,
   ServerEvent,
@@ -44,10 +45,12 @@ export const backend = {
     return invoke("set_workspace_folder", { workspaceId, folder });
   },
 
-  createWorkspace(name?: string, cwd?: string): Promise<WorkspaceDto> {
+  /** On another laptop if one is given. */
+  createWorkspace(name?: string, cwd?: string, laptopId?: string): Promise<WorkspaceDto> {
     return invoke<WorkspaceDto>("create_workspace", {
       name: name ?? null,
       cwd: cwd ?? null,
+      laptopId: laptopId ?? null,
     });
   },
 
@@ -231,6 +234,27 @@ export const backend = {
     return invoke("forget_phone", { deviceId });
   },
 
+  // The daemon has to list other laptops for these.
+
+  /** Asks another laptop to be allowed there. */
+  connectLaptop(laptopId: string): Promise<void> {
+    return invoke("connect_laptop", { laptopId });
+  },
+
+  stopConnecting(laptopId: string): Promise<void> {
+    return invoke("stop_connecting", { laptopId });
+  },
+
+  /** Ends it in both directions. */
+  forgetLaptop(laptopId: string): Promise<void> {
+    return invoke("forget_laptop", { laptopId });
+  },
+
+  /** That laptop chooses the folder if no path is given. */
+  listFolder(laptopId: string, path: string | null): Promise<FolderDto> {
+    return invoke("list_folder", { laptopId, path });
+  },
+
   tabCwd(tabId: string): Promise<string> {
     return invoke("tab_cwd", { tabId });
   },
@@ -251,3 +275,8 @@ export const backend = {
     return invoke<void>("full_quit");
   },
 };
+
+/** For what the user starts and does not have to wait for. Says so if it fails. */
+export function run(action: Promise<unknown>): void {
+  action.catch((err) => void backend.showMessage(String(err)));
+}

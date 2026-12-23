@@ -493,6 +493,7 @@ async fn requests_reach_the_manager_over_the_socket() {
             ask(ClientRequest::CreateWorkspace {
                 name: None,
                 cwd: None,
+                laptop_id: None,
             })
             .await;
         }

@@ -20,6 +20,7 @@ pub struct Settings {
     pub keep_awake: bool,
     pub port: u16,
     devices: Vec<Device>,
+    keys: Vec<Key>,
 }
 
 impl Default for Settings {
@@ -29,6 +30,7 @@ impl Default for Settings {
             keep_awake: false,
             port: DEFAULT_PORT,
             devices: Vec::new(),
+            keys: Vec::new(),
         }
     }
 }
@@ -41,6 +43,17 @@ struct Device {
     /// The device in the Tailscale network that the token works from.
     node: String,
     token_hash: String,
+    /// It uses the terminals in its own sidebar, and lets this one do the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    laptop: bool,
+}
+
+/// What another laptop gave this one, to be let in there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Key {
+    /// That laptop in the Tailscale network.
+    pub node: String,
+    pub token: String,
 }
 
 /// A page that waits to be allowed. It gets a token, or nothing.
@@ -53,6 +66,7 @@ struct Waiting {
 struct Connected {
     connection: u64,
     device: String,
+    is_laptop: bool,
     end: Arc<Notify>,
 }
 
@@ -92,6 +106,7 @@ impl Desk {
             id: device.id.clone(),
             name: device.name.clone(),
             connected: self.connected.iter().any(|c| c.device == device.id),
+            laptop: device.laptop,
         });
         PhoneState {
             enabled: self.settings.enabled,
@@ -119,18 +134,24 @@ impl Desk {
     }
 
     /// The allowed device that has this token.
-    pub fn device(&self, token: &str, peer: &Peer) -> Option<String> {
+    pub fn device(&self, token: &str, peer: &Peer, laptop: bool) -> Option<String> {
         let hash = hash(token);
         let mut devices = self.settings.devices.iter();
-        let device = devices.find(|d| d.token_hash == hash && d.node == peer.node)?;
+        let device =
+            devices.find(|d| d.token_hash == hash && d.node == peer.node && d.laptop == laptop)?;
         Some(device.id.clone())
     }
 
     /// Asks the user to allow a device. The answer never comes if they refuse.
-    pub fn request(&mut self, peer: &Peer) -> Option<(String, oneshot::Receiver<String>)> {
+    pub fn request(
+        &mut self,
+        peer: &Peer,
+        laptop: bool,
+    ) -> Option<(String, oneshot::Receiver<String>)> {
         // A page that was reloaded asks again.
-        self.waiting
-            .retain(|w| w.node != peer.node && !w.answer.is_closed());
+        self.waiting.retain(|w| {
+            (&w.node, w.request.laptop) != (&peer.node, laptop) && !w.answer.is_closed()
+        });
         if self.waiting.len() >= MAX_REQUESTS {
             return None;
         }
@@ -142,6 +163,7 @@ impl Desk {
                 id: Uuid::new_v4().to_string(),
                 name: peer.name.clone(),
                 code: code.clone(),
+                laptop,
             },
             node: peer.node.clone(),
             answer,
@@ -158,29 +180,73 @@ impl Desk {
         let mut waiting = self.waiting.iter();
         let at = waiting
             .position(|w| w.request.id == request_id)
-            .ok_or("This phone is no longer asking.")?;
+            .ok_or("This device is no longer asking.")?;
         let waiting = self.waiting.remove(at);
         if allow {
-            let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-            let device = Device {
-                id: Uuid::new_v4().to_string(),
-                name: waiting.request.name,
-                node: waiting.node,
-                token_hash: hash(&token),
-            };
+            let token = new_token();
             waiting
                 .answer
-                .send(token)
-                .map_err(|_| "This phone is no longer asking.")?;
-            self.settings.devices.push(device);
+                .send(token.clone())
+                .map_err(|_| "This device is no longer asking.")?;
+            let PhoneRequest { name, laptop, .. } = waiting.request;
+            self.let_in(waiting.node, name, &token, laptop);
         }
         Ok(())
     }
 
-    /// Takes the permission back.
+    fn let_in(&mut self, node: String, name: String, token: &str, laptop: bool) {
+        if laptop {
+            // It has a new token now, and does not need two.
+            self.forget_devices(|d| d.laptop && d.node == node);
+        }
+        self.settings.devices.push(Device {
+            id: Uuid::new_v4().to_string(),
+            name,
+            node,
+            token_hash: hash(token),
+            laptop,
+        });
+    }
+
+    /// Takes the permission back. For a laptop that counts in both directions.
     pub fn forget(&mut self, device_id: &str) {
-        self.settings.devices.retain(|d| d.id != device_id);
-        self.disconnect(|c| c.device == device_id);
+        let mut devices = self.settings.devices.iter();
+        let laptop = devices.find(|d| d.id == device_id && d.laptop);
+        match laptop.map(|d| d.node.clone()) {
+            Some(node) => self.forget_laptop(&node),
+            None => self.forget_devices(|d| d.id == device_id),
+        }
+    }
+
+    /// Lets another laptop in without asking, because the user connected them. Returns
+    /// the token for it.
+    pub fn share_with(&mut self, node: &str, name: &str) -> String {
+        let token = new_token();
+        self.let_in(node.into(), name.into(), &token, true);
+        token
+    }
+
+    pub fn keep_key(&mut self, node: &str, token: String) {
+        self.settings.keys.retain(|k| k.node != node);
+        let node = node.into();
+        self.settings.keys.push(Key { node, token });
+    }
+
+    pub fn keys(&self) -> &[Key] {
+        &self.settings.keys
+    }
+
+    pub fn forget_laptop(&mut self, node: &str) {
+        self.settings.keys.retain(|k| k.node != node);
+        self.forget_devices(|d| d.laptop && d.node == node);
+    }
+
+    fn forget_devices(&mut self, which: impl Fn(&Device) -> bool) {
+        let (gone, stay) = std::mem::take(&mut self.settings.devices)
+            .into_iter()
+            .partition::<Vec<_>, _>(which);
+        self.settings.devices = stay;
+        self.disconnect(|c| gone.iter().any(|d| d.id == c.device));
     }
 
     pub fn close_all(&mut self) {
@@ -197,13 +263,16 @@ impl Desk {
     /// Notes a connection. The answer says when it has to end.
     pub fn arrived(&mut self, connection: u64, device: String) -> Arc<Notify> {
         let end = Arc::new(Notify::new());
+        let known = self.settings.devices.iter().find(|d| d.id == device);
         // The device may have been forgotten since it was recognised.
-        if !self.settings.devices.iter().any(|d| d.id == device) {
+        if known.is_none() {
             end.notify_one();
         }
+        let is_laptop = known.is_some_and(|d| d.laptop);
         self.connected.push(Connected {
             connection,
             device,
+            is_laptop,
             end: Arc::clone(&end),
         });
         end
@@ -213,9 +282,14 @@ impl Desk {
         self.connected.retain(|c| c.connection != connection);
     }
 
+    /// Whether somebody looks at the page. Laptops are always connected.
     pub fn anyone_connected(&self) -> bool {
-        !self.connected.is_empty()
+        self.connected.iter().any(|c| !c.is_laptop)
     }
+}
+
+fn new_token() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
 fn hash(token: &str) -> String {

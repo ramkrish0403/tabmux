@@ -15,9 +15,10 @@ use tokio::sync::{broadcast, Notify};
 use uuid::Uuid;
 
 mod browser;
+mod laptops;
 mod phone;
 
-pub use phone::{OpenedTab, Place};
+pub use phone::{Device, OpenedTab, Place};
 
 const DEFAULT_SIZE: TermSize = TermSize {
     cols: 120,
@@ -78,6 +79,8 @@ impl TabEntry {
             working: self.pty.as_ref().is_some_and(|p| p.working()),
             size: self.pty.as_ref().map(|_| self.size()),
             on_phone: self.phones.size().is_some(),
+            on_laptop: self.phones.holder().is_some_and(|d| d.is_laptop),
+            sized_by: self.phones.holder().map(|d| d.connection),
         }
     }
 }
@@ -104,6 +107,7 @@ pub struct SessionManager {
     last_size: TermSize,
     focus: phone::Focus,
     phone: PhoneState,
+    laptops: laptops::Laptops,
 }
 
 impl SessionManager {
@@ -125,6 +129,7 @@ impl SessionManager {
             last_size: DEFAULT_SIZE,
             focus: phone::Focus::Unknown,
             phone: PhoneState::default(),
+            laptops: Default::default(),
         };
 
         if let Err(e) = backup_before_browser_tabs(&mgr.data_dir) {
@@ -307,12 +312,18 @@ impl SessionManager {
     pub fn snapshot(&mut self) -> StateSnapshot {
         self.refresh_metadata(false);
         self.mark_viewed_tabs_seen();
+        self.laptops.set_on_screen(self.focus != phone::Focus::Off);
         StateSnapshot {
             supports_workspace_folders: true,
             supports_session_binding: true,
             supports_browser_tabs: true,
             phone: Some(self.phone.clone()),
-            active_workspace_id: self.active_workspace_id.clone(),
+            laptops: Some(self.laptops.listed()),
+            active_workspace_id: self
+                .laptops
+                .selected()
+                .or(self.active_workspace_id.as_ref())
+                .cloned(),
             workspaces: self
                 .workspaces
                 .iter_mut()
@@ -345,11 +356,12 @@ impl SessionManager {
         Arc::clone(&self.attention_changed)
     }
 
-    /// Results count as seen in tabs that a phone shows, and in the selected tab
+    /// Results count as seen in tabs that another device shows, and in the selected tab
     /// while its window has the focus.
     fn mark_viewed_tabs_seen(&self) {
         for ws in &self.workspaces {
             let selected = self.focus != phone::Focus::Off
+                && self.laptops.selected().is_none()
                 && Some(&ws.id) == self.active_workspace_id.as_ref();
             for tab in &ws.tabs {
                 let here = selected && Some(&tab.id) == ws.active_tab_id.as_ref();
@@ -393,7 +405,7 @@ impl SessionManager {
         cwd: Option<String>,
     ) -> Result<WorkspaceDto, String> {
         let dto = self.add_workspace(name, cwd, None, None)?;
-        self.active_workspace_id = Some(dto.id.clone());
+        self.select_own(&dto.id);
         self.emit_state();
         Ok(dto)
     }
@@ -482,13 +494,19 @@ impl SessionManager {
         Ok(())
     }
 
+    /// The user goes to one of the own workspaces.
+    fn select_own(&mut self, workspace_id: &str) {
+        self.active_workspace_id = Some(workspace_id.to_string());
+        self.laptops.deselect();
+    }
+
     pub fn select_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
         if !self.workspaces.iter().any(|w| w.id == workspace_id) {
             return Err(format!("workspace not found: {workspace_id}"));
         }
-        self.active_workspace_id = Some(workspace_id.to_string());
+        self.select_own(workspace_id);
         self.emit_state();
-        Ok(())
+        self.take_back_from_laptop(workspace_id)
     }
 
     pub fn close_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
@@ -504,7 +522,11 @@ impl SessionManager {
             }
         }
         if self.workspaces.is_empty() {
+            // Closing something never takes the user away from another laptop.
+            let selected = self.laptops.deselect();
             let _ = self.create_workspace(Some("Workspace 1".into()), None);
+            self.laptops.select_again(selected);
+            self.emit_state();
             return Ok(());
         }
         if self.active_workspace_id.as_deref() == Some(workspace_id) {
@@ -525,7 +547,7 @@ impl SessionManager {
         if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
             ws.active_tab_id = Some(dto.id.clone());
         }
-        self.active_workspace_id = Some(workspace_id.to_string());
+        self.select_own(workspace_id);
         self.emit_state();
         Ok(dto)
     }
@@ -627,7 +649,7 @@ impl SessionManager {
             let ws_id = self.workspaces[ws_idx].id.clone();
             let dto = existing.dto(None);
             self.workspaces[ws_idx].active_tab_id = Some(dto.id.clone());
-            self.active_workspace_id = Some(ws_id.clone());
+            self.select_own(&ws_id);
             self.emit_state();
             return Ok((ws_id, dto));
         }
@@ -666,7 +688,7 @@ impl SessionManager {
 
         ws.active_tab_id = Some(tab.id.clone());
         ws.tabs.insert(insert_idx, tab);
-        self.active_workspace_id = Some(ws_id.clone());
+        self.select_own(&ws_id);
         self.emit_state();
         Ok((ws_id, dto))
     }
@@ -738,9 +760,9 @@ impl SessionManager {
             return Err(format!("tab {tab_id} not in workspace {workspace_id}"));
         }
         ws.active_tab_id = Some(tab_id.to_string());
-        self.active_workspace_id = Some(workspace_id.to_string());
+        self.select_own(workspace_id);
         self.emit_state();
-        Ok(())
+        self.take_back_from_laptop(workspace_id)
     }
 
     pub fn close_tab(&mut self, tab_id: &str) -> Result<(), String> {
@@ -768,7 +790,10 @@ impl SessionManager {
             } else {
                 let ws_id = self.workspaces[wi].id.clone();
                 let cwd = self.workspaces[wi].folder.is_none().then_some(removed.cwd);
+                let selected = self.laptops.deselect();
                 let _ = self.create_tab(&ws_id, Some("shell".into()), cwd);
+                self.laptops.select_again(selected);
+                self.emit_state();
                 return Ok(());
             }
         } else if self.workspaces[wi].active_tab_id.as_deref() == Some(tab_id) {

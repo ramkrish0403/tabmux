@@ -1,3 +1,4 @@
+use crate::laptops::{Errand, Laptops};
 use crate::manager::SessionManager;
 use crate::phone::{Phone, Tailscale};
 use crate::pty::Snapshot;
@@ -48,6 +49,7 @@ pub async fn run_daemon(
     let autosave_secs = manager.lock().await.autosave_interval_secs();
     let shutdown_notify = Arc::new(Notify::new());
     let phone = Phone::start(Arc::clone(&manager), data_dir, Tailscale::find());
+    let laptops = Laptops::start(Arc::clone(&manager), Arc::clone(&phone)).await;
     let mut windows = 0;
 
     // Periodic autosave task for crash/reboot resilience
@@ -104,11 +106,14 @@ pub async fn run_daemon(
                         let tx = events_tx.clone();
                         let notify = Arc::clone(&shutdown_notify);
                         let phone = Arc::clone(&phone);
+                        let laptops = Arc::clone(&laptops);
                         windows += 1;
                         let window = windows;
                         tokio::spawn(async move {
-                            handle_client(stream, window, Arc::clone(&mgr), phone, tx, notify).await;
+                            let others = (phone, Arc::clone(&laptops));
+                            handle_client(stream, window, Arc::clone(&mgr), others, tx, notify).await;
                             // Nobody looks at a window that is gone.
+                            laptops.close_window(window);
                             mgr.lock().await.close_window(window);
                         });
                     }
@@ -142,7 +147,7 @@ async fn handle_client(
     stream: UnixStream,
     window: u64,
     manager: Arc<Mutex<SessionManager>>,
-    phone: Arc<Phone>,
+    (phone, laptops): (Arc<Phone>, Arc<Laptops>),
     events_tx: broadcast::Sender<ServerEvent>,
     shutdown_notify: Arc<Notify>,
 ) {
@@ -198,7 +203,24 @@ async fn handle_client(
     // Request reader loop
     while let Ok(Some(envelope)) = read_frame::<_, RequestEnvelope>(&mut reader).await {
         let mut trigger_shutdown = false;
-        let payload = match envelope.request {
+        let id = envelope.id;
+        let request = match Errand::from(envelope.request) {
+            Err(own) => own,
+            Ok(Errand::Quick(request)) => {
+                let payload = laptops.quick(window, request).await;
+                let _ = out_tx.send(ServerMessage::Response { id, payload }).await;
+                continue;
+            }
+            Ok(Errand::Slow(request)) => {
+                let (laptops, out_tx) = (Arc::clone(&laptops), out_tx.clone());
+                tokio::spawn(async move {
+                    let payload = laptops.slow(request).await;
+                    let _ = out_tx.send(ServerMessage::Response { id, payload }).await;
+                });
+                continue;
+            }
+        };
+        let payload = match request {
             ClientRequest::SetPhone {
                 enabled,
                 keep_awake,
@@ -222,7 +244,7 @@ async fn handle_client(
                         },
                         Err(message) => ResponsePayload::Error { message },
                     },
-                    ClientRequest::CreateWorkspace { name, cwd } => {
+                    ClientRequest::CreateWorkspace { name, cwd, .. } => {
                         match mgr.create_workspace(name, cwd) {
                             Ok(workspace) => {
                                 let _ = mgr.save_session();
@@ -401,7 +423,11 @@ async fn handle_client(
                     }
                     ClientRequest::SetPhone { .. }
                     | ClientRequest::AnswerPhone { .. }
-                    | ClientRequest::ForgetPhone { .. } => unreachable!("answered above"),
+                    | ClientRequest::ForgetPhone { .. }
+                    | ClientRequest::ConnectLaptop { .. }
+                    | ClientRequest::StopConnecting { .. }
+                    | ClientRequest::ForgetLaptop { .. }
+                    | ClientRequest::ListFolder { .. } => unreachable!("answered above"),
                     ClientRequest::SaveSession => match mgr.save_session() {
                         Ok(()) => ResponsePayload::Ok,
                         Err(message) => ResponsePayload::Error { message },
@@ -415,12 +441,7 @@ async fn handle_client(
             }
         };
 
-        let _ = out_tx
-            .send(ServerMessage::Response {
-                id: envelope.id,
-                payload,
-            })
-            .await;
+        let _ = out_tx.send(ServerMessage::Response { id, payload }).await;
 
         if trigger_shutdown {
             // Brief yield so the Ok response flushes to the client before socket closes.

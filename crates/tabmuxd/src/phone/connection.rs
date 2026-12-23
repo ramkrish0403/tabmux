@@ -1,12 +1,14 @@
-//! One open page, from its first message to its last.
-use super::new_tab::NewTab;
+//! One device that uses the terminals, from its first message to its last: an open page
+//! on the phone, or another laptop.
+use super::messages::{listed, FromDevice, Workspace};
 use super::tailscale::Peer;
 use super::{Done, Outcome, Phone, Task};
+use crate::manager::Device;
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
-use tabmux_protocol::{Attention, ServerEvent, StateSnapshot, TabKind, TermSize};
+use tabmux_protocol::{ServerEvent, StateSnapshot, TermSize};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, Notify};
 use tokio::time::{timeout, Instant, MissedTickBehavior};
@@ -26,71 +28,9 @@ const MAX_MESSAGE: usize = 256 * 1024;
 const TOO_FAR_BEHIND: usize = 150;
 const MAX_CHUNK: usize = 64 * 1024;
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum FromPhone {
-    Hello {
-        #[serde(default)]
-        token: Option<String>,
-        /// Whether to ask the user if the token is not known.
-        #[serde(default = "yes")]
-        ask: bool,
-    },
-    /// Shows a tab. Its output follows from here on.
-    Open {
-        tab_id: String,
-    },
-    /// The open tab gets the size of the phone.
-    Hold {
-        cols: u16,
-        rows: u16,
-    },
-    Leave,
-    /// The page is no longer on the phone's screen.
-    Away,
-    Message {
-        id: String,
-        tab_id: String,
-        text: String,
-    },
-    Keys {
-        #[serde(default)]
-        id: Option<String>,
-        tab_id: String,
-        data: String,
-    },
-    /// Opens a tab, in a new workspace if none is named.
-    Create {
-        id: String,
-        #[serde(flatten)]
-        new: NewTab,
-    },
-    /// Closes a tab. The list tells when it is gone.
-    Close {
-        tab_id: String,
-    },
-    /// Asks which folders are in one. Without a path the laptop chooses it.
-    Folder {
-        #[serde(default)]
-        path: Option<String>,
-    },
-    /// Asks what became of a message, without sending it again.
-    Check {
-        id: String,
-    },
-    Tick,
-    /// The page may come from a laptop with a newer version.
-    #[serde(other)]
-    Unknown,
-}
-
-fn yes() -> bool {
-    true
-}
-
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum ToPhone<'a> {
+enum ToDevice<'a> {
     /// The user has to allow this device by comparing the number.
     Compare {
         code: &'a str,
@@ -115,8 +55,17 @@ enum ToPhone<'a> {
     Picture {
         tab_id: &'a str,
     },
-    Size(TermSize),
+    Size {
+        #[serde(flatten)]
+        size: TermSize,
+        /// This connection decides it.
+        held: bool,
+    },
     Ready,
+    /// The program in the open tab has ended. For laptops only.
+    Exited {
+        code: i32,
+    },
     /// The tab to open is gone.
     Closed {
         tab_id: &'a str,
@@ -134,12 +83,14 @@ enum ToPhone<'a> {
         reason: &'a str,
     },
     Folder {
+        id: Option<&'a str>,
         path: &'a str,
         label: &'a str,
         parent: Option<&'a str>,
         folders: &'a [String],
     },
     NoFolder {
+        id: Option<&'a str>,
         reason: &'a str,
     },
     /// This message never arrived.
@@ -158,62 +109,19 @@ struct Laptop {
     online: bool,
 }
 
-/// What the page lists: terminals only.
-#[derive(Debug, PartialEq, Serialize)]
-struct Workspace {
-    id: String,
-    name: String,
-    folder: Option<String>,
-    tabs: Vec<Tab>,
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-struct Tab {
-    id: String,
-    name: String,
-    agent: Option<String>,
-    attention: Option<Attention>,
-    working: bool,
-    ended: bool,
-    /// It is the only tab of its workspace, which is closed with it.
-    closes_workspace: bool,
-}
-
-fn listed(state: StateSnapshot) -> Vec<Workspace> {
-    let several = state.workspaces.len() > 1;
-    let workspaces = state.workspaces.into_iter().map(|ws| {
-        // Tabs that are not listed count too.
-        let closes_workspace = several && ws.tabs.len() == 1;
-        Workspace {
-            id: ws.id,
-            name: ws.name,
-            folder: ws.folder,
-            tabs: ws
-                .tabs
-                .into_iter()
-                .filter(|tab| tab.kind == TabKind::Terminal)
-                .map(|tab| Tab {
-                    id: tab.id,
-                    name: tab.name,
-                    agent: tab.agent.map(|a| a.tool),
-                    attention: tab.attention,
-                    working: tab.working,
-                    ended: tab.exited_code.is_some(),
-                    closes_workspace,
-                })
-                .collect(),
-        }
-    });
-    workspaces.collect()
-}
-
 /// The connection has ended, whatever the reason.
 struct Ended;
+
+enum Received {
+    Message(FromDevice),
+    /// Typed into the open tab, exactly as it is.
+    Keys(Vec<u8>),
+}
 
 struct Socket(WebSocketStream<TcpStream>);
 
 impl Socket {
-    async fn send(&mut self, message: ToPhone<'_>) -> Result<(), Ended> {
+    async fn send(&mut self, message: ToDevice<'_>) -> Result<(), Ended> {
         let text = serde_json::to_string(&message).map_err(|_| Ended)?;
         self.pass(Message::text(text)).await
     }
@@ -240,16 +148,18 @@ impl Socket {
         let _ = timeout(GOODBYE, goodbye).await;
     }
 
-    /// The next message the page may send. Can be cancelled.
-    async fn receive(&mut self) -> Result<FromPhone, Ended> {
+    /// The next message the device may send. Can be cancelled.
+    async fn receive(&mut self) -> Result<Received, Ended> {
         loop {
             match self.0.next().await {
                 Some(Ok(Message::Text(text))) => {
-                    return serde_json::from_str(text.as_str()).map_err(|e| {
+                    let message = serde_json::from_str(text.as_str());
+                    return message.map(Received::Message).map_err(|e| {
                         tracing::warn!("phone page: {e}");
                         Ended
                     });
                 }
+                Some(Ok(Message::Binary(keys))) => return Ok(Received::Keys(keys.into())),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
                 _ => return Err(Ended),
             }
@@ -257,16 +167,23 @@ impl Socket {
     }
 }
 
-pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop: &str) {
+/// `is_laptop` tells whether the other side is one, or a page. `laptop` is this one.
+pub(super) async fn run(
+    phone: Arc<Phone>,
+    stream: TcpStream,
+    peer: Peer,
+    laptop: &str,
+    is_laptop: bool,
+) {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE))
         .max_frame_size(Some(MAX_MESSAGE));
     let stream = WebSocketStream::from_raw_socket(stream, Role::Server, Some(config)).await;
     let mut socket = Socket(stream);
-    let device = recognise(&phone, &mut socket, &peer, laptop).await;
+    let device = recognise(&phone, &mut socket, &peer, laptop, is_laptop).await;
     phone.desk().drop_ended_requests();
     phone.publish().await;
-    let Ok(device) = device else {
+    let Ok((device, quiet)) = device else {
         socket.close().await;
         return;
     };
@@ -277,6 +194,9 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
     let mut visit = Visit {
         phone: Arc::clone(&phone),
         socket,
+        peer,
+        is_laptop,
+        quiet,
         connection,
         open: None,
         size: None,
@@ -294,7 +214,9 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
         ..
     } = visit;
     if let Some(tab_id) = open {
-        phone.manager.lock().await.look_away(&tab_id, connection);
+        let mut manager = phone.manager.lock().await;
+        manager.look_at(&tab_id, connection, false);
+        drop(manager);
         tokio::spawn(async move {
             tokio::time::sleep_until(heard + GRACE).await;
             phone.manager.lock().await.leave_tab(&tab_id, connection);
@@ -303,28 +225,30 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
     socket.close().await;
 }
 
-/// Finds out which allowed device this is, or asks the user to allow it.
+/// Finds out which allowed device this is, or asks the user to allow it. Also returns
+/// whether it wants no lists.
 async fn recognise(
     phone: &Phone,
     socket: &mut Socket,
     peer: &Peer,
     laptop: &str,
-) -> Result<String, Ended> {
+    is_laptop: bool,
+) -> Result<(String, bool), Ended> {
     let hello = timeout(SILENCE, socket.receive()).await;
-    let Ok(Ok(FromPhone::Hello { token, ask })) = hello else {
+    let Ok(Ok(Received::Message(FromDevice::Hello { token, ask, quiet }))) = hello else {
         return Err(Ended);
     };
-    if let Some(device) = token.and_then(|token| phone.desk().device(&token, peer)) {
-        return Ok(device);
+    if let Some(device) = token.and_then(|token| phone.desk().device(&token, peer, is_laptop)) {
+        return Ok((device, quiet));
     }
-    let asked = ask.then(|| phone.desk().request(peer)).flatten();
+    let asked = ask.then(|| phone.desk().request(peer, is_laptop)).flatten();
     let Some((code, mut answer)) = asked else {
-        socket.send(ToPhone::Refused).await?;
+        socket.send(ToDevice::Refused).await?;
         return Err(Ended);
     };
     phone.publish().await;
     socket
-        .send(ToPhone::Compare {
+        .send(ToDevice::Compare {
             code: &code,
             laptop,
         })
@@ -336,11 +260,12 @@ async fn recognise(
         tokio::select! {
             token = &mut answer => {
                 let Ok(token) = token else {
-                    socket.send(ToPhone::Refused).await?;
+                    socket.send(ToDevice::Refused).await?;
                     return Err(Ended);
                 };
-                socket.send(ToPhone::Allowed { token: &token }).await?;
-                return phone.desk().device(&token, peer).ok_or(Ended);
+                socket.send(ToDevice::Allowed { token: &token }).await?;
+                let device = phone.desk().device(&token, peer, is_laptop);
+                return Ok((device.ok_or(Ended)?, quiet));
             }
             // Whatever it wants, it has to wait.
             message = socket.receive() => {
@@ -351,7 +276,7 @@ async fn recognise(
                 if now > deadline || now > heard + SILENCE {
                     return Err(Ended);
                 }
-                socket.send(ToPhone::Tick).await?;
+                socket.send(ToDevice::Tick).await?;
             }
         }
     }
@@ -360,11 +285,14 @@ async fn recognise(
 struct Visit {
     phone: Arc<Phone>,
     socket: Socket,
+    peer: Peer,
+    is_laptop: bool,
+    quiet: bool,
     connection: u64,
-    /// The tab on the phone's screen.
+    /// The tab the device shows.
     open: Option<String>,
-    /// The size the page knows for it.
-    size: Option<TermSize>,
+    /// The size the device knows for it, and whether it decides that.
+    size: Option<(TermSize, bool)>,
     /// The list the page knows.
     listed: Vec<Workspace>,
     laptops: Vec<Laptop>,
@@ -375,7 +303,7 @@ impl Visit {
     async fn stay(&mut self, end: &Notify, laptop: &str) -> Result<(), Ended> {
         let phone = Arc::clone(&self.phone);
         let start_id = phone.start_id.as_str();
-        let welcome = ToPhone::Welcome { start_id, laptop };
+        let welcome = ToDevice::Welcome { start_id, laptop };
         self.socket.send(welcome).await?;
         let (mut events, state) = {
             let mut manager = phone.manager.lock().await;
@@ -390,15 +318,26 @@ impl Visit {
                 _ = end.notified() => return Ok(()),
                 message = self.socket.receive() => {
                     self.heard = Instant::now();
-                    match message? {
-                        FromPhone::Open { tab_id } => {
+                    let message = match message? {
+                        Received::Message(message) => message,
+                        Received::Keys(keys) => {
+                            self.type_keys(&keys).await;
+                            continue;
+                        }
+                    };
+                    match message {
+                        FromDevice::Open { tab_id, size, looking } => {
                             away = None;
                             self.leave().await;
+                            if let Some(size) = size {
+                                self.hold(&tab_id, size).await;
+                            }
                             self.open = Some(tab_id);
-                            self.picture(&mut events).await?;
+                            self.picture(&mut events, looking).await?;
                         }
-                        FromPhone::Away => away = self.look_away().await,
-                        FromPhone::Leave => {
+                        FromDevice::Look { on } => self.look(on).await,
+                        FromDevice::Away => away = self.look_away().await,
+                        FromDevice::Leave => {
                             away = None;
                             self.leave().await;
                         }
@@ -410,7 +349,7 @@ impl Visit {
                     if now > self.heard + SILENCE {
                         return Err(Ended);
                     }
-                    self.socket.send(ToPhone::Tick).await?;
+                    self.socket.send(ToDevice::Tick).await?;
                     self.name_laptops().await?;
                 }
                 _ = tokio::time::sleep_until(away.unwrap_or_else(Instant::now)), if away.is_some() => {
@@ -421,23 +360,43 @@ impl Visit {
         }
     }
 
-    async fn answer(&mut self, message: FromPhone) -> Result<(), Ended> {
+    async fn answer(&mut self, message: FromDevice) -> Result<(), Ended> {
         let (id, task) = match message {
-            FromPhone::Hold { cols, rows } => {
+            FromDevice::Hold { cols, rows } => {
                 if let Some(tab_id) = &self.open {
-                    let size = TermSize { cols, rows };
-                    let mut manager = self.phone.manager.lock().await;
-                    // A closed tab is about to vanish from the list.
-                    let _ = manager.hold_tab(tab_id, self.connection, size);
+                    self.hold(tab_id, TermSize { cols, rows }).await;
                 }
                 return Ok(());
             }
-            FromPhone::Folder { path } => return self.show_folder(path).await,
-            FromPhone::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
-            FromPhone::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
-            FromPhone::Create { id, new } => (Some(id), Task::Open(new)),
-            FromPhone::Close { tab_id } => (None, Task::Close { tab_id }),
-            FromPhone::Check { id } => {
+            FromDevice::Share { token } => {
+                if self.is_laptop {
+                    self.phone.keep_key(&self.peer.node, token).await;
+                }
+                return Ok(());
+            }
+            FromDevice::Folder { id, path } => return self.show_folder(id, path).await,
+            FromDevice::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
+            FromDevice::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
+            FromDevice::Create { id, new } => (Some(id), Task::Open(new)),
+            FromDevice::Close { id, tab_id } => (id, Task::Close { tab_id }),
+            FromDevice::CloseWorkspace { id, workspace_id } => {
+                (Some(id), Task::CloseWorkspace { workspace_id })
+            }
+            FromDevice::Rename {
+                id,
+                tab_id,
+                workspace_id,
+                name,
+            } => {
+                let task = Task::Rename {
+                    tab_id,
+                    workspace_id,
+                    name,
+                };
+                (Some(id), task)
+            }
+            FromDevice::Restart { id, tab_id } => (Some(id), Task::Restart { tab_id }),
+            FromDevice::Check { id } => {
                 let outcome = self.phone.outcome_of(&id).await;
                 return self.report(&id, outcome.as_ref()).await;
             }
@@ -450,8 +409,39 @@ impl Visit {
         }
     }
 
+    fn device(&self) -> Device {
+        Device {
+            connection: self.connection,
+            is_laptop: self.is_laptop,
+        }
+    }
+
+    async fn hold(&self, tab_id: &str, size: TermSize) {
+        let mut manager = self.phone.manager.lock().await;
+        // A closed tab is about to vanish from the list.
+        let _ = manager.hold_tab(tab_id, self.device(), size);
+    }
+
+    async fn look(&self, on: bool) {
+        if let Some(tab_id) = &self.open {
+            let mut manager = self.phone.manager.lock().await;
+            manager.look_at(tab_id, self.connection, on);
+        }
+    }
+
+    async fn type_keys(&self, keys: &[u8]) {
+        if let Some(tab_id) = &self.open {
+            let mut manager = self.phone.manager.lock().await;
+            let _ = manager.type_from_phone(tab_id, keys);
+        }
+    }
+
     /// Tells which other laptops there are, if that has changed.
     async fn name_laptops(&mut self) -> Result<(), Ended> {
+        // Laptops ask Tailscale themselves.
+        if self.is_laptop {
+            return Ok(());
+        }
         let laptops: Vec<_> = match &self.phone.desk().me {
             Some(me) => me.others.iter().map(|other| Laptop {
                 id: other.id.clone(),
@@ -467,34 +457,42 @@ impl Visit {
         }
         self.laptops = laptops;
         let laptops = &self.laptops;
-        self.socket.send(ToPhone::Laptops { laptops }).await
+        self.socket.send(ToDevice::Laptops { laptops }).await
     }
 
-    async fn show_folder(&mut self, path: Option<String>) -> Result<(), Ended> {
+    async fn show_folder(&mut self, id: Option<String>, path: Option<String>) -> Result<(), Ended> {
         let folder = self.phone.folder(path).await;
+        let id = id.as_deref();
         let answer = match &folder {
-            Ok(folder) => ToPhone::Folder {
+            Ok(folder) => ToDevice::Folder {
+                id,
                 path: &folder.path,
                 label: &folder.label,
                 parent: folder.parent.as_deref(),
                 folders: &folder.folders,
             },
-            Err(reason) => ToPhone::NoFolder { reason },
+            Err(reason) => ToDevice::NoFolder { id, reason },
         };
         self.socket.send(answer).await
     }
 
     async fn report(&mut self, id: &str, outcome: Option<&Outcome>) -> Result<(), Ended> {
         let answer = match outcome {
-            Some(Ok(Done::Typed | Done::Closed)) => ToPhone::Sent { id },
+            Some(Ok(Done::Typed)) => ToDevice::Sent { id },
+            Some(Ok(Done::Changed)) => {
+                // So that whoever asked sees the change together with the answer.
+                let state = self.phone.manager.lock().await.snapshot();
+                self.list(state, false).await?;
+                ToDevice::Sent { id }
+            }
             Some(Ok(Done::Opened(tab_id))) => {
                 // The page opens it right away, so it has to be on its list.
                 let state = self.phone.manager.lock().await.snapshot();
                 self.list(state, false).await?;
-                ToPhone::Created { id, tab_id }
+                ToDevice::Created { id, tab_id }
             }
-            Some(Err(reason)) => ToPhone::Failed { id, reason },
-            None => ToPhone::Unknown { id },
+            Some(Err(reason)) => ToDevice::Failed { id, reason },
+            None => ToDevice::Unknown { id },
         };
         self.socket.send(answer).await
     }
@@ -502,7 +500,7 @@ impl Visit {
     async fn look_away(&mut self) -> Option<Instant> {
         let tab_id = self.open.as_ref()?;
         let mut manager = self.phone.manager.lock().await;
-        manager.look_away(tab_id, self.connection);
+        manager.look_at(tab_id, self.connection, false);
         Some(Instant::now() + GRACE)
     }
 
@@ -518,34 +516,37 @@ impl Visit {
     async fn picture(
         &mut self,
         events: &mut broadcast::Receiver<ServerEvent>,
+        looking: bool,
     ) -> Result<(), Ended> {
         let Some(tab_id) = self.open.clone() else {
             return Ok(());
         };
         let opened = {
             let mut manager = self.phone.manager.lock().await;
-            manager.view_tab(&tab_id, self.connection)
+            manager.view_tab(&tab_id, self.device(), looking)
         };
         let opened = match opened {
             Ok(opened) => opened,
             Err(reason) => {
                 self.open = None;
                 let (tab_id, reason) = (&tab_id, &reason);
-                return self.socket.send(ToPhone::Closed { tab_id, reason }).await;
+                return self.socket.send(ToDevice::Closed { tab_id, reason }).await;
             }
         };
         *events = opened.events;
         self.socket
-            .send(ToPhone::Picture { tab_id: &tab_id })
+            .send(ToDevice::Picture { tab_id: &tab_id })
             .await?;
         for part in opened.picture {
-            self.size = Some(part.size);
-            self.socket.send(ToPhone::Size(part.size)).await?;
+            self.resized(part.size, false).await?;
             for chunk in part.bytes.chunks(MAX_CHUNK) {
                 self.socket.output(chunk.to_vec()).await?;
             }
         }
-        self.socket.send(ToPhone::Ready).await
+        self.socket.send(ToDevice::Ready).await?;
+        // What the device hears next about the size is the truth, whatever it knew.
+        self.size = None;
+        Ok(())
     }
 
     /// Sends everything that has happened, or the current screen if that is too much.
@@ -562,7 +563,8 @@ impl Visit {
         };
         if next.is_none() || events.len() > TOO_FAR_BEHIND {
             *events = events.resubscribe();
-            self.picture(events).await?;
+            let looking = self.is_looking().await;
+            self.picture(events, looking).await?;
             let state = self.phone.manager.lock().await.snapshot();
             return self.list(state, false).await;
         }
@@ -578,8 +580,13 @@ impl Visit {
                     self.socket.output(std::mem::take(&mut output)).await?;
                     self.list(state, false).await?;
                 }
-                ServerEvent::TabExited { .. } => {
+                // Shown here, not there.
+                ServerEvent::TabPicture { .. } => {}
+                ServerEvent::TabExited { tab_id, code } => {
                     self.socket.output(std::mem::take(&mut output)).await?;
+                    if self.is_laptop && self.open.as_ref() == Some(&tab_id) {
+                        self.socket.send(ToDevice::Exited { code }).await?;
+                    }
                     let state = self.phone.manager.lock().await.snapshot();
                     self.list(state, false).await?;
                 }
@@ -595,17 +602,34 @@ impl Visit {
     async fn list(&mut self, state: StateSnapshot, first: bool) -> Result<(), Ended> {
         let mut tabs = state.workspaces.iter().flat_map(|ws| &ws.tabs);
         let open = tabs.find(|tab| Some(&tab.id) == self.open.as_ref());
-        if let Some(size) = open.and_then(|tab| tab.size) {
-            if self.size.replace(size) != Some(size) {
-                self.socket.send(ToPhone::Size(size)).await?;
-            }
+        if let Some((size, by)) = open.and_then(|tab| Some((tab.size?, tab.sized_by))) {
+            self.resized(size, by == Some(self.connection)).await?;
         }
-        let listed = listed(state);
+        if self.quiet {
+            return Ok(());
+        }
+        let listed = listed(state, self.is_laptop);
         if first || listed != self.listed {
             self.listed = listed;
             let workspaces = &self.listed;
-            return self.socket.send(ToPhone::State { workspaces }).await;
+            return self.socket.send(ToDevice::State { workspaces }).await;
         }
         Ok(())
+    }
+
+    /// Tells the device a size it does not know yet.
+    async fn resized(&mut self, size: TermSize, held: bool) -> Result<(), Ended> {
+        if self.size.replace((size, held)) == Some((size, held)) {
+            return Ok(());
+        }
+        self.socket.send(ToDevice::Size { size, held }).await
+    }
+
+    async fn is_looking(&self) -> bool {
+        let Some(tab_id) = &self.open else {
+            return false;
+        };
+        let mut manager = self.phone.manager.lock().await;
+        manager.is_looked_at(tab_id, self.connection)
     }
 }

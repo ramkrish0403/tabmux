@@ -403,6 +403,7 @@ body,
 }
 
 .term-surface .xterm {
+  transform-origin: 0 0;
   height: 100%;
 }
 
@@ -1340,6 +1341,9 @@ body,
 }
 
 .icon-btn[hidden],
+.where[hidden],
+.terminal-note[hidden],
+.laptop-panel[hidden],
 .phone-panel[hidden] {
   display: none;
 }
@@ -1601,7 +1605,7 @@ body,
 }
 
 /* A terminal that has the size of a phone at the moment. */
-.term-surface.on-phone .xterm-screen {
+.term-surface.on-phone:not(.same-size) .xterm-screen {
   box-shadow: 9px 0 0 -8px #3b4160;
 }
 
@@ -1622,6 +1626,341 @@ body,
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
-.on-phone .term-on-phone {
+.on-phone:not(.same-size) .term-on-phone {
   display: block;
+}
+
+.phone-devices small {
+  margin-left: 6px;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* Other laptops */
+.laptop {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  margin-top: 8px;
+  padding: 0 6px 0 7px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.laptop::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 4px;
+  left: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.laptop:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.laptop.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+
+.laptop > svg {
+  flex-shrink: 0;
+  width: 11px;
+  height: 11px;
+  opacity: 0.7;
+  transform: rotate(90deg);
+  transition: transform 110ms ease;
+}
+
+.laptop.folded > svg {
+  transform: none;
+}
+
+.laptop b {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.laptop i {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.laptop.away i {
+  background: var(--text-muted);
+}
+
+.laptop small {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.laptop .ws-marks {
+  margin-left: 0;
+  padding: 0;
+}
+
+.laptop .icon-btn {
+  width: 20px;
+  height: 20px;
+  margin-left: auto;
+  font-size: 15px;
+  opacity: 0;
+}
+
+.laptop:hover .icon-btn,
+.laptop .icon-btn:focus-visible {
+  opacity: 1;
+}
+
+.ws-item.away,
+.tab-item.away {
+  opacity: 0.55;
+}
+
+.laptop-connect {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 9px 11px;
+  border: 1px dashed #3b4160;
+  border-radius: 8px;
+  background: none;
+  color: var(--accent);
+  font: 500 12.5px var(--font-ui);
+  text-align: start;
+  cursor: pointer;
+}
+
+.laptop-connect:hover {
+  background: var(--bg-hover);
+}
+
+.laptop-connect span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.laptop-connect svg,
+.where svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+
+.where {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  margin: 0 5px 0 2px;
+  padding: 0 9px 0 8px;
+  border-radius: 6px;
+  background: rgba(86, 212, 221, 0.1);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.where.away {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+}
+
+.terminal-host.away .term-surface {
+  opacity: 0.45;
+}
+
+.terminal-host.away .term-on-phone {
+  display: none;
+}
+
+.terminal-note {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  z-index: 12;
+  padding: 9px 15px;
+  transform: translateX(-50%);
+  border: 1px solid #2e3246;
+  border-radius: 9px;
+  background: #1a1c27;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.terminal-note b {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.laptop-panel {
+  position: fixed;
+  z-index: 51;
+  width: 292px;
+  padding: 14px 15px 15px;
+  border: 1px solid #2e3246;
+  border-radius: 10px;
+  background: #1a1c27;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  user-select: none;
+}
+
+.laptop-panel h3 {
+  margin-bottom: 4px;
+  color: var(--text-primary);
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.laptop-panel strong {
+  display: block;
+  margin: 14px 0;
+  color: var(--text-primary);
+  font: 600 30px/1 "Fira Mono", "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+  letter-spacing: 0.06em;
+  text-align: center;
+}
+
+.laptop-panel button {
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  font: 500 12.5px var(--font-ui);
+  cursor: pointer;
+}
+
+.laptop-panel footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.laptop-panel footer button {
+  overflow: hidden;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.laptop-panel footer button:first-child {
+  flex-shrink: 0;
+}
+
+.laptop-panel button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.laptop-panel footer .main {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #06262a;
+  font-weight: 600;
+}
+
+.laptop-panel footer .main:hover {
+  background: #74dde4;
+  color: #06262a;
+}
+
+.laptop-panel footer .main:disabled {
+  opacity: 0.6;
+}
+
+.laptop-panel section {
+  margin-top: 9px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.laptop-panel section header {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* The end of a path tells more than its start. */
+.laptop-panel section header span {
+  overflow: hidden;
+  direction: rtl;
+  unicode-bidi: plaintext;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.laptop-panel .up {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  margin-left: -6px;
+  border-radius: 6px;
+}
+
+.laptop-panel svg {
+  width: 13px;
+  height: 13px;
+  vertical-align: -2px;
+}
+
+.laptop-folders {
+  max-height: 228px;
+  overflow-y: auto;
+}
+
+.laptop-folders button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  font-weight: 400;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.laptop-folders svg {
+  flex-shrink: 0;
+  opacity: 0.45;
+}
+
+.laptop-folders p {
+  padding: 8px 10px;
 }

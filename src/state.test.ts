@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  allWorkspaces,
   collectAllTabIds,
   computePreservedScrollLine,
   getActiveTab,
@@ -8,6 +9,7 @@ import {
   getAdjacentWorkspaceId,
   getWorkspaceSubtitle,
   isMacPlatform,
+  laptopOf,
   linkTarget,
 } from "./state";
 import type { StateSnapshot } from "./types";
@@ -85,5 +87,45 @@ describe("linkTarget", () => {
 
   it("uses the default browser when pages cannot be shown here", () => {
     expect(linkTarget(supported, false)).toBe("external");
+  });
+});
+
+describe("other laptops", () => {
+  const far = (id: string, name: string) => ({ id: `mac/${id}`, name, tabs: [{ id: `mac/${id}-t`, name: "shell", cwd: "/" }] });
+  const state: StateSnapshot = {
+    ...sampleState,
+    laptops: [
+      { id: "mac", name: "macbook", status: "open", workspaces: [far("a", "widget"), far("b", "dotfiles")] },
+      { id: "old", name: "old", status: "found", workspaces: [] },
+    ],
+  };
+
+  it("lists their workspaces after the own ones, unless they are folded away", () => {
+    const names = (folded?: Set<string>) => allWorkspaces(state, folded).map((ws) => ws.name);
+    expect(names()).toEqual(["Backend", "Frontend", "widget", "dotfiles"]);
+    expect(names(new Set(["mac"]))).toEqual(["Backend", "Frontend"]);
+    expect(allWorkspaces(sampleState)).toEqual(sampleState.workspaces);
+  });
+
+  it("knows where a workspace is", () => {
+    expect(laptopOf(state, "mac/b")?.name).toBe("macbook");
+    expect(laptopOf(state, "ws-1")).toBeNull();
+  });
+
+  it("goes on to their workspaces and tabs", () => {
+    const there = { ...state, active_workspace_id: "mac/a" };
+    expect(getActiveWorkspace(there)?.name).toBe("widget");
+    expect(getAdjacentWorkspaceId(state, 1)).toBe("mac/a");
+    expect(getAdjacentWorkspaceId(there, -1)).toBe("ws-2");
+    expect(getAdjacentWorkspaceId({ ...state, active_workspace_id: "mac/b" }, 1)).toBe("ws-1");
+    expect(collectAllTabIds(state)).toContain("mac/b-t");
+  });
+
+  it("skips what is folded away, but finds the way out of it", () => {
+    const folded = new Set(["mac"]);
+    expect(getAdjacentWorkspaceId(state, 1, folded)).toBe("ws-1");
+    const inside = { ...state, active_workspace_id: "mac/a" };
+    expect(getAdjacentWorkspaceId(inside, 1, folded)).toBe("ws-1");
+    expect(getAdjacentWorkspaceId(inside, -1, folded)).toBe("ws-2");
   });
 });

@@ -21,6 +21,10 @@ impl Request {
         found.next().is_none().then_some(value)
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.headers.iter().any(|(n, _)| n == name)
+    }
+
     /// The name in the address the browser opened, without the port.
     pub fn host(&self) -> Option<&str> {
         Some(split_port(self.header("host")?).0)

@@ -685,6 +685,7 @@ mod tests {
             active_workspace_id: None,
             workspaces: Vec::new(),
             phone: None,
+            laptops: None,
         };
         ResponsePayload::State { state }
     }

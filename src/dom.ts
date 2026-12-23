@@ -25,6 +25,7 @@ const PATHS = {
   plus: "M12 5v14M5 12h14",
   close: "M6 6l12 12M18 6L6 18",
   folder: "M3 6h6l2.5 3H21v10H3z",
+  laptop: "M6.5 5h11A1.5 1.5 0 0 1 19 6.5v7.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 14V6.5A1.5 1.5 0 0 1 6.5 5zM2.5 19h19",
 };
 
 export function icon(name: keyof typeof PATHS, width = 2.2): SVGSVGElement {

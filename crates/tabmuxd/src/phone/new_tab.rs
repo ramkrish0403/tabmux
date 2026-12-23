@@ -2,7 +2,7 @@
 use super::Phone;
 use crate::manager::Place;
 use crate::pty::MESSAGE_VARIABLE;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::time::{sleep, timeout, Instant};
@@ -15,21 +15,21 @@ const SHELL_START: Duration = Duration::from_secs(2);
 const PATIENCE_WITH_DISKS: Duration = Duration::from_secs(5);
 const MAX_FOLDERS: usize = 1000;
 
-#[derive(Debug, Deserialize)]
-pub(super) struct NewTab {
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(crate) struct NewTab {
     /// Without it, `folder` becomes a new workspace.
     #[serde(default)]
-    workspace_id: Option<String>,
+    pub workspace_id: Option<String>,
     #[serde(default)]
-    folder: Option<String>,
+    pub folder: Option<String>,
     #[serde(default)]
-    name: Option<String>,
+    pub name: Option<String>,
     /// A plain terminal without one.
     #[serde(default)]
-    agent: Option<String>,
+    pub agent: Option<String>,
     /// The first message to the agent, or the first command.
     #[serde(default)]
-    text: String,
+    pub text: String,
 }
 
 /// What the shell of a new tab runs first.

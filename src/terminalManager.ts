@@ -5,7 +5,8 @@ import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { backend } from "./backend";
 import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLinks";
 import { keyPress, matchShortcut } from "./shortcuts";
-import { computePreservedScrollLine, isMacPlatform } from "./state";
+import { computePreservedScrollLine, isFar, isMacPlatform } from "./state";
+import { answerOnlyWhile } from "./terminalAnswers";
 import { BottomKeeper, jumpKeys, type JumpTarget } from "./terminalScroll";
 import { THEME } from "./terminalTheme";
 import type { ResolvedPreview, TabDto, TabSnapshot, TermSize } from "./types";
@@ -28,10 +29,12 @@ interface ManagedTerminal {
   fit: FitAddon;
   container: HTMLDivElement;
   keeper: BottomKeeper;
+  /** Says why it does not fill the window. */
+  hint: HTMLElement;
   attached: boolean;
   attaching: boolean;
-  /** Its history is still being drawn, in the sizes it was printed for. */
-  replaying: boolean;
+  /** How often its history is still being drawn, in the sizes it was printed for. */
+  replaying: number;
   exited: boolean;
   lastCols: number;
   lastRows: number;
@@ -41,8 +44,9 @@ export class TerminalManager {
   private readonly host: HTMLElement;
   private readonly hooks: TerminalManagerHooks;
   private readonly terminals = new Map<string, ManagedTerminal>();
-  /** The size terminals have in the daemon, by tab. A phone may decide it. */
-  private sizes = new Map<string, { size: TermSize; onPhone: boolean }>();
+  /** The size terminals have in the daemon, by tab. A phone or another laptop may
+   * decide it. */
+  private sizes = new Map<string, { size: TermSize; onPhone: boolean; onLaptop: boolean }>();
   private readonly encoder = new TextEncoder();
   private readonly isMac = isMacPlatform();
   private activeTabId: string | null = null;
@@ -95,8 +99,11 @@ export class TerminalManager {
       try {
         const snapshot = await backend.attachTab(tabId);
         if (this.terminals.get(tabId) !== entry) return;
-        entry.term.reset();
-        this.replay(tabId, entry, snapshot);
+        // Those of other laptops come as an event.
+        if (!isFar(tabId)) {
+          entry.term.reset();
+          this.replay(tabId, entry, snapshot);
+        }
       } catch (err) {
         if (this.terminals.get(tabId) !== entry) return;
         entry.term.writeln(`\r\n\x1b[31m[tabmux] attach error: ${String(err)}\x1b[0m`);
@@ -119,7 +126,7 @@ export class TerminalManager {
   private replay(tabId: string, entry: ManagedTerminal, { data, sizes }: TabSnapshot): void {
     const bytes = new Uint8Array(data);
     const { term } = entry;
-    entry.replaying = true;
+    entry.replaying++;
     // Daemons from before the phone page do not know the sizes.
     if (sizes.length === 0 && bytes.length > 0) term.write(bytes);
     sizes.forEach(({ at, size }, i) => {
@@ -128,18 +135,29 @@ export class TerminalManager {
       if (part.length > 0) term.write(part);
     });
     term.write("", () => {
-      entry.replaying = false;
+      entry.replaying--;
       if (this.terminals.get(tabId) !== entry) return;
       this.takeSize(tabId, entry);
       term.scrollToBottom();
     });
   }
 
+  /** A terminal of another laptop starts over, for example after it was asleep. */
+  public drawPicture(tabId: string, picture: TabSnapshot): void {
+    const entry = this.terminals.get(tabId);
+    if (!entry) return;
+    entry.exited = false;
+    // After what is still to be drawn.
+    entry.term.write("", () => entry.term.reset());
+    this.replay(tabId, entry, picture);
+  }
+
   /** Call with every new state, before showing a tab. */
   public setSizes(tabs: TabDto[]): void {
     const before = this.sizes;
     this.sizes = new Map(
-      tabs.flatMap((t) => (t.size ? [[t.id, { size: t.size, onPhone: t.on_phone === true }]] : [])),
+      tabs.flatMap(({ id, size, on_phone, on_laptop }) =>
+        size ? [[id, { size, onPhone: on_phone === true, onLaptop: on_laptop === true }]] : []),
     );
     for (const [id, entry] of this.terminals) {
       const [was, is] = [before.get(id), this.sizes.get(id)];
@@ -157,6 +175,9 @@ export class TerminalManager {
     const now = this.sizes.get(tabId);
     const wasOnPhone = entry.container.classList.contains("on-phone");
     entry.container.classList.toggle("on-phone", now?.onPhone === true);
+    entry.hint.textContent = now?.onLaptop
+      ? "Sized for another screen. Click or type to use it here"
+      : "Phone size. Click or type to use it here";
     const { cols, rows } = entry.term;
     // Also when the phone leaves a tab in the back. Its program draws for the size
     // of the window at once, long before the tab is shown and fitted again.
@@ -167,7 +188,7 @@ export class TerminalManager {
     void this.fitTabAndSync(tabId, false);
   }
 
-  /** The user works in this terminal here, so a phone no longer decides its size. */
+  /** The user works in this terminal here, so nobody else decides its size any longer. */
   private usedHere(tabId: string): void {
     if (this.sizes.get(tabId)?.onPhone) void backend.useTabHere(tabId).catch(() => {});
   }
@@ -263,8 +284,10 @@ export class TerminalManager {
     try {
       const onPhone = this.sizes.get(tabId)?.onPhone;
       if (!onPhone) this.keepingPlace(entry, () => entry.fit.fit());
-      // The daemon keeps the size of this window for when the phone is done.
+      // The daemon keeps the size of this window for when the other device is done.
       const { cols, rows } = (onPhone && entry.fit.proposeDimensions()) || entry.term;
+      shrink(entry.term, { cols, rows });
+      entry.container.classList.toggle("same-size", cols === entry.term.cols && rows === entry.term.rows);
       if (
         cols >= 10 &&
         rows >= 4 &&
@@ -335,9 +358,13 @@ export class TerminalManager {
     this.watchScrolling(container, term, keeper);
     const hint = document.createElement("div");
     hint.className = "term-on-phone";
-    hint.textContent = "Phone size. Click or type to use it here";
     container.append(this.jumpButton(tabId, "top"), this.jumpButton(tabId, "bottom"), hint);
     container.addEventListener("pointerdown", () => this.usedHere(tabId), true);
+
+    answerOnlyWhile(term, () =>
+      !this.sizes.get(tabId)?.onLaptop &&
+      // Its laptop sent what was answered long ago.
+      !(isFar(tabId) && entry.replaying > 0));
 
     registerPreviewLinkProvider(
       term,
@@ -350,9 +377,10 @@ export class TerminalManager {
       fit,
       container,
       keeper,
+      hint,
       attached: false,
       attaching: false,
-      replaying: false,
+      replaying: 0,
       exited: false,
       lastCols: 0,
       lastRows: 0,
@@ -467,4 +495,14 @@ export class TerminalManager {
     button.addEventListener("click", () => this.jump(tabId, to));
     return button;
   }
+}
+
+/** Another laptop's window can have more room. Its terminal gets smaller letters then,
+ * so that all of it is visible. */
+function shrink({ element, cols, rows }: Terminal, room: TermSize): void {
+  if (!element) return;
+  const scale = Math.min(1, room.cols / cols, room.rows / rows);
+  const isLarger = scale > 0 && scale < 1;
+  element.style.transform = isLarger ? `scale(${scale})` : "";
+  element.style.width = element.style.height = isLarger ? `${100 / scale}%` : "";
 }

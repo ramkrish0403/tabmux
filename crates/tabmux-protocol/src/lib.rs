@@ -108,9 +108,15 @@ pub struct TabDto {
     /// Missing for tabs without a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<TermSize>,
-    /// A phone decides the size at the moment.
+    /// Another device decides the size at the moment.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_phone: bool,
+    /// That device is a laptop. It also answers when programs ask the terminal something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_laptop: bool,
+    /// The connection of that device. Only `tabmuxd` knows it.
+    #[serde(skip)]
+    pub sized_by: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,9 +143,67 @@ pub struct StateSnapshot {
     /// Missing from a daemon that cannot serve the phone page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<PhoneState>,
+    /// The user's other laptops. Missing from a daemon that cannot connect to them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub laptops: Option<Vec<LaptopDto>>,
+    /// Can be one of another laptop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_workspace_id: Option<String>,
     pub workspaces: Vec<WorkspaceDto>,
+}
+
+/// Another laptop of the user that runs tabmux.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaptopDto {
+    /// Stays the same, whatever its name or address.
+    pub id: String,
+    pub name: String,
+    pub status: LaptopStatus,
+    /// The number both show while the user has to allow it there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Their IDs, and those of their tabs, are made by `far_id`.
+    pub workspaces: Vec<WorkspaceDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaptopStatus {
+    /// It does not know this one yet.
+    Found,
+    /// The user has to allow it there.
+    Asking,
+    /// Its version cannot connect.
+    TooOld,
+    /// Being connected for the first time since `tabmuxd` started.
+    Connecting,
+    Open,
+    /// It does not answer.
+    Asleep,
+    /// It is awake, but tabmux does not run there.
+    Closed,
+}
+
+/// The ID of something on another laptop. Own IDs never contain a slash.
+pub fn far_id(laptop: &str, id: &str) -> String {
+    format!("{laptop}/{id}")
+}
+
+/// The laptop and the ID there, or nothing for something on this one.
+pub fn split_far_id(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+}
+
+/// A folder of another laptop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderDto {
+    pub path: String,
+    /// The path as people write it.
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    /// The names of the folders in it.
+    pub folders: Vec<String>,
 }
 
 /// The phone page as the interface shows it.
@@ -174,6 +238,9 @@ pub struct PhoneDevice {
     pub id: String,
     pub name: String,
     pub connected: bool,
+    /// It is a laptop that uses the terminals in its own sidebar.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub laptop: bool,
 }
 
 /// A device that waits to be allowed.
@@ -183,6 +250,9 @@ pub struct PhoneRequest {
     pub name: String,
     /// The number the device shows too.
     pub code: String,
+    /// It is a laptop, and the permission counts for both directions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub laptop: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +272,9 @@ pub enum ClientRequest {
     CreateWorkspace {
         name: Option<String>,
         cwd: Option<String>,
+        /// Opens it on another laptop, where `cwd` has to be a folder.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        laptop_id: Option<String>,
     },
     SetWorkspaceFolder {
         workspace_id: String,
@@ -309,6 +382,22 @@ pub enum ClientRequest {
     ForgetPhone {
         device_id: String,
     },
+    /// Asks another laptop to be allowed there.
+    ConnectLaptop {
+        laptop_id: String,
+    },
+    StopConnecting {
+        laptop_id: String,
+    },
+    ForgetLaptop {
+        laptop_id: String,
+    },
+    /// Lists a folder there. Without a path that laptop chooses it.
+    ListFolder {
+        laptop_id: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
     SaveSession,
     Shutdown,
 }
@@ -325,9 +414,16 @@ pub enum ServerMessage {
 pub enum ResponsePayload {
     Ok,
     Pong,
-    State { state: StateSnapshot },
-    WorkspaceCreated { workspace: WorkspaceDto },
-    TabCreated { workspace_id: String, tab: TabDto },
+    State {
+        state: StateSnapshot,
+    },
+    WorkspaceCreated {
+        workspace: WorkspaceDto,
+    },
+    TabCreated {
+        workspace_id: String,
+        tab: TabDto,
+    },
     TabSnapshot {
         tab_id: String,
         data: Vec<u8>,
@@ -335,15 +431,36 @@ pub enum ResponsePayload {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sizes: Vec<SizeChange>,
     },
-    Error { message: String },
+    Folder {
+        folder: FolderDto,
+    },
+    Error {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
-    StateChanged { state: StateSnapshot },
-    TabOutput { tab_id: String, data: Vec<u8> },
-    TabExited { tab_id: String, code: i32 },
+    StateChanged {
+        state: StateSnapshot,
+    },
+    TabOutput {
+        tab_id: String,
+        data: Vec<u8>,
+    },
+    TabExited {
+        tab_id: String,
+        code: i32,
+    },
+    /// A terminal of another laptop starts over. Only sent for tabs that a window has
+    /// attached, so older windows never get it.
+    TabPicture {
+        tab_id: String,
+        data: Vec<u8>,
+        /// The size each part of the data was printed for, in order.
+        sizes: Vec<SizeChange>,
+    },
 }
 
 pub async fn write_frame<W, T>(writer: &mut W, msg: &T) -> Result<(), ProtocolError>

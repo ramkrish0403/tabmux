@@ -12,6 +12,8 @@ const terminal = vi.hoisted(() => ({
   resize: vi.fn((cols: number, rows: number): void => void Object.assign(terminal, { cols, rows })),
   input: vi.fn(), onWriteParsed: vi.fn(), scrollToTop: vi.fn(),
   modes: { mouseTrackingMode: "any", applicationCursorKeysMode: false },
+  parser: { registerCsiHandler: vi.fn(), registerDcsHandler: vi.fn(), registerOscHandler: vi.fn() },
+  element: { style: {} as Record<string, string> },
 }));
 
 const created = vi.hoisted(() => vi.fn());
@@ -46,6 +48,7 @@ function parse(): (string | [number, number])[] {
     Object.assign(terminal, { cols, rows });
     done.push([cols, rows]);
   });
+  terminal.reset.mockImplementation(() => void done.push("(empty)"));
   for (let call; (call = terminal.write.mock.calls.shift()); ) {
     if (call[0].length > 0) done.push(typeof call[0] === "string" ? call[0] : new TextDecoder().decode(call[0]));
     call[1]?.();
@@ -207,4 +210,72 @@ it("gives a tab in the back its size again before more output when a phone leave
   manager.setSizes([tab(WIDE)]);
   manager.writeOutput("one", new Uint8Array([68]));
   expect(parse()).toEqual([[100, 30], "D"]);
+});
+
+const letters = (text: string) => [...text].map((c) => c.charCodeAt(0));
+const mayAnswer = () => !terminal.parser.registerCsiHandler.mock.calls[0][1]();
+
+it("starts the terminal of another laptop over whenever a picture comes", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  vi.mocked(backend.attachTab).mockResolvedValueOnce({ data: [], sizes: [] });
+  const manager = newManager();
+  await manager.showTab("mac/one");
+  expect(terminal.reset).not.toHaveBeenCalled();
+  manager.drawPicture("mac/one", { data: letters("first"), sizes: [{ at: 0, size: PHONE }] });
+  manager.writeOutput("mac/one", new Uint8Array(letters("more")));
+  manager.drawPicture("mac/one", { data: letters("second"), sizes: [{ at: 0, size: WIDE }] });
+  // Each only after everything before it was drawn.
+  expect(parse()).toEqual(["(empty)", [50, 28], "first", "more", "(empty)", [100, 30], "second", [100, 30]]);
+});
+
+it("answers programs on another laptop only while they draw for this window", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const manager = newManager();
+  const far = (elsewhere: boolean): TabDto => ({ ...tab(WIDE, elsewhere), id: "mac/one", on_laptop: elsewhere });
+  manager.setSizes([far(false)]);
+  await manager.showTab("mac/one");
+  parse();
+  expect(mayAnswer()).toBe(true);
+  // What is in the picture was answered long ago.
+  manager.drawPicture("mac/one", { data: letters("x"), sizes: [{ at: 0, size: WIDE }] });
+  expect(mayAnswer()).toBe(false);
+  parse();
+  expect(mayAnswer()).toBe(true);
+  manager.setSizes([far(true)]);
+  expect(mayAnswer()).toBe(false);
+});
+
+it("leaves the answers to another laptop, but not to a phone", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const manager = newManager();
+  await manager.showTab("one");
+  manager.setSizes([tab(PHONE, true)]);
+  expect(mayAnswer()).toBe(true);
+  manager.setSizes([{ ...tab(WIDE, true), on_laptop: true }]);
+  expect(mayAnswer()).toBe(false);
+});
+
+it("says nothing about another screen that has the same size", async () => {
+  vi.stubGlobal("requestAnimationFrame", (draw: () => void) => draw());
+  const manager = newManager();
+  manager.setSizes([{ ...tab(WIDE, true), on_laptop: true }]);
+  await manager.showTab("one");
+  parse();
+  const { classList: classes } = terminal.open.mock.calls[0][0];
+  expect(classes.contains("same-size")).toBe(true);
+  manager.setSizes([{ ...tab(PHONE, true), on_laptop: true }]);
+  parse();
+  expect(classes.contains("same-size")).toBe(false);
+});
+
+it("shrinks a terminal that is larger than the window", async () => {
+  vi.stubGlobal("requestAnimationFrame", (draw: () => void) => draw());
+  const manager = newManager();
+  manager.setSizes([{ ...tab({ cols: 200, rows: 40 }, true), on_laptop: true }]);
+  await manager.showTab("one");
+  parse();
+  expect(terminal.element.style).toMatchObject({ transform: "scale(0.5)", width: "200%", height: "200%" });
+  manager.setSizes([tab(WIDE)]);
+  parse();
+  expect(terminal.element.style).toMatchObject({ transform: "", width: "", height: "" });
 });

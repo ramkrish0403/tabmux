@@ -645,15 +645,19 @@ async fn stays_awake_while_agents_work() {
 
     laptop.ask(json!({"set_phone": {"keep_awake": true}}));
     laptop.until("awake", |p| p["awake"] == true);
-    let said = std::fs::read_to_string(laptop.saved("awake")).unwrap();
-    assert!(said.contains("handle-lid-switch"), "{said}");
+    let said = laptop.saved("awake");
+    let helper_says = |what: &str| {
+        let end = Instant::now() + PATIENCE;
+        // The helper takes a moment to write it.
+        while !std::fs::read_to_string(&said).is_ok_and(|s| s.contains(what)) {
+            assert!(Instant::now() < end, "no {what}");
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    };
+    helper_says("handle-lid-switch");
     // It ends with `tabmuxd`, even if that crashes.
     laptop.daemon.kill().unwrap();
-    let end = Instant::now() + PATIENCE;
-    while std::fs::read_to_string(laptop.saved("awake")).unwrap() != "over\n" {
-        assert!(Instant::now() < end, "still awake");
-        std::thread::sleep(Duration::from_millis(30));
-    }
+    helper_says("over");
 }
 
 #[tokio::test(flavor = "multi_thread")]

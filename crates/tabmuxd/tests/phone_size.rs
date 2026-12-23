@@ -1,7 +1,7 @@
 //! One terminal shown on this computer and on a phone. See `src/manager/phone.rs`.
 use std::time::{Duration, Instant};
 use tabmux_protocol::{AttentionReason, StateSnapshot, TabDto, TermSize};
-use tabmuxd::manager::SessionManager;
+use tabmuxd::manager::{Device, SessionManager};
 use tokio::sync::broadcast;
 
 const LAPTOP: TermSize = TermSize {
@@ -9,6 +9,13 @@ const LAPTOP: TermSize = TermSize {
     rows: 40,
 };
 const PHONE: TermSize = TermSize { cols: 50, rows: 30 };
+
+fn phone(connection: u64) -> Device {
+    Device {
+        connection,
+        is_laptop: false,
+    }
+}
 
 struct Fixture {
     _tmp: tempfile::TempDir,
@@ -70,7 +77,7 @@ fn the_screen_used_last_decides_the_size() {
     let id = fx.tab.clone();
     assert_eq!(fx.tab().size, Some(LAPTOP));
 
-    fx.mgr.hold_tab(&id, 1, PHONE).unwrap();
+    fx.mgr.hold_tab(&id, phone(1), PHONE).unwrap();
     assert_eq!((fx.tab().size, fx.tab().on_phone), (Some(PHONE), true));
     assert_eq!(fx.program_sees(), "30 50");
 
@@ -90,9 +97,9 @@ fn the_screen_used_last_decides_the_size() {
 fn a_phone_that_leaves_gives_the_size_back() {
     let mut fx = Fixture::new();
     let id = fx.tab.clone();
-    fx.mgr.hold_tab(&id, 1, PHONE).unwrap();
+    fx.mgr.hold_tab(&id, phone(1), PHONE).unwrap();
     // The same phone came back over a new connection before the old one was given up.
-    fx.mgr.hold_tab(&id, 2, PHONE).unwrap();
+    fx.mgr.hold_tab(&id, phone(2), PHONE).unwrap();
     fx.mgr.leave_tab(&id, 1);
     assert!(fx.tab().on_phone);
     fx.mgr.leave_tab(&id, 2);
@@ -107,10 +114,10 @@ fn a_phone_never_makes_a_terminal_larger() {
         cols: 200,
         rows: 90,
     };
-    fx.mgr.hold_tab(&id, 1, wide).unwrap();
+    fx.mgr.hold_tab(&id, phone(1), wide).unwrap();
     assert_eq!(fx.tab().size, Some(LAPTOP));
     let tiny = TermSize { cols: 1, rows: 0 };
-    fx.mgr.hold_tab(&id, 1, tiny).unwrap();
+    fx.mgr.hold_tab(&id, phone(1), tiny).unwrap();
     assert_eq!(fx.tab().size, Some(TermSize { cols: 20, rows: 8 }));
 }
 
@@ -119,7 +126,7 @@ fn holding_a_tab_leaves_the_selection_alone() {
     let mut fx = Fixture::new();
     let ws = fx.mgr.snapshot().workspaces[0].id.clone();
     let second = fx.mgr.create_tab(&ws, None, None).unwrap().id;
-    fx.mgr.hold_tab(&fx.tab.clone(), 1, PHONE).unwrap();
+    fx.mgr.hold_tab(&fx.tab.clone(), phone(1), PHONE).unwrap();
     let active = fx.mgr.snapshot().workspaces[0].active_tab_id.clone();
     assert_eq!(active, Some(second));
 }
@@ -142,7 +149,7 @@ fn results_are_seen_where_somebody_looks() {
     fx.mgr.set_window_focus(1, false);
     report(&mut fx, "done");
     wait("the result", || finished(fx.tab()));
-    fx.mgr.view_tab(&id, 1).unwrap();
+    fx.mgr.view_tab(&id, phone(1), true).unwrap();
     assert!(!finished(fx.tab()), "a phone shows the tab");
     fx.mgr.leave_tab(&id, 1);
 
@@ -188,7 +195,7 @@ fn a_picture_shows_what_was_printed_in_other_widths() {
     term.process_output(format!("{line}\r\nend\r\n").as_bytes());
     term.resize(50, 10);
     term.process_output(format!("{line}\r\nend\r\n{}new\r\n", redraw(3)).as_bytes());
-    let screen = drawn(&term.picture());
+    let screen = drawn(&term.picture(usize::MAX));
     assert_eq!(
         screen.lines().filter(|l| l.starts_with('x')).count(),
         1,
@@ -200,9 +207,9 @@ fn a_picture_shows_what_was_printed_in_other_widths() {
     );
 
     term.process_output(b"\x1b[?1049h\x1b[2J\x1b[Hfull screen");
-    assert_eq!(drawn(&term.picture()), "full screen");
+    assert_eq!(drawn(&term.picture(usize::MAX)), "full screen");
     term.process_output(b"\x1b[?1049l");
-    assert!(drawn(&term.picture()).ends_with("new"));
+    assert!(drawn(&term.picture(usize::MAX)).ends_with("new"));
 }
 
 /// Full-screen programs redraw after every change, and the picture must survive that.
@@ -223,7 +230,10 @@ fn any_output_survives_a_change_of_width() {
             }
             term.snapshot_for_attach();
             term.snapshot_scrollback_text(500);
-            assert_eq!(drawn(&term.picture()), drawn(&term.picture()));
+            assert_eq!(
+                drawn(&term.picture(usize::MAX)),
+                drawn(&term.picture(usize::MAX))
+            );
         }
     }
 }
