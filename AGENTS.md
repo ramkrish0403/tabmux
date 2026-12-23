@@ -92,6 +92,7 @@ Preserve these behaviors when modifying the codebase:
 9. **Agent status (`crates/tabmuxd/src/status.rs`, `src/attention.ts`):**
    - Programs report what they do with OSC 7501. `tabmuxd` reads the reports from terminal output and answers the question whether it understands them. It answers straight from the thread that reads the output, because a program gives up as soon as the window answers its next question. That answer may never block, or the program and the thread wait for each other.
    - Reports are untrusted text. Keep the limits, and show messages only as text. `tabmuxd` never repeats anything from a report back to a program, and never saves one.
+   - Programs that report nothing are noticed too: `notice_agents` looks every 2 seconds which agents run.
    - `tabmuxd` decides what is seen: finished and failed marks go when their tab is on screen, requests only when the program takes them back or ends. The interface just hides the mark of the tab on screen.
    - The card with details opens beside the sidebar, where pages would cover it. `BrowserManager.makeRoom` keeps it visible: on Linux pages leave a hole for it, both when they paint and for the mouse, and on macOS they step aside. Check this with a page on screen and look at the picture, because the mouse can reach a card that nobody sees.
 

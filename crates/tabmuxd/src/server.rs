@@ -85,7 +85,11 @@ pub async fn run_daemon(
                         // A program can report as fast as it can write.
                         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                     }
-                    _ = interval.tick() => mgr.lock().await.drop_ended_reports(),
+                    _ = interval.tick() => {
+                        let mut mgr = mgr.lock().await;
+                        mgr.drop_ended_reports();
+                        mgr.notice_agents();
+                    }
                 }
             }
         });

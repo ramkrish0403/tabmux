@@ -758,3 +758,21 @@ async fn opens_a_workspace_in_a_folder_of_the_laptop() {
     }
     assert_eq!(laptop.state()["workspaces"].as_array().unwrap().len(), 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_an_agent_that_is_started_by_hand() {
+    let mut laptop = Laptop::switched_on();
+    let (mut page, _) = laptop.allowed().await;
+    let tab = laptop.tab.clone();
+    page.open(&tab).await;
+    let agent = |m: &Value| m["workspaces"][0]["tabs"][0]["agent"].clone();
+    for (data, expected) in [
+        ("bash -c 'exec -a claude sleep 60'\r", json!("claude")),
+        ("\u{3}", Value::Null),
+    ] {
+        // It says nothing about itself, and nobody asks for the list meanwhile.
+        page.say(json!({"type": "keys", "tab_id": tab, "data": data}))
+            .await;
+        page.hears_that("state", |m| agent(m) == expected).await;
+    }
+}

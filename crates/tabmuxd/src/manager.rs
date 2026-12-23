@@ -360,6 +360,21 @@ impl SessionManager {
         }
     }
 
+    /// Agents that are started or ended by hand do not tell anyone.
+    pub fn notice_agents(&mut self) {
+        let before = self.agents();
+        self.refresh_metadata(false);
+        if self.agents() != before {
+            self.emit_state();
+        }
+    }
+
+    fn agents(&self) -> Vec<Option<String>> {
+        let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
+        tabs.map(|t| t.agent.as_ref().map(|a| a.tool.clone()))
+            .collect()
+    }
+
     /// Takes back requests of programs that were stopped before they could do it.
     pub fn drop_ended_reports(&mut self) {
         let rules = &self.config.agent_resume_rules;
