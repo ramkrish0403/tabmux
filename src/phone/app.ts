@@ -439,7 +439,7 @@ export class PhoneApp {
       ...needs.map((p) => this.item(p, "ask")),
       ...(done.length > 0 ? [h("h2", {}, "Finished"), ...done.map((p) => this.item(p, "row"))] : []),
       h("h2", {}, "Workspaces"),
-      ...this.workspaces.flatMap((ws) => this.workspace(ws, !closed.includes(ws.id))),
+      ...this.workspaces.map((ws) => this.workspace(ws, !closed.includes(ws.id))),
     );
     this.home.classList.toggle("stale", lost);
   }
@@ -466,7 +466,7 @@ export class PhoneApp {
     );
   }
 
-  private workspace(ws: PhoneWorkspace, open: boolean): HTMLElement[] {
+  private workspace(ws: PhoneWorkspace, open: boolean): HTMLElement {
     const number = (mark: Mark) => {
       const n = ws.tabs.filter((t) => markOf(t) === mark).length;
       return n > 0 && h("i", { class: `n ${mark}` }, String(n));
@@ -480,7 +480,7 @@ export class PhoneApp {
       number("needs"),
       number("done"),
     );
-    if (!open) return [head];
+    if (!open) return h("div", { class: "group" }, head);
     const rows = ws.tabs.map((tab) =>
       h(
         "button",
@@ -488,7 +488,8 @@ export class PhoneApp {
         h("span", { class: "r" }, this.logo(tab), h("b", {}, tab.name), this.state(tab)),
       ),
     );
-    return [head, ...(rows.length > 0 ? rows : [h("p", { class: "empty" }, "No terminals here")])];
+    const tabs = rows.length > 0 ? rows : [h("p", { class: "empty" }, "No terminals here")];
+    return h("div", { class: "group" }, head, h("div", { class: "tabs" }, ...tabs));
   }
 
   private state(tab: PhoneTab): HTMLElement | null {

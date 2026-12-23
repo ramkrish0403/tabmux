@@ -84,7 +84,8 @@ h2 { font-size: 14px; font-weight: 600; color: var(--ink2); padding: 14px 18px 7
 .ask { display: block; width: calc(100% - 24px); margin: 0 12px 8px; padding: 13px 14px; border-radius: 14px; background: #2a2217; border: 1px solid #4d3b1f; }
 .ask:active { background: #33291b; }
 .row { display: block; width: 100%; padding: 11px 18px; min-height: 48px; }
-.row:active, .ws:active { background: var(--hover); }
+.row:active { background: var(--hover); }
+.ws:active { background: #292d40; }
 .r { display: grid; grid-template-columns: 20px 1fr auto; column-gap: 11px; align-items: center; }
 .r img, .r svg, .title img, .title svg { width: 18px; height: 18px; flex: none; }
 .r svg, .title svg { color: var(--ink3); }
@@ -96,12 +97,17 @@ h2 { font-size: 14px; font-weight: 600; color: var(--ink2); padding: 14px 18px 7
 em.needs { color: var(--needs); }
 em.done { color: var(--done); }
 
-.ws { display: flex; width: 100%; align-items: center; gap: 9px; padding: 12px 18px; min-height: 52px; border-top: 1px solid var(--line); }
-.ws b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A workspace and its tabs. */
+.group { margin: 0 12px 10px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.ws { display: flex; width: 100%; align-items: center; gap: 10px; padding: 11px 14px; min-height: 50px; background: var(--on); }
+.ws b { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ws span { flex: 1; color: var(--ink3); font-size: 13px; white-space: nowrap; }
 .ws svg { width: 12px; height: 12px; color: var(--ink3); flex: none; transition: transform .15s; }
 .ws.open svg { transform: rotate(90deg); }
-.empty { padding: 4px 18px 16px 39px; color: var(--ink3); font-size: 14px; }
+.tabs { padding: 4px 0; }
+.tabs .row { padding: 10px 14px 10px 36px; min-height: 46px; }
+.tabs .row b { font-weight: 400; }
+.empty { padding: 10px 14px 10px 36px; color: var(--ink3); font-size: 14px; }
 
 .n { flex: none; min-width: 21px; height: 20px; padding: 0 6px; border-radius: 10px; font-size: 13px; font-weight: 700; font-style: normal; display: inline-flex; align-items: center; justify-content: center; }
 .n.needs { background: var(--needs); color: #1d1407; }
