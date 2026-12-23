@@ -8,14 +8,14 @@ Guidance for coding agents working in the `tabmux` repository.
 
 Core UI scope is intentionally minimal:
 - Left vertical sidebar of renameable **workspaces** (each showing its name and currently selected tab).
-- Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs, browser tabs + read-only Markdown/HTML preview tabs, no split panes).
+- Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs, browser tabs + read-only Markdown/HTML/image preview tabs, no split panes).
 - New workspaces use a native folder picker. Workspace and tab context menus act on the item that was right-clicked, even when it is inactive.
 
 ## Repository Layout
 
 - `crates/tabmux-protocol/` — Shared Unix-socket wire protocol (4-byte big-endian length-prefixed JSON frames) and cross-platform socket/config/data path helpers. Pure Rust, zero UI/PTY dependencies.
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
-- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
+- `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML/image path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
 - `crates/tabmuxd/src/laptops/` — The connection to `tabmuxd` on the user's other laptops, whose terminals the window can use too.
 - `src/phone/` — The page for the user's phone, built separately (`npm run build:phone`) into `crates/tabmuxd/dist` and served by `tabmuxd` (`crates/tabmuxd/src/phone/`).
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
@@ -65,10 +65,12 @@ Preserve these behaviors when modifying the codebase:
    - On macOS, `libc::vnode_info_path::vip_path` is typed as `[[c_char; 32]; 32]`; always `.cast::<libc::c_char>()` before passing to `CStr::from_ptr`.
    - Maintain platform-adapted keyboard shortcuts (`Cmd` on macOS, `Ctrl+Shift` on Linux).
 6. **Read-only preview tab isolation (`src-tauri/src/preview.rs`, `src/previewManager.ts`, `src/markdown.ts`):**
-   - Preview tabs (`TabKind::Markdown`, `TabKind::Html`) spawn zero PTYs in `tabmuxd`, deduplicate per workspace, insert right beside the invoking tab, and persist across restarts/quits.
+   - Preview tabs (`TabKind::Markdown`, `TabKind::Html`, `TabKind::Image`) spawn zero PTYs in `tabmuxd`, deduplicate per workspace, insert right beside the invoking tab, and persist across restarts/quits.
    - `PreviewHttpServer` must start lazily, bind strictly to `127.0.0.1:0`, gate every directory behind a random per-folder token, and reject any canonicalized path outside the registered root directory.
    - The code for finding, sharing and reading files is in `crates/tabmux-protocol/src/files.rs`, used by the window for own files and by `tabmuxd` for other devices. `src/pageFrame.ts` shows HTML pages in both interfaces. It loads a new version behind the old one, and `place.js`, which the servers add to each page, keeps the place.
    - HTML preview iframes must keep `sandbox="allow-scripts"` **without** `allow-same-origin` so previewed pages never gain access to Tauri IPC, and `renderMarkdown()` must escape all raw HTML and reject `javascript:`/`vbscript:`/`data:` link schemes.
+   - Show images only through `<img>` (`src/images.ts`), where SVGs run no scripts. A text may load only images in its own folder (`imageAddress`).
+   - Older versions drop the connection on a tab kind they do not know, which closes the GUI. Send `image` only to daemons that report `supports_images`, and mention images only to devices that said `images` in their `hello` (`Reader` in `crates/tabmuxd/src/phone/messages.rs`). A new kind of tab needs the same.
 
 7. **Workspace folders and session restore (`crates/tabmuxd/src/manager.rs`):**
    - Persist the workspace folder separately from each tab's `cwd`. New terminals use an explicit directory override first, then the workspace folder. Unscoped workspaces retain active-tab inheritance.
@@ -106,6 +108,7 @@ Preserve these behaviors when modifying the codebase:
    - `tabmuxd` types one message at a time, and never holds the manager's lock while it waits for a phone or for Tailscale.
    - Send phone requests only to daemons that report `phone` in their state.
    - New tabs from the phone (`phone/new_tab.rs`) go through the same memory of IDs as messages, so none opens twice. An agent gets its first message as an argument, through `TABMUX_MESSAGE`: typed later, it could answer a question the agent asks at its start, and as part of the command the shell would read it.
+   - What is typed in the menu (`newTab.ts`, `rename.ts`) must survive news from the laptops, and the terminal must not change its size for the keyboard meanwhile (`drawMenu` and `settle` in `src/phone/app.ts`).
    - Closing a tab from the phone needs no answer, because the list tells when it is gone. After a lost connection the page must not ask again on its own: somebody may use the tab by then.
    - Several laptops share one page (`src/phone/laptops.ts`). The page connects to each one directly and has a token for each. A laptop never passes on anything but the names and addresses of the others. The page only asks to be allowed when the user taps **Connect**. Laptops may run different versions: ignore unknown requests, and add new fields as optional ones.
    - Tab IDs alone do not say where a tab is. Answers count only if they come from the laptop that was asked (`openOn` in `src/phone/app.ts`).

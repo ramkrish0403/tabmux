@@ -1,6 +1,6 @@
 # Files of a laptop on the phone and on other laptops
 
-Markdown and HTML files that an agent made, shown where the user talks to it: on the phone, and on another laptop.
+Markdown and HTML files and images that an agent made, shown where the user talks to it: on the phone, and on another laptop.
 
 ## What it does
 
@@ -10,6 +10,7 @@ Markdown and HTML files that an agent made, shown where the user talks to it: on
 - The message box stays below it, with the agent's last answer above, so that a design can be discussed while looking at it. Agents that report nothing have just the message box.
 - The menu under the title lists the workspace's files below its tabs, newest first: open previews, and files that were mentioned in its terminals.
 - **Laptop width** shows an HTML page as wide as on a laptop, only smaller. The ⋯ menu shows the source.
+- An image is as wide as the screen at most. If it had to be made smaller, **Actual size** or a tap on it shows all of its pixels.
 
 **Between two laptops**
 
@@ -18,6 +19,7 @@ Markdown and HTML files that an agent made, shown where the user talks to it: on
 **On both**
 
 - The view follows the file, and the images and styles of an HTML page. It keeps its place on the page.
+- Markdown shows the images in its folder, and folders in there. Others are links that open the image.
 - Read-only. Pages run their scripts, but reach neither terminals nor logins.
 - Running servers such as `localhost:3000` are not covered.
 
@@ -33,6 +35,9 @@ Markdown and HTML files that an agent made, shown where the user talks to it: on
 - **Names that were wrapped** by the program itself are tried together with the next line, because terminals on a phone are narrow.
 - **The last answer** comes from the agent's own report, which is dropped as soon as somebody has seen it. The text is kept apart until the agent works again. It is never saved.
 - **Versions** may differ. A laptop says whether it can show files, and is not asked otherwise. It lists preview tabs only for laptops that understand them.
+- **Images came later** (v0.1.20). Older versions drop a connection that mentions a kind of file they do not know. So phones and laptops say in their greeting that they know images, and hear nothing about images otherwise. `tabmuxd` says so in its state (`supports_images`), because a window may be newer than the `tabmuxd` it talks to.
+- **Images are `<img>`**, in which drawings (SVG) run no scripts and load nothing. A new version appears once all of it has arrived. While a program still writes it, the old one stays.
+- **Images in Markdown have to be in its folder**, because the token of a file opens nothing else. Anything more would let a text reach files that nobody opened.
 
 ## Approaches considered
 

@@ -5,7 +5,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 ## Features
 - **Vertical renameable workspaces** in a sleek left sidebar — each workspace displays its name and its currently selected tab.
 - **Horizontal renameable tabs** along the top bar for the active workspace (one terminal per tab, starting in the workspace folder).
-- **Read-only Markdown & HTML preview tabs:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and Rendered/Source toggle. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
+- **Read-only preview tabs for Markdown, HTML & images:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` or image (`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.avif`/`.svg`/`.bmp`) path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and Rendered/Source toggle. Images fit the window, and a click shows them in actual size. Markdown shows the images that are in its folder. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
 - **Browser tabs** beside your terminals. Each one stays in its workspace, while logins are shared by every workspace. Add profiles to stay signed in to several accounts at once. Needs macOS 14 or newer on a Mac. [More below](#browser-tabs).
 - **Low RAM architecture:**
   - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (from about 5 MB RAM, growing with the history of your tabs) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
@@ -49,7 +49,7 @@ Intel Macs are not supported.
 tabmux hooks status      # inspect integration files without changing them
 tabmux hooks install     # set up all four agents, or specify names such as codex pi
 tabmux hooks remove      # remove Tabmux integrations for all or selected agents
-tabmux open <path>       # open a .md or .html file as a rendered preview tab
+tabmux open <path>       # open a Markdown, HTML or image file as a preview tab
 tabmux open <url>        # open an http(s) address in a browser tab
 tabmux update            # download and install latest release (prompts to restart if running)
 tabmux update --restart  # update and restart tabmuxd + GUI automatically
@@ -86,10 +86,10 @@ Click the phone at the top of the sidebar and switch on **Use tabmux from your o
 The page shows which agents need you, and all your workspaces. Open a terminal to read along, tap one of the offered numbers, use the row of keys, or write a message.
 
 - **Changing tabs:** tap the name at the top for the other tabs and workspaces, or swipe the terminal to the side for the next workspace.
-- **Designs and documents:** names of Markdown and HTML files in a terminal are underlined. Tap one to see it, and go on writing to the agent below it. It refreshes when the agent changes the file. **Laptop width** shows a page as it looks on a big screen. The name at the top lists the workspace's other files.
+- **Designs, documents and images:** names of Markdown, HTML and image files in a terminal are underlined. Tap one to see it, and go on writing to the agent below it. It refreshes when the agent changes the file. **Laptop width** shows a page as it looks on a big screen. The name at the top lists the workspace's other files.
 - **New tab** starts a terminal or an agent, with its first message if you like. Choose a workspace for it, or a folder on the computer that becomes a new one. The computer's screen stays where it is.
 - **Several laptops:** switch it on on each of them. They then show up on the same page, as **Connect** and their name. Tap that and choose **Allow** on that laptop. After that the page lists what needs you on all of them, and **New tab** asks for the laptop first. One that sleeps is greyed out, the others go on.
-- **⋯** at the top holds what you rarely need, and **Close tab**. It asks first, because whatever runs in the tab stops.
+- **⋯** at the top holds what you rarely need: new names for the tab and its workspace, and **Close tab**. That asks first, because whatever runs in the tab stops.
 - **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
 - **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.
 - **Stay awake while agents work** keeps the computer from sleeping until 30 minutes after the last agent finished. On Linux that includes a closed lid, so switch it off before you pack the laptop. A Mac always sleeps when its lid is closed.
@@ -110,7 +110,7 @@ Switch on **Use tabmux from your other devices** on each of them, as above. They
 - **New, renamed, closed:** point at the name and click **+** to open one of its folders as a workspace. Right-click a tab or workspace for the rest.
 - **Same terminal, two screens:** it has the size of the screen you used last. Click or type on the other one to use it there.
 - **Asleep or closed:** the laptop is greyed out and comes back by itself. Its agents pause while it sleeps.
-- **Designs and documents:** `Ctrl+Click` (`Cmd+Click` on macOS) a Markdown or HTML file in its terminals, as in your own. The file stays there and you see it here.
+- **Designs, documents and images:** `Ctrl+Click` (`Cmd+Click` on macOS) a Markdown, HTML or image file in its terminals, as in your own. The file stays there and you see it here.
 - **Browser tabs** stay on their laptop. Links in its terminals open in your default browser.
 - To end it, right-click the name and choose **Disconnect**.
 
@@ -175,7 +175,7 @@ Shared servers can hide the conversation ID from the terminal. To associate a ch
 | New line in an agent's prompt | `Shift+Enter` | `Shift+Enter` |
 | Copy / Paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` |
 | Jump to the top or bottom | Arrows at the ends of the scroll bar | Arrows at the ends of the scroll bar |
-| Preview `.md`/`.html` path in output | `Ctrl+Click` | `Cmd+Click` |
+| Preview Markdown, HTML or image path in output | `Ctrl+Click` | `Cmd+Click` |
 | Address bar, or a new browser tab | `Ctrl+Shift+L` | `Cmd+L` |
 | Font zoom, or page zoom in a browser tab | `Ctrl` + `+` / `-` / `0` | `Cmd` + `+` / `-` / `0` |
 | **Restart UI (keep shells live)** | **Restart** button | **Restart** button |
