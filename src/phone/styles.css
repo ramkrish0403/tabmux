@@ -139,17 +139,14 @@ em.done { color: var(--done); }
 
 /* Below the bar, which is 59 pixels high. */
 .shade { position: absolute; z-index: 3; inset: 59px 0 0; background: rgba(8, 9, 13, .55); }
-.menu { position: absolute; z-index: 4; top: 59px; left: 0; right: 0; max-height: min(70%, 520px); padding: 0; background: var(--bar); border-bottom: 1px solid #33384c; border-radius: 0 0 16px 16px; box-shadow: 0 18px 40px rgba(0, 0, 0, .5); }
-.menu .tabs { padding: 6px 0 10px; }
+.menu { position: absolute; z-index: 4; top: 59px; left: 0; right: 0; max-height: 76%; padding: 0; background: var(--bar); border-bottom: 1px solid #33384c; border-radius: 0 0 16px 16px; box-shadow: 0 18px 40px rgba(0, 0, 0, .5); }
+.menu h2 { padding: 13px 18px 4px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .tabs { padding: 0; }
+.menu .tabs + h2 { margin-top: 7px; border-top: 1px solid var(--line); }
+.menu .tabs:last-child { padding-bottom: 9px; }
 .menu .tabs .row { padding-left: 18px; }
 .menu .row[aria-current] { background: var(--on); }
 .menu .row[aria-current] b { font-weight: 650; }
-.menu .empty { padding-left: 18px; }
-.chips { display: flex; gap: 8px; overflow-x: auto; overscroll-behavior: contain; padding: 12px 14px 6px; scrollbar-width: none; }
-.chips::-webkit-scrollbar { display: none; }
-.chip { flex: none; max-width: 220px; min-height: 44px; padding: 0 15px; border: 1px solid var(--line); border-radius: 22px; display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--ink2); }
-.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip.on { background: #26293a; border-color: #454b69; color: var(--ink); font-weight: 600; }
 .action { display: block; width: 100%; min-height: 52px; padding: 12px 18px; }
 .action + .action { border-top: 1px solid var(--line); }
 .action:active { background: var(--hover); }

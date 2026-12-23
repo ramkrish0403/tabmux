@@ -52,8 +52,6 @@ export class PhoneApp {
   private readonly menu = h("div", { class: "menu scroll" });
   private readonly shade = h("div", { class: "shade" });
   private menuShows: "tabs" | "more" | null = null;
-  /** The workspace whose tabs are listed there. */
-  private menuWorkspace: string | null = null;
   private readonly others = h("i", { class: "n needs" });
   private readonly terminal = h("div", { class: "terminals" });
   private readonly touch = h("div", { class: "touch" });
@@ -230,14 +228,9 @@ export class PhoneApp {
   private clicked(target: Element): void {
     const button = target.closest<HTMLElement>("button");
     if (!button) return;
-    const { tab, ws, chip } = button.dataset;
+    const { tab, ws } = button.dataset;
     if (tab) this.goTo(tab);
     else if (ws) this.toggleWorkspace(ws);
-    else if (chip) {
-      this.menuWorkspace = chip;
-      this.pressed = false;
-      this.drawMenu();
-    }
     else if (button.classList.contains("back")) this.goBack();
     else if (button.classList.contains("again")) this.link.askAgain();
   }
@@ -618,11 +611,11 @@ export class PhoneApp {
 
   private openMenu(menu: "tabs" | "more" | null): void {
     this.menuShows = menu === this.menuShows ? null : menu;
-    this.menuWorkspace = null;
     this.pressed = false;
     if (this.menuShows) this.box.blur();
     this.drawMenu();
-    this.menu.querySelector(".chip.on")?.scrollIntoView({ block: "nearest", inline: "center" });
+    this.menu.scrollTop = 0;
+    this.menu.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
   }
 
   private drawMenu(): void {
@@ -635,29 +628,19 @@ export class PhoneApp {
       delete this.menu.dataset.shows;
       return;
     }
-    const chosen = this.workspaces!.find((ws) => ws.id === this.menuWorkspace) ?? place.ws;
-    const key = JSON.stringify([this.menuShows, this.openId, chosen.id, this.workspaces]);
+    const key = JSON.stringify([this.menuShows, this.openId, this.workspaces]);
     if (this.menu.dataset.shows === key || this.pressed) return;
     this.menu.dataset.shows = key;
-    const scrolled = this.menu.querySelector(".chips")?.scrollLeft ?? 0;
+    const { scrollTop } = this.menu;
     this.menu.replaceChildren(
-      ...(this.menuShows === "tabs" ? this.otherTabs(chosen) : this.rareActions(place.tab)),
+      ...(this.menuShows === "tabs" ? this.allTabs() : this.rareActions(place.tab)),
     );
-    const chips = this.menu.querySelector(".chips");
-    if (chips) chips.scrollLeft = scrolled;
+    this.menu.scrollTop = scrollTop;
   }
 
-  private otherTabs(chosen: PhoneWorkspace): HTMLElement[] {
-    const chips = this.workspaces!.map((ws) =>
-      h(
-        "button",
-        { class: ws === chosen ? "chip on" : "chip", "data-chip": ws.id, "aria-pressed": String(ws === chosen) },
-        h("span", {}, ws.name),
-        ...this.numbers(ws),
-      ),
-    );
-    const list = this.tabs(chosen);
-    return chips.length > 1 ? [h("div", { class: "chips" }, ...chips), list] : [list];
+  private allTabs(): HTMLElement[] {
+    const workspaces = this.workspaces!.filter((ws) => ws.tabs.length > 0);
+    return workspaces.flatMap((ws) => [h("h2", {}, ws.name), this.tabs(ws)]);
   }
 
   private rareActions(tab: PhoneTab): HTMLElement[] {
