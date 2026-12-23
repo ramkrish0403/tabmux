@@ -1,5 +1,5 @@
 //! What the user switched on, who may use the page, and who asks to.
-use super::tailscale::{Me, Peer};
+use super::tailscale::{Me, Peer, Problem};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
@@ -61,7 +61,7 @@ pub struct Desk {
     pub settings: Settings,
     pub me: Option<Me>,
     pub reachable: bool,
-    pub problem: Option<String>,
+    pub problem: Option<Problem>,
     pub awake: bool,
     waiting: Vec<Waiting>,
     connected: Vec<Connected>,
@@ -98,7 +98,8 @@ impl Desk {
             keep_awake: self.settings.keep_awake,
             awake: self.awake,
             addresses: self.addresses(),
-            problem: self.problem.clone(),
+            problem: self.problem.as_ref().map(|p| p.text.clone()),
+            fix: self.problem.as_ref().and_then(|p| p.fix.clone()),
             devices: devices.collect(),
             requests: self.waiting.iter().map(|w| w.request.clone()).collect(),
         }

@@ -1492,6 +1492,11 @@ body,
   white-space: nowrap;
 }
 
+.phone-panel .command {
+  font-family: "Fira Mono", "SF Mono", Menlo, monospace;
+  font-size: 12px;
+}
+
 .phone-panel .phone-address:hover {
   background: #272b3e;
 }

@@ -44,6 +44,8 @@ export interface PhoneState {
   awake: boolean;
   addresses: string[];
   problem?: string | null;
+  /** What helps: a command for a terminal, or a website. */
+  fix?: { run: string } | { open: string } | null;
   devices: { id: string; name: string; connected: boolean }[];
   requests: PhoneRequest[];
 }

@@ -117,7 +117,7 @@ export class PhonePanel {
     if (!phone.enabled) {
       return [h("p", {}, "Opens a page with your terminals for the phone's browser. Only devices signed in to your own Tailscale can reach it, and each new one has to be allowed here.")];
     }
-    if (phone.problem) return [h("p", { class: "phone-problem" }, phone.problem)];
+    if (phone.problem) return [h("p", { class: "phone-problem" }, phone.problem), ...this.fix(phone)];
     const [address, other] = phone.addresses;
     if (!address) return [h("p", {}, "Starting…")];
     const nodes: Node[] = [];
@@ -128,6 +128,16 @@ export class PhonePanel {
     nodes.push(this.act(this.copied ? "Copied" : address, "phone-address", () => this.copy(address), "Copy the address"));
     if (other && this.adding) nodes.push(h("p", {}, `If that does not open: ${other}`));
     return nodes;
+  }
+
+  private fix({ fix }: PhoneState): Node[] {
+    if (!fix) return [];
+    if ("open" in fix) {
+      return [this.act("Get Tailscale", "phone-address", () => run(backend.openExternalUrl(fix.open)), fix.open),
+        h("p", {}, "Install it here and on your phone, and sign in to the same account on both.")];
+    }
+    return [this.act(this.copied ? "Copied" : fix.run, "phone-address command", () => this.copy(fix.run), "Copy the command"),
+      h("p", {}, "Run this in a terminal tab. The page starts by itself a few seconds later.")];
   }
 
   private devices(phone: PhoneState): HTMLElement {
@@ -148,8 +158,8 @@ export class PhonePanel {
     return list;
   }
 
-  private copy(address: string): void {
-    void backend.writeClipboard(address);
+  private copy(text: string): void {
+    void backend.writeClipboard(text);
     this.copied = true;
     this.draw();
     window.setTimeout(() => {

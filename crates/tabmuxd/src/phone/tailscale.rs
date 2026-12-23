@@ -4,6 +4,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
+use tabmux_protocol::PhoneFix;
 
 /// Where Tailscale is installed when it is not on the search path. Programs started
 /// from the macOS desktop get a very short one.
@@ -17,6 +18,49 @@ const PLACES: &[&str] = &[
 #[derive(Clone)]
 pub struct Tailscale {
     program: Option<PathBuf>,
+}
+
+/// Why Tailscale cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Problem {
+    pub text: String,
+    pub fix: Option<PhoneFix>,
+}
+
+impl<T: Into<String>> From<T> for Problem {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            fix: None,
+        }
+    }
+}
+
+impl Problem {
+    /// Nothing but a command helps on Linux. macOS has an app for it.
+    fn new(text: &str, command: &str) -> Self {
+        match cfg!(target_os = "macos") {
+            true => format!("{text} Open the Tailscale app.").into(),
+            false => Self {
+                text: text.into(),
+                fix: Some(PhoneFix::Run(command.into())),
+            },
+        }
+    }
+
+    fn not_installed() -> Self {
+        let system = if cfg!(target_os = "macos") {
+            "mac"
+        } else {
+            "linux"
+        };
+        Self {
+            text: "Tailscale is not installed on this computer.".into(),
+            fix: Some(PhoneFix::Open(format!(
+                "https://tailscale.com/download/{system}"
+            ))),
+        }
+    }
 }
 
 /// This computer in the user's Tailscale network.
@@ -68,10 +112,10 @@ impl Tailscale {
         }
     }
 
-    async fn ask(&self, args: &[&str]) -> Result<Value, String> {
+    async fn ask(&self, args: &[&str]) -> Result<Value, Problem> {
         // It may be installed at any time.
         let program = self.program.clone().or_else(installed);
-        let program = program.ok_or("Install Tailscale on this computer first.")?;
+        let program = program.ok_or_else(Problem::not_installed)?;
         let running = tokio::process::Command::new(program)
             .args(args)
             // The macOS app would otherwise open its window.
@@ -83,14 +127,17 @@ impl Tailscale {
             .await
             .map_err(|_| "Tailscale does not answer.")?
             .map_err(|e| format!("Tailscale could not be started: {e}"))?;
-        serde_json::from_slice(&output.stdout).map_err(|_| "Tailscale is not running.".into())
+        serde_json::from_slice(&output.stdout).map_err(|_| {
+            let start = "sudo systemctl enable --now tailscaled";
+            Problem::new("Tailscale is not running.", start)
+        })
     }
 
-    pub async fn me(&self) -> Result<Me, String> {
+    pub async fn me(&self) -> Result<Me, Problem> {
         read_me(&self.ask(&["status", "--json"]).await?)
     }
 
-    pub async fn who_is(&self, address: SocketAddr) -> Result<Peer, String> {
+    pub async fn who_is(&self, address: SocketAddr) -> Result<Peer, Problem> {
         let answer = self.ask(&["whois", "--json", &address.to_string()]).await?;
         read_peer(&answer).ok_or_else(|| "Tailscale does not know this device.".into())
     }
@@ -104,23 +151,19 @@ fn installed() -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// How to switch it on, or to sign in.
-const START: &str = if cfg!(target_os = "macos") {
-    "Open the Tailscale app"
-} else {
-    "Run “sudo tailscale up” in a terminal"
-};
+/// Switches it on, and asks to sign in if that is missing.
+const START: &str = "sudo tailscale up";
 
-fn read_me(status: &Value) -> Result<Me, String> {
+fn read_me(status: &Value) -> Result<Me, Problem> {
     match status["BackendState"].as_str() {
         Some("Running") => {}
         Some("NeedsLogin" | "NoState") => {
-            return Err(format!("Tailscale is not signed in. {START}."));
+            return Err(Problem::new("Tailscale is not signed in.", START));
         }
         Some("NeedsMachineAuth") => {
             return Err("This computer still has to be approved in your Tailscale network.".into())
         }
-        _ => return Err(format!("Tailscale is switched off. {START}.")),
+        _ => return Err(Problem::new("Tailscale is switched off.", START)),
     }
     let this = &status["Self"];
     // Tagged computers belong to nobody, so every other tagged one would seem to be mine.
@@ -205,13 +248,16 @@ mod tests {
     fn says_what_is_missing() {
         let mut signed_out = status();
         signed_out["BackendState"] = json!("NeedsLogin");
-        assert!(read_me(&signed_out).unwrap_err().contains("not signed in"));
+        assert!(read_me(&signed_out)
+            .unwrap_err()
+            .text
+            .contains("not signed in"));
         let mut off = status();
         off["BackendState"] = json!("Stopped");
-        assert!(read_me(&off).unwrap_err().contains("switched off"));
+        assert!(read_me(&off).unwrap_err().text.contains("switched off"));
         let mut tagged = status();
         tagged["Self"]["Tags"] = json!(["tag:server"]);
-        assert!(read_me(&tagged).unwrap_err().contains("tag"));
+        assert!(read_me(&tagged).unwrap_err().text.contains("tag"));
         // Signed out, some versions leave this part out.
         assert!(read_me(&json!({"BackendState": "Running", "Self": null})).is_err());
     }

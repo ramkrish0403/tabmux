@@ -161,9 +161,9 @@ impl Phone {
                         open.push((address, task.abort_handle()));
                     }
                     Err(e) if e.kind() == io::ErrorKind::AddrInUse => {
-                        problem = Some(format!("Another program uses port {port}."));
+                        problem = Some(format!("Another program uses port {port}.").into());
                     }
-                    Err(e) => problem = Some(format!("{address} cannot be used: {e}")),
+                    Err(e) => problem = Some(format!("{address} cannot be used: {e}").into()),
                 }
             }
             {
@@ -286,7 +286,7 @@ impl Phone {
         if let Some((_, peer)) = known.filter(|(since, _)| since.elapsed() < REMEMBER_PEER) {
             return Ok(peer);
         }
-        let peer = self.tailscale.who_is(from).await?;
+        let peer = self.tailscale.who_is(from).await.map_err(|p| p.text)?;
         if peer.user_id != me.user_id {
             return Err("This device is signed in to Tailscale as somebody else.".into());
         }

@@ -153,8 +153,20 @@ pub struct PhoneState {
     pub addresses: Vec<String>,
     /// Why it cannot be opened although it is switched on.
     pub problem: Option<String>,
+    /// What the user can do about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fix: Option<PhoneFix>,
     pub devices: Vec<PhoneDevice>,
     pub requests: Vec<PhoneRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneFix {
+    /// A command for a terminal.
+    Run(String),
+    /// A website.
+    Open(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
