@@ -161,7 +161,11 @@ it("replays every part of the history in the size it was printed for", async () 
   expect(parse()).toEqual([[100, 30], "wide", [50, 28], "phone"]);
 });
 
-it("follows the size of a phone, and takes it back once it is used here", async () => {
+it.each([
+  ["Linux x86_64", { ctrlKey: true, shiftKey: true }],
+  ["MacIntel", { metaKey: true }],
+])("follows the size of a phone, and takes it back once it is used here (%s)", async (platform, newTab) => {
+  vi.stubGlobal("navigator", { platform });
   vi.stubGlobal("requestAnimationFrame", (draw: () => void) => draw());
   const manager = newManager();
   manager.setSizes([tab(WIDE)]);
@@ -183,7 +187,7 @@ it("follows the size of a phone, and takes it back once it is used here", async 
   expect(terminal.resize).toHaveBeenLastCalledWith(50, 28);
 
   press("Shift");
-  press("T", { ctrlKey: true, shiftKey: true });
+  press("T", newTab);
   expect(backend.useTabHere).not.toHaveBeenCalled();
   press("a");
   expect(backend.useTabHere).toHaveBeenCalledWith("one");
