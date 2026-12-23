@@ -147,6 +147,7 @@ em.done { color: var(--done); }
 .shade { position: absolute; z-index: 3; inset: 59px 0 0; background: rgba(8, 9, 13, .55); }
 .menu { position: absolute; z-index: 4; top: 59px; left: 0; right: 0; max-height: 76%; padding: 0; background: var(--bar); border-bottom: 1px solid #33384c; border-radius: 0 0 16px 16px; box-shadow: 0 18px 40px rgba(0, 0, 0, .5); }
 .menu h2 { padding: 13px 18px 4px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu .r time { align-self: center; }
 .menu h2 small { font-size: inherit; font-weight: 400; color: var(--ink3); }
 .menu .tabs { padding: 0; }
 .menu .tabs + h2 { margin-top: 7px; border-top: 1px solid var(--line); }
@@ -171,6 +172,7 @@ em.done { color: var(--done); }
 .question .close-it:disabled { background: var(--on); color: var(--ink3); opacity: 1; }
 .action span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--ink2); }
 
+.middle { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .stage { position: relative; flex: 1; min-height: 0; background: var(--term); overflow: hidden; }
 .terminals { position: absolute; inset: 6px 8px 4px; transition: opacity .12s, transform .18s ease-out; }
 .terminals.swiping { transition: none; }
@@ -193,6 +195,10 @@ em.done { color: var(--done); }
 .note { position: absolute; inset: auto 0 0; padding: 7px 16px; background: #1d1f2b; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.4; color: var(--ink2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .note.problem { color: var(--needs); }
 
+/* Names of files that can be opened. */
+.marks { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
+.marks i { position: absolute; border-bottom: 1.5px solid var(--accent); background: rgba(86, 212, 221, .1); }
+
 .keys { display: flex; gap: 7px; overflow-x: auto; padding: 9px 12px; background: var(--bar); border-top: 1px solid var(--line); scrollbar-width: none; }
 .keys::-webkit-scrollbar { display: none; }
 .picks { display: contents; }
@@ -210,6 +216,43 @@ textarea:focus-visible { outline: none; border-color: var(--accent); }
 .send { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: #06262a; display: grid; place-items: center; }
 .send:disabled { background: var(--on); color: var(--ink3); cursor: default; }
 .send svg { width: 19px; height: 19px; }
+
+/* ---- A file, in front of the terminal and its keys ---- */
+
+.file { position: absolute; z-index: 1; inset: 0; display: flex; flex-direction: column; background: var(--term); }
+.file-body { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.text { position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.text::-webkit-scrollbar { display: none; }
+.text:focus-visible { outline: none; }
+.fit { position: absolute; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px 0 13px; border-radius: 22px; background: #2a2e40; border: 1px solid #3b4160; font-size: 14px; box-shadow: 0 8px 24px rgba(0, 0, 0, .4); }
+.fit svg { width: 18px; height: 18px; }
+.source { padding: 16px; font: 12.5px/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.said { flex: none; display: flex; align-items: flex-start; gap: 9px; width: 100%; padding: 10px 14px 9px; background: var(--bar); border-top: 1px solid var(--line); font-size: 14px; line-height: 1.4; color: var(--ink2); }
+.said:disabled { cursor: default; }
+/* The space above the message box. */
+.said:empty { padding: 9px 0 0; }
+.said span { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.said img, .said svg { flex: none; width: 17px; height: 17px; margin-top: 1px; }
+.said .busy { flex: none; margin: 6px 4px 0; }
+.said em { font-style: normal; font-weight: 600; }
+.names .new-now { color: var(--accent); }
+svg.kind.kind { color: #89b4fa; }
+svg.kind.kind.html { color: #f9e2af; }
+
+.preview-markdown {
+  --text-primary: var(--ink);
+  --text-secondary: var(--ink2);
+  --text-muted: var(--ink3);
+  --border: var(--line);
+  --bg-hover: var(--hover);
+  padding: 20px 18px 40px;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: break-word;
+}
+.preview-markdown h2 { padding: 0 0 6px; font-size: 21px; color: var(--ink); }
+/* Needs an encrypted connection. Text can be selected instead. */
+.preview-markdown .md-code-copy { display: none; }
 
 /* ---- A new tab ---- */
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractPreviewCandidates, namesAt } from "./paths";
+import { extractPreviewCandidates, findNames } from "./paths";
 
 describe("extractPreviewCandidates", () => {
   it("extracts absolute, relative, home, and file:// markdown/html paths", () => {
@@ -34,36 +34,32 @@ describe("extractPreviewCandidates", () => {
   });
 });
 
-describe("namesAt", () => {
-  const at = (lines: string[], word: string) => {
-    const row = lines.findIndex((line) => line.includes(word));
-    return namesAt(lines, row, lines[row]!.indexOf(word));
-  };
+describe("findNames", () => {
+  const names = (lines: string[]) => findNames(lines).map(({ name }) => name);
 
-  it("finds the name at a place, and nothing beside it", () => {
-    const lines = ["Wrote docs/plan.md and a.html."];
-    expect(at(lines, "plan")).toEqual(["docs/plan.md"]);
-    expect(at(lines, "a.html")).toEqual(["a.html"]);
-    expect(at(lines, "and")).toEqual([]);
-    expect(at(["no names", ""], "names")).toEqual([]);
+  it("finds names and where they are", () => {
+    expect(findNames(["● Wrote docs/plan.md and a.html."])).toEqual([
+      { name: "docs/plan.md", parts: [{ row: 0, start: 8, end: 20 }] },
+      { name: "a.html", parts: [{ row: 0, start: 25, end: 31 }] },
+    ]);
+    expect(names(["no names", "", "https://example.com/a.html"])).toEqual([]);
   });
 
-  it("puts wrapped names together, wherever they are tapped", () => {
-    const lines = ["● Wrote docs/specs/2026-12-23-", "  files-design.md for you", "  and more"];
-    for (const part of ["docs/", "files"]) {
-      expect(at(lines, part)[0]).toBe("docs/specs/2026-12-23-files-design.md");
-    }
+  it("puts wrapped names together", () => {
+    const wrapped = findNames(["● Wrote docs/specs/2026-12-23-", "  files-design.md for you", "  and more"]);
+    expect(wrapped[0]).toEqual({
+      name: "docs/specs/2026-12-23-files-design.md",
+      parts: [{ row: 0, start: 8, end: 30 }, { row: 1, start: 2, end: 17 }],
+    });
     // The second line could also be a name of its own.
-    expect(at(lines, "files")).toContain("files-design.md");
-    expect(at(lines, "Wrote")).toEqual([]);
+    expect(wrapped.map(({ name }) => name)).toEqual(["docs/specs/2026-12-23-files-design.md", "files-design.md"]);
     const boxed = ["│ /home/a/very/long/  │", "│ name/that/takes-    │", "│ three.html          │"];
-    for (const part of ["home", "takes", "three"]) {
-      expect(at(boxed, part)[0]).toBe("/home/a/very/long/name/that/takes-three.html");
-    }
+    expect(names(boxed)).toContain("/home/a/very/long/name/that/takes-three.html");
   });
 
   it("does not join lines that belong to different things", () => {
-    expect(at(["- a.md", "- b.md"], "b.md")).toEqual(["b.md"]);
-    expect(at(["a.md", "", "b.md"], "b.md")).toEqual(["b.md"]);
+    expect(names(["- a.md", "- b.md"])).toEqual(["a.md", "b.md"]);
+    expect(names(["a.md", "", "b.md"])).toEqual(["a.md", "b.md"]);
+    expect(names(["one/", "two words", "three.md"])).toEqual(["wordsthree.md", "three.md"]);
   });
 });

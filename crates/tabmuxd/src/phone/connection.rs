@@ -567,8 +567,13 @@ impl Visit {
                 };
                 self.socket.send(answer).await
             }
-            FromDevice::FindFiles { id, folder, names } => {
-                let files = self.phone.find_files(folder, names).await;
+            FromDevice::FindFiles {
+                id,
+                folder,
+                tab_id,
+                names,
+            } => {
+                let files = self.phone.find_files(names, folder, tab_id).await;
                 let files = files.unwrap_or_default();
                 let answer = ToDevice::Found {
                     id: &id,

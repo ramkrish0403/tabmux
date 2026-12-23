@@ -19,7 +19,8 @@ export class PageFrame {
     window.addEventListener("message", this.listen);
   }
 
-  public load(url: string): void {
+  /** `shown` runs once the page is on the screen. */
+  public load(url: string, shown?: () => void): void {
     this.next?.remove();
     const frame = document.createElement("iframe");
     // Never add "allow-same-origin": the page would get access to the app.
@@ -32,6 +33,7 @@ export class PageFrame {
       this.shown?.remove();
       this.shown = frame;
       this.next = null;
+      shown?.();
     };
     // Give it the time to draw, so that nothing flashes.
     frame.addEventListener("load", () => window.setTimeout(show, 60));

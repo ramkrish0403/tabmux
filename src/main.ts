@@ -1,3 +1,4 @@
+import "./preview.css";
 import "./styles.css";
 import { TabmuxApp } from "./ui";
 

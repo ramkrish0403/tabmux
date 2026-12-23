@@ -300,7 +300,13 @@ impl Laptops {
                 names,
             } => {
                 let id = id.clone();
-                (laptop_id, FromDevice::FindFiles { id, folder, names })
+                let message = FromDevice::FindFiles {
+                    id,
+                    folder: Some(folder),
+                    tab_id: None,
+                    names,
+                };
+                (laptop_id, message)
             }
             ClientRequest::GetFile { laptop_id, path } => {
                 let message = FromDevice::File {

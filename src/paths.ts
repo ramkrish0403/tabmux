@@ -54,43 +54,46 @@ export function extractPreviewCandidates(text: string): PathCandidate[] {
   return results;
 }
 
-/** The names that a place in the text can belong to, the most likely one first. Programs
- * wrap long names themselves, so words that lines end and begin with are tried together. */
-export function namesAt(lines: string[], row: number, column: number): string[] {
-  const words = lines.map((line) => {
-    const start = line.search(/[^\s│┃|]/);
-    const text = line.replace(/[\s│┃|]+$/, "").slice(Math.max(0, start));
-    return { text, start: Math.max(0, start) };
+/** A name on the screen, and where its pieces are. */
+export interface FoundName {
+  name: string;
+  parts: { row: number; start: number; end: number }[];
+}
+
+/** All names in these lines. Programs wrap long names themselves, so the words that lines
+ * end and begin with are tried together. Not everything found this way is a name. */
+export function findNames(lines: string[]): FoundName[] {
+  const texts = lines.map((line) => {
+    const start = Math.max(0, line.search(/[^\s│┃|]/));
+    return { start, text: line.replace(/[\s│┃|]+$/, "").slice(start) };
   });
-  const isWord = (at: number) => words[at] !== undefined && words[at].text !== "" && !/\s/.test(words[at].text);
-  const names: string[] = [];
-  const add = (text: string, place: number) => {
-    for (const { raw, start, end } of extractPreviewCandidates(text)) {
-      if (start <= place && place < end && !names.includes(raw)) names.push(raw);
+  const found: FoundName[] = [];
+  for (let first = 0; first < texts.length; first++) {
+    let joined = "";
+    const pieces: { row: number; from: number }[] = [];
+    for (let row = first; row < Math.min(texts.length, first + MAX_WRAPPED); row++) {
+      const { text } = texts[row]!;
+      if (!text) break;
+      pieces.push({ row, from: joined.length });
+      joined += text;
+      for (const { raw, start, end } of extractPreviewCandidates(joined)) {
+        // The others were found with fewer lines, or will be.
+        if (end <= pieces.at(-1)!.from || start >= texts[first]!.text.length) continue;
+        const parts = pieces.map(({ row: at, from }) => {
+          const { start: indent, text: { length } } = texts[at]!;
+          return {
+            row: at,
+            start: indent + Math.max(0, start - from),
+            end: indent + Math.min(length, end - from),
+          };
+        });
+        found.push({ name: raw, parts });
+      }
+      // Between the first and the last line there is nothing but the name.
+      if (row !== first && /\s/.test(text)) break;
     }
-  };
-  // Every run of lines around this one that a single name can fill.
-  const runs: [number, number][] = [];
-  for (let first = row; first >= 0 && first > row - MAX_WRAPPED; first--) {
-    for (let last = row; last < lines.length && last < first + MAX_WRAPPED; last++) runs.push([first, last]);
-    if (first !== row && !isWord(first)) break;
   }
-  for (const [first, last] of runs) {
-    let text = "";
-    let place = -1;
-    let fits = true;
-    for (let at = first; at <= last; at++) {
-      const line = words[at]!;
-      // Lines between the first and the last consist of nothing but the name.
-      if (at !== first && at !== last && !isWord(at)) fits = false;
-      if (line.text === "" && first !== last) fits = false;
-      if (at === row) place = text.length + column - line.start;
-      text += line.text;
-    }
-    if (fits && place >= 0) add(text, place);
-  }
-  // The longest is the most complete one.
-  return names.sort((a, b) => b.length - a.length);
+  return found;
 }
 
 /**

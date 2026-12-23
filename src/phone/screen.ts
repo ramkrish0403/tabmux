@@ -1,7 +1,8 @@
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IBufferLine } from "@xterm/xterm";
 import { BottomKeeper, jumpKeys, type JumpTarget } from "../terminalScroll";
+import { findNames } from "../paths";
 import { THEME } from "../terminalTheme";
 import { isSideways } from "./swipe";
 import { Follower } from "./movement";
@@ -16,6 +17,10 @@ interface ScreenHooks {
   onKeys: (keys: string) => void;
   /** Tapped, but not on a link. */
   onTap: () => void;
+  /** Tapped on the name of a file. */
+  onFile: (name: string) => void;
+  /** These may be names of files. Returns the ones that are. */
+  onNames: (names: string[]) => Set<string>;
   /** A finger moves to the side, by this many pixels so far and this fast. */
   onSwipe: (moved: number, speed: number, done: boolean) => void;
   /** Something about the view changed: its size, or how far it is scrolled. */
@@ -33,6 +38,16 @@ interface Shown {
   box: HTMLElement;
   keeper: BottomKeeper;
   follower: Follower;
+  /** Underlines the names of files. */
+  marks: HTMLElement;
+}
+
+/** A piece of a name, in cells of the screen. */
+interface Mark {
+  name: string;
+  row: number;
+  start: number;
+  end: number;
 }
 
 /** The terminal on the phone. It always has the size the program draws for, and shrinks
@@ -51,6 +66,9 @@ export class Screen {
   /** Scrolled up in a program that keeps its own history. */
   private scrolledInside = false;
   private momentum = 0;
+  /** The names of files on the screen that can be tapped. */
+  private files: Mark[] = [];
+  private linkOpened = false;
 
   constructor(
     private readonly host: HTMLElement,
@@ -99,6 +117,7 @@ export class Screen {
     this.discard(this.shown);
     this.discard(this.next);
     this.shown = this.next = null;
+    this.files = [];
   }
 
   /** The size that fills the phone, or null if nothing is shown yet. */
@@ -194,11 +213,11 @@ export class Screen {
       cursorStyle: "bar",
       cursorInactiveStyle: "bar",
       theme: THEME,
-      linkHandler: { activate: (_ev, address) => openLink(address) },
+      linkHandler: { activate: (_ev, address) => this.follow(address) },
     });
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";
-    term.loadAddon(new WebLinksAddon((_ev, address) => openLink(address)));
+    term.loadAddon(new WebLinksAddon((_ev, address) => this.follow(address)));
     term.open(box);
     // The message box is for typing. The laptop answers what programs ask.
     if (term.textarea) term.textarea.disabled = true;
@@ -212,7 +231,13 @@ export class Screen {
     };
     box.querySelector(".xterm-viewport")?.addEventListener("scroll", scrolled);
     const follower = new Follower({ lines: () => this.lines(), turn: (turns) => this.turnWheel(turns) });
-    const shown: Shown = { term, box, keeper, follower };
+    const marks = document.createElement("div");
+    marks.className = "marks";
+    term.element?.querySelector(".xterm-screen")?.append(marks);
+    const shown: Shown = { term, box, keeper, follower, marks };
+    term.onRender(() => {
+      if (this.shown === shown) this.markFiles();
+    });
     term.buffer.onBufferChange(() => follower.reset());
     term.onWriteParsed(() => {
       keeper.keep();
@@ -344,7 +369,7 @@ export class Screen {
   private tap(clientX: number, clientY: number): void {
     const surface = this.shown?.term.element?.querySelector(".xterm-screen");
     if (!surface) return;
-    linkOpened = false;
+    this.linkOpened = false;
     // The addons only know the mouse, and only at full size.
     if (!this.isSmall) {
       for (const type of ["mousemove", "mousedown", "mouseup"]) {
@@ -352,21 +377,74 @@ export class Screen {
       }
       surface.dispatchEvent(new MouseEvent("mouseleave"));
     }
-    if (!linkOpened) this.hooks.onTap();
+    if (this.linkOpened) return;
+    const file = this.fileAt(clientX, clientY, surface.getBoundingClientRect());
+    if (file) this.hooks.onFile(file);
+    else this.hooks.onTap();
   }
+
+  /** Programs choose these addresses. */
+  private follow(address: string): void {
+    if (/^file:/i.test(address)) this.hooks.onFile(address.replace(/^file:\/\/[^/]*/i, ""));
+    else if (/^https?:\/\//i.test(address)) window.open(address, "_blank", "noopener,noreferrer");
+    else return;
+    this.linkOpened = true;
+  }
+
+  /** Underlines the names of files on the screen that can be shown. */
+  public markFiles(): void {
+    const cell = this.cell();
+    if (!this.shown || !cell) return;
+    const { term, marks } = this.shown;
+    const { active } = term.buffer;
+    const lines = Array.from({ length: term.rows }, (_, row) => active.getLine(active.viewportY + row));
+    // Names are too small to be tapped in a terminal that is wider than the phone.
+    const found = this.isSmall ? [] : findNames(lines.map((line) => line?.translateToString(true) ?? ""));
+    const files = this.hooks.onNames(found.map(({ name }) => name));
+    this.files = found.filter(({ name }) => files.has(name)).flatMap(({ name, parts }) =>
+      parts.map(({ row, start, end }) => ({
+        name, row, start: columnOf(lines[row]!, start), end: columnOf(lines[row]!, end),
+      })));
+    const key = JSON.stringify([this.files, cell]);
+    if (marks.dataset.shows === key) return;
+    marks.dataset.shows = key;
+    marks.replaceChildren(...this.files.map(({ row, start, end }) => {
+      const mark = document.createElement("i");
+      mark.style.cssText = `left:${start * cell.width}px;top:${row * cell.height}px;width:${(end - start) * cell.width}px;height:${cell.height}px`;
+      return mark;
+    }));
+  }
+
+  /** The name at this place. Lines are thinner than a finger, so those beside it count too. */
+  private fileAt(clientX: number, clientY: number, surface: DOMRect): string | null {
+    const cell = this.cell();
+    if (!cell || this.isSmall) return null;
+    const column = Math.floor((clientX - surface.left) / cell.width);
+    const row = Math.floor((clientY - surface.top) / cell.height);
+    for (const near of [row, row - 1, row + 1]) {
+      const names = this.files
+        .filter((mark) => mark.row === near && mark.start <= column && column < mark.end)
+        .map(({ name }) => name);
+      // The longest one is the most complete one.
+      if (names.length > 0) return names.reduce((a, b) => (b.length > a.length ? b : a));
+    }
+    return null;
+  }
+}
+
+/** Some characters take two cells. */
+function columnOf(line: IBufferLine, index: number): number {
+  let passed = 0;
+  for (let column = 0; column < line.length; column++) {
+    const cell = line.getCell(column);
+    if (!cell || passed >= index) return column;
+    if (cell.getWidth() > 0) passed += cell.getChars().length || 1;
+  }
+  return line.length;
 }
 
 interface Internals {
   _core?: {
     _renderService: { dimensions: { css: { cell: { width: number; height: number } } } };
   };
-}
-
-let linkOpened = false;
-
-/** Programs choose these addresses. */
-function openLink(address: string): void {
-  if (!/^https?:\/\//i.test(address)) return;
-  linkOpened = true;
-  window.open(address, "_blank", "noopener,noreferrer");
 }

@@ -9,6 +9,8 @@ export interface PhoneTab {
   attention: Attention | null;
   working: boolean;
   ended: boolean;
+  /** The last answer of the agent, if it reports them. */
+  said?: string;
   /** It is the only tab of its workspace, which is closed with it. */
   closes_workspace: boolean;
 }
@@ -30,6 +32,25 @@ export interface LaptopInfo {
   online: boolean;
 }
 
+/** A Markdown or HTML file that this phone may load. */
+export interface SharedFile {
+  path: string;
+  name: string;
+  /** As people write it. */
+  folder: string;
+  kind: "markdown" | "html";
+  /** Changes when the file does, or something its page loaded. */
+  version: number;
+  /** Where it is on that laptop's server. */
+  address: string;
+}
+
+export type ListedFile = Pick<SharedFile, "path" | "name" | "folder" | "kind"> & { modified_ms: number };
+
+export type FileAnswer =
+  | ({ type: "file"; id: string } & SharedFile)
+  | { type: "no_file"; id: string; reason: string };
+
 /** What `tabmuxd` tells the page. See `crates/tabmuxd/src/phone/connection.rs`. */
 export type FromLaptop =
   | { type: "state"; workspaces: PhoneWorkspace[] }
@@ -38,6 +59,9 @@ export type FromLaptop =
   | { type: "ready" }
   | { type: "closed"; tab_id: string; reason: string }
   | { type: "laptops"; laptops: LaptopInfo[] }
+  | FileAnswer
+  | { type: "files"; id: string; files: ListedFile[] }
+  | { type: "found"; id: string; files: { raw: string }[] }
   | NewTabAnswer
   | Answer;
 
@@ -45,7 +69,7 @@ type Greeting =
   | { type: "compare"; code: string; laptop: string }
   | { type: "refused" }
   | { type: "allowed"; token: string }
-  | { type: "welcome"; start_id: string; laptop: string }
+  | { type: "welcome"; start_id: string; laptop: string; files?: boolean }
   | { type: "tick" };
 
 export type Status =
@@ -58,7 +82,7 @@ export type Status =
   | { state: "lost"; since: number; reason: string | null };
 
 export interface LinkHooks {
-  onWelcome: (startId: string, laptop: string) => void;
+  onWelcome: (startId: string, laptop: string, showsFiles: boolean) => void;
   onMessage: (message: FromLaptop) => void;
   onOutput: (bytes: Uint8Array) => void;
   onStatus: (status: Status) => void;
@@ -118,6 +142,11 @@ export class Link {
     if (this.elsewhere) this.elsewhere.address = address;
   }
 
+  /** With the port. */
+  public get host(): string {
+    return this.elsewhere?.address ?? location.host;
+  }
+
   private get token(): string | null {
     return localStorage.getItem(this.tokenKey);
   }
@@ -168,7 +197,7 @@ export class Link {
 
   private connect(): void {
     this.hangUp();
-    const socket = new WebSocket(`ws://${this.elsewhere?.address ?? location.host}/ws`);
+    const socket = new WebSocket(`ws://${this.host}/ws`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.heardAt = performance.now();
@@ -217,7 +246,7 @@ export class Link {
         this.failures = 0;
         this.asking = false;
         this.update({ state: "open" });
-        this.hooks.onWelcome(message.start_id, message.laptop);
+        this.hooks.onWelcome(message.start_id, message.laptop, message.files ?? false);
         break;
       default:
         this.hooks.onMessage(message);

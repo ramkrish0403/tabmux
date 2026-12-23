@@ -21,6 +21,8 @@ export class Laptop {
   public status: Status = { state: "lost", since: performance.now(), reason: null };
   /** The run of `tabmuxd` it is connected to. */
   public startId: string | null = null;
+  /** Its version can show files here. */
+  public showsFiles = false;
   public readonly link: Link;
   public readonly outbox: Outbox;
   /** Empty for the one that the page came from. */
@@ -32,8 +34,9 @@ export class Laptop {
     this.name = info?.name ?? "";
     this.online = info?.online ?? true;
     this.link = new Link({
-      onWelcome: (startId, name) => {
+      onWelcome: (startId, name, showsFiles) => {
         this.name = name;
+        this.showsFiles = showsFiles;
         this.startId = startId;
         this.outbox.connected(startId);
         hooks.onWelcome(this);

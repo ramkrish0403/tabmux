@@ -59,10 +59,8 @@ impl Phone {
         folders.push(String::new());
         on_disk(move || {
             let first = names.first().cloned().unwrap_or_default();
-            let found = names.iter().take(MAX_NAMES).find_map(|name| {
-                let mut folders = folders.iter();
-                folders.find_map(|folder| resolve_preview_path(name, folder))
-            });
+            let mut tried = names.iter().take(MAX_NAMES);
+            let found = tried.find_map(|name| find(name, &folders));
             let missing = || {
                 let path = files::clean_raw_path(&first);
                 let name = Path::new(&path).file_name().and_then(|n| n.to_str());
@@ -97,10 +95,7 @@ impl Phone {
             for (names, folders) in &traces.mentioned {
                 // Agents repeat themselves.
                 let names: HashSet<&String> = names.iter().collect();
-                found.extend(names.into_iter().filter_map(|name| {
-                    let mut folders = folders.iter();
-                    folders.find_map(|folder| resolve_preview_path(name, folder))
-                }));
+                found.extend(names.into_iter().filter_map(|name| find(name, folders)));
             }
             let mut known = HashSet::new();
             found.retain(|file| known.insert(file.canonical_path.clone()));
@@ -125,12 +120,17 @@ impl Phone {
     /// Which of these names are files that can be shown.
     pub(super) async fn find_files(
         &self,
-        folder: String,
         names: Vec<String>,
+        folder: Option<String>,
+        tab_id: Option<String>,
     ) -> Result<Vec<ResolvedPreview>, String> {
+        let folders = match tab_id {
+            Some(tab) => self.manager.lock().await.folders_of(&tab),
+            None => folder.into_iter().collect(),
+        };
         on_disk(move || {
             let names = names.iter().take(MAX_NAMES);
-            let found = names.filter_map(|name| resolve_preview_path(name, &folder));
+            let found = names.filter_map(|name| find(name, &folders));
             found.collect()
         })
         .await
@@ -173,6 +173,12 @@ impl Phone {
         let sent = respond(stream, "200 OK", &headers, &content.body);
         timeout(PATIENCE, sent).await?
     }
+}
+
+/// Looks in one folder after the other.
+fn find(name: &str, folders: &[String]) -> Option<ResolvedPreview> {
+    let mut folders = folders.iter();
+    folders.find_map(|folder| resolve_preview_path(name, folder))
 }
 
 fn folder_of(file: &Path) -> String {

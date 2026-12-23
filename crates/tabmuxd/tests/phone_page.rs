@@ -1127,7 +1127,17 @@ async fn lists_the_files_of_a_workspace() {
     let path = laptop.saved("shown/new.html").canonicalize().unwrap();
     assert_eq!(new["path"], path.to_str().unwrap());
     assert!(new["modified_ms"].as_u64() > files[1]["modified_ms"].as_u64());
-    // The phone's own list has terminals only.
+    // The page only marks names on its screen that lead somewhere.
+    page.say(json!({"type": "find_files", "id": "3", "tab_id": tab, "names": ["gone.md", "shown/new.html:3"]}))
+        .await;
+    let found = page.hears("found").await;
+    assert_eq!(found["id"], "3");
+    let found: Vec<_> = found["files"].as_array().unwrap().iter().collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(
+        (&found[0]["raw"], &found[0]["canonical_path"]),
+        (&json!("shown/new.html:3"), &new["path"])
+    );
     page.say(json!({"type": "files", "id": "2", "workspace_id": "gone"}))
         .await;
     assert_eq!(page.hears("files").await["files"], json!([]));

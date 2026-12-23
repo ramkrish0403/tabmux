@@ -116,7 +116,12 @@ pub(crate) enum FromDevice {
     /// Asks which of these names are files that can be shown.
     FindFiles {
         id: String,
-        folder: String,
+        /// Where the names start.
+        #[serde(default)]
+        folder: Option<String>,
+        /// The terminal that mentioned them, instead of a folder.
+        #[serde(default)]
+        tab_id: Option<String>,
         names: Vec<String>,
     },
     /// Opens a tab for a file, beside another tab.

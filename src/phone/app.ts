@@ -2,9 +2,12 @@ import { ageText, reasonText, type Mark } from "../attention";
 import { AGENTS } from "../tabIcons";
 import { choices } from "./choices";
 import { h, icon } from "../dom";
+import { FileView } from "./fileView";
 import { Laptops, type Laptop } from "./laptops";
-import type { FromLaptop, PhoneTab, PhoneWorkspace } from "./link";
+import type { FromLaptop, ListedFile, PhoneTab, PhoneWorkspace, SharedFile } from "./link";
+import { FileNames } from "./names";
 import { NewTab } from "./newTab";
+import { newId } from "./outbox";
 import { Screen } from "./screen";
 import { swipedTo } from "./swipe";
 
@@ -14,6 +17,8 @@ const PROBABLY_ASLEEP_MS = 12_000;
 const CLOSED_KEY = "closed-workspaces";
 /** The second tap of a quick double tap must not answer a question nobody has read. */
 const READING_MS = 400;
+/** How long to say that a file was not found. */
+const MENTION_MISSING_MS = 5_000;
 const LEFT = "←";
 const RIGHT = "→";
 
@@ -31,6 +36,12 @@ function markOf(tab: PhoneTab): Mark | null {
 /** The part of the page's address that opens a tab. */
 function addressOf(tabId: string, laptop: Laptop | null): string {
   return `tab=${tabId}${laptop?.id ? `&on=${laptop.id}` : ""}`;
+}
+
+/** The browser's history has the overview, then a tab, then files. This is how many files
+ * are open on top of each other. */
+function filesDeep(): number {
+  return (history.state as { files?: number } | null)?.files ?? 0;
 }
 
 export class PhoneApp {
@@ -83,19 +94,33 @@ export class PhoneApp {
   private readonly box = h("textarea", { rows: "1", "aria-label": "Message", autocapitalize: "sentences" });
   private readonly sendButton = h("button", { class: "send", type: "submit", "aria-label": "Send" }, icon("send", 2.4));
   private readonly form = h("form", { class: "say" }, this.box, this.sendButton);
+  private readonly stage: HTMLElement;
   private readonly tabView: HTMLElement;
+  /** A Markdown or HTML file, in front of the terminal. */
+  private readonly view: FileView;
+  private readonly names: FileNames;
+  /** The file that the user wants to see, and is not here yet. */
+  private wanted: { id: string; file: SharedFile | null } | null = null;
+  /** What the menu lists below the tabs. */
+  private files: { id: string; workspaceId: string; list: ListedFile[] } | null = null;
   private readonly plus = h("button", { class: "plus" }, icon("plus", 2.6), "New tab");
   private readonly newTab: NewTab;
-  /** A new tab that opens as soon as its sheet is gone. */
+  /** The tab that opens as soon as the sheet or the files in front of it are gone. */
   private nextId: string | null = null;
 
   constructor(private readonly root: HTMLElement) {
+    this.stage = h("div", { class: "stage" }, this.terminal, this.touch, this.small, this.down, this.over, this.ahead, this.note);
+    this.view = new FileView({
+      onChanged: () => this.draw(),
+      onLink: (name) => this.askForFile(name, this.view.path),
+    });
+    this.names = new FileNames((id, names) =>
+      this.openOn?.link.send({ type: "find_files", id, tab_id: this.openId, names }) ?? false);
     this.tabView = h(
       "section",
       { class: "tab" },
       h("header", { class: "head" }, h("button", { class: "back", "aria-label": "Back" }, icon("back"), this.others), this.title, this.more),
-      h("div", { class: "stage" }, this.terminal, this.touch, this.small, this.down, this.over, this.ahead, this.note),
-      this.keys,
+      h("div", { class: "middle" }, this.stage, this.keys, this.view.element),
       this.form,
       this.shade,
       this.menu,
@@ -112,6 +137,7 @@ export class PhoneApp {
       onWelcome: (laptop) => {
         this.newTab.connected(laptop);
         if (laptop === this.openOn && this.openId) this.ask();
+        this.view.connected(laptop);
         if (laptop === this.joining) history.back();
       },
       onMessage: (laptop, message) => this.receive(laptop, message),
@@ -137,6 +163,8 @@ export class PhoneApp {
         if (this.screen.isSmall) this.hold();
         else this.box.blur();
       },
+      onFile: (name) => this.askForFile(name),
+      onNames: (names) => (this.openOn?.showsFiles ? this.names.see(names, performance.now()) : new Set()),
       onSwipe: (moved, speed, done) => this.swipe(moved, speed, done),
       onChanged: () => this.drawStage(),
     });
@@ -148,7 +176,11 @@ export class PhoneApp {
     // The address may name another laptop.
     this.laptops.start();
     this.route(true);
-    window.setInterval(() => this.draw(), 1000);
+    window.setInterval(() => {
+      this.draw();
+      // Agents name files before they write them.
+      if (!document.hidden) this.screen.markFiles();
+    }, 1000);
   }
 
   private receive(laptop: Laptop, message: FromLaptop): void {
@@ -170,6 +202,20 @@ export class PhoneApp {
       case "folder":
       case "no_folder":
         this.newTab.answered(laptop, message);
+        return;
+      case "file":
+      case "no_file":
+        if (message.id !== this.wanted?.id) this.view.answered(laptop, message);
+        else if (message.type === "file") this.openFile(message.path, message);
+        else this.say(message.reason);
+        return;
+      case "files":
+        if (message.id === this.files?.id) this.files.list = message.files;
+        this.drawMenu();
+        return;
+      case "found":
+        this.names.answered(message.id, message.files.map(({ raw }) => raw));
+        this.screen.markFiles();
         return;
       case "sent":
       case "unknown":
@@ -225,6 +271,7 @@ export class PhoneApp {
         this.holds = true;
         this.ask();
       }
+      this.view.look();
       this.draw();
     });
     // An item that is redrawn while it is pressed would miss the tap.
@@ -244,6 +291,7 @@ export class PhoneApp {
     this.title.addEventListener("click", () => this.openMenu("tabs"));
     this.more.addEventListener("click", () => this.openMenu("more"));
     this.shade.addEventListener("click", () => this.openMenu(null));
+    this.view.said.addEventListener("click", () => this.openId && this.goTo(this.openId));
     this.form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       this.submit();
@@ -276,8 +324,9 @@ export class PhoneApp {
   private clicked(target: Element): void {
     const button = target.closest<HTMLElement>("button");
     if (!button) return;
-    const { tab, ws, laptop } = button.dataset;
+    const { tab, ws, laptop, file } = button.dataset;
     if (tab) this.goTo(tab);
+    else if (file) this.openFile(file, null, true);
     else if (ws) this.toggleWorkspace(ws);
     else if (button.classList.contains("back")) this.goBack();
     else if (button.classList.contains("again")) (this.joining ?? this.laptops.own).link.ask();
@@ -292,6 +341,11 @@ export class PhoneApp {
 
   private goTo(tabId: string): void {
     this.openMenu(null);
+    if (filesDeep() > 0) {
+      this.nextId = tabId;
+      history.go(-filesDeep());
+      return;
+    }
     const address = `#${addressOf(tabId, this.place(tabId)?.laptop ?? null)}`;
     if (this.openId === null) history.pushState("from home", "", address);
     // From one tab to another, "Back" still leads to the overview.
@@ -301,8 +355,41 @@ export class PhoneApp {
 
   private goBack(): void {
     // The phone's own back button does the same.
-    if (history.state === "from home") history.back();
-    else location.hash = "";
+    if (history.state === "from home" || filesDeep() > 0) history.back();
+    else if (this.view.isOpen) {
+      history.replaceState(null, "", `#${addressOf(this.openId!, this.openOn)}`);
+      this.route();
+    } else location.hash = "";
+  }
+
+  /** Opens a file that the terminal mentions, or one with a link in another file. */
+  private askForFile(name: string, beside: string | null = null): void {
+    const id = newId();
+    const from = beside === null ? { tab_id: this.openId } : { beside };
+    if (this.openOn?.link.send({ type: "file", id, names: [name], ...from })) this.wanted = { id, file: null };
+  }
+
+  /** `instead` of the file that is open. "Back" would lead to that one otherwise. */
+  private openFile(path: string, file: SharedFile | null, instead = false): void {
+    this.openMenu(null);
+    if (!this.openId || path === this.view.path) return;
+    this.wanted = file && { id: "", file };
+    const address = `#${addressOf(this.openId, this.openOn)}&file=${encodeURIComponent(path)}`;
+    if (instead && this.view.isOpen) history.replaceState(history.state, "", address);
+    else history.pushState({ files: filesDeep() + 1 }, "", address);
+    this.route();
+  }
+
+  /** Something that is only worth a moment. */
+  private say(text: string): void {
+    const tabId = this.openId;
+    if (!tabId) return;
+    this.notes.set(tabId, text);
+    this.drawForm();
+    window.setTimeout(() => {
+      if (this.notes.get(tabId) === text) this.notes.delete(tabId);
+      this.drawForm();
+    }, MENTION_MISSING_MS);
   }
 
   /** Opens the sheet for a new tab. "Back" closes it, so it has an address too. */
@@ -333,12 +420,12 @@ export class PhoneApp {
     else if (!isNew && this.newTab.isOpen) {
       this.newTab.hide();
       this.settle();
-      const next = this.nextId;
+    }
+    const next = this.nextId;
+    if (next && !isNew) {
       this.nextId = null;
-      if (next) {
-        this.goTo(next);
-        return;
-      }
+      this.goTo(next);
+      return;
     }
     if (tabId !== this.openId) {
       if (this.openId === null && !first) history.replaceState("from home", "");
@@ -348,6 +435,8 @@ export class PhoneApp {
       this.menuShows = null;
       this.closing = null;
       this.closedReason = null;
+      this.names.clear();
+      this.view.close();
       this.screen.clear();
       this.box.blur();
       if (tabId) {
@@ -358,8 +447,18 @@ export class PhoneApp {
         this.ask();
       } else this.holds = false;
     }
+    this.showFile(tabId === null ? null : address.get("file"));
     this.draw();
     if (tabId) this.fitBox();
+  }
+
+  private showFile(path: string | null): void {
+    const file = this.wanted?.file ?? null;
+    this.wanted = null;
+    if (path === null) this.view.close();
+    else if (path !== this.view.path) this.view.open(this.openOn, path, file?.path === path ? file : null);
+    // It has to be readable in front of both.
+    (this.view.isOpen ? this.view.body : this.stage).append(this.note);
   }
 
   /** To the workspace beside this one, in the order of the overview. */
@@ -441,7 +540,8 @@ export class PhoneApp {
   /** Fits everything into what the phone's keyboard leaves free. */
   private settle(): void {
     const view = window.visualViewport;
-    if (view) {
+    // Somebody who looks at a design closely does not want to move anything.
+    if (view && Math.abs(view.scale - 1) < 0.01) {
       this.root.style.height = `${view.height}px`;
       this.root.style.transform = `translateY(${view.offsetTop}px)`;
     }
@@ -708,7 +808,7 @@ export class PhoneApp {
     const rows = ws.tabs.map((tab) =>
       h(
         "button",
-        { class: "row", "data-tab": tab.id, "aria-current": tab.id === this.openId && "true" },
+        { class: "row", "data-tab": tab.id, "aria-current": tab.id === this.openId && !this.view.isOpen && "true" },
         h("span", { class: "r" }, this.logo(tab), h("b", {}, tab.name), this.state(tab)),
       ),
     );
@@ -756,14 +856,8 @@ export class PhoneApp {
     const gone = !place && (this.openOn === null || this.openOn.workspaces !== null);
     const isForgotten = this.openOn?.status.state === "found";
     if (place) {
-      const { laptop, tab, ws } = place;
+      const { tab, ws } = place;
       this.lastTabs.set(ws.id, tab.id);
-      const name = h("span", { class: "names" }, h("b", {}, tab.name), h("span", {}, [laptop.name, ws.name].filter(Boolean).join(" · ")));
-      const key = JSON.stringify([tab.name, tab.agent, tab.working, tab.ended, tab.attention, ws.name, laptop.name]);
-      if (this.title.dataset.shows !== key) {
-        this.title.dataset.shows = key;
-        this.title.replaceChildren(this.logo(tab), name, this.state(tab) ?? "", icon("chevron", 3));
-      }
       // Claude Code moves the chat to the background with the left one, which is too
       // easily pressed. That is in the menu instead.
       for (const key of this.sideways) key.hidden = tab.agent === "claude";
@@ -771,6 +865,8 @@ export class PhoneApp {
       this.box.placeholder = agent ? `Message ${agent}` : "Type a command";
       this.box.enterKeyHint = agent ? "enter" : "send";
     }
+    if (this.view.isOpen) this.drawFile(place);
+    else if (place) this.drawTitle(place);
     let over = "";
     if (this.closing) over = "loading";
     else if (isForgotten) over = `This phone is no longer allowed on ${this.openOn!.name}. Go back to connect it again.`;
@@ -787,14 +883,65 @@ export class PhoneApp {
     this.drawMenu();
   }
 
+  private drawTitle({ laptop, tab, ws }: Place): void {
+    const key = JSON.stringify([tab.name, tab.agent, tab.working, tab.ended, tab.attention, ws.name, laptop.name]);
+    if (this.title.dataset.shows === key) return;
+    this.title.dataset.shows = key;
+    const name = h("span", { class: "names" }, h("b", {}, tab.name), h("span", {}, [laptop.name, ws.name].filter(Boolean).join(" · ")));
+    this.title.replaceChildren(this.logo(tab), name, this.state(tab) ?? "", icon("chevron", 3));
+  }
+
+  /** The bar above a file, and what its agent says below it. */
+  private drawFile(place: Place | null): void {
+    const { path, file, isUpdated } = this.view;
+    const title = JSON.stringify([path, file?.folder, isUpdated, this.openOn?.name]);
+    if (this.title.dataset.shows !== title) {
+      this.title.dataset.shows = title;
+      const about = isUpdated
+        ? h("span", { class: "new-now", role: "status" }, "Updated")
+        : h("span", {}, [file?.folder, this.openOn?.name].filter(Boolean).join(" · "));
+      const name = path!.split("/").pop()!;
+      this.title.replaceChildren(fileIcon(name), h("span", { class: "names" }, h("b", {}, name), about), icon("chevron", 3));
+    }
+    const { said } = this.view;
+    const tab = place?.tab;
+    const mark = tab ? markOf(tab) : null;
+    const isAsking = mark === "needs";
+    const key = JSON.stringify([tab?.agent, tab?.working, isAsking && tab?.attention, tab?.said]);
+    if (said.dataset.shows === key) return;
+    said.dataset.shows = key;
+    const agent = (tab?.agent && AGENTS[tab.agent]?.name) || "The agent";
+    said.disabled = true;
+    if (tab && isAsking) {
+      const { reason, message } = tab.attention!;
+      said.disabled = false;
+      said.replaceChildren(this.logo(tab), h("span", {}, h("em", { class: "needs" }, reasonText(reason)), message && ` · ${message}`));
+    } else if (tab?.working) {
+      said.replaceChildren(h("i", { class: "busy" }), h("span", {}, `${agent} is working…`));
+    } else if (tab?.said) {
+      said.disabled = false;
+      said.replaceChildren(this.logo(tab), h("span", {}, tab.said));
+    } else said.replaceChildren();
+  }
+
   private openMenu(menu: PhoneApp["menuShows"]): void {
     this.menuShows = menu === this.menuShows ? null : menu;
     this.menuSince = performance.now();
     this.pressed = false;
     if (this.menuShows) this.box.blur();
+    if (this.menuShows === "tabs") this.askForFiles();
     this.drawMenu();
     this.menu.scrollTop = 0;
     this.menu.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+  }
+
+  private askForFiles(): void {
+    const place = this.place();
+    if (!place?.laptop.showsFiles) return;
+    const id = newId();
+    if (!place.laptop.link.send({ type: "files", id, workspace_id: place.ws.id })) return;
+    const known = this.files?.workspaceId === place.ws.id ? this.files.list : [];
+    this.files = { id, workspaceId: place.ws.id, list: known };
   }
 
   private drawMenu(): void {
@@ -808,7 +955,7 @@ export class PhoneApp {
       return;
     }
     const laptops = this.laptops.all.map((l) => [l.name, l.isOpen, l.workspaces]);
-    const key = JSON.stringify([this.menuShows, this.openId, laptops]);
+    const key = JSON.stringify([this.menuShows, this.openId, this.view.path, this.view.isSource, this.files, laptops]);
     if (this.menu.dataset.shows === key || this.pressed) return;
     this.menu.dataset.shows = key;
     const { scrollTop } = this.menu;
@@ -831,9 +978,27 @@ export class PhoneApp {
       ...workspaces.flatMap(({ laptop, ws }) => [
         h("h2", {}, ws.name, several && h("small", {}, ` · ${laptop.name}`)),
         this.tabs(ws),
+        ...(ws.id === this.files?.workspaceId ? this.listed(this.files.list) : []),
       ]),
       add,
     ];
+  }
+
+  private listed(files: ListedFile[]): HTMLElement[] {
+    if (files.length === 0) return [];
+    const rows = files.map((file) => h(
+      "button",
+      { class: "row", "data-file": file.path, "aria-current": file.path === this.view.path && "true" },
+      h(
+        "span",
+        { class: "r" },
+        fileIcon(file.name),
+        h("b", {}, file.name),
+        h("time", {}, ageText(file.modified_ms, Date.now())),
+        h("span", { class: "where" }, file.folder),
+      ),
+    ));
+    return [h("h2", {}, "Files ", h("small", {}, "newest first")), h("div", { class: "tabs" }, ...rows)];
   }
 
   private rareActions(tab: PhoneTab): HTMLElement[] {
@@ -845,6 +1010,12 @@ export class PhoneApp {
       });
       return button;
     };
+    if (this.view.isOpen) {
+      const terminal = action("Go to the terminal", tab.name, () => this.goTo(tab.id));
+      if (!this.view.file) return [terminal];
+      const [name, about] = this.view.isSource ? ["Show the page", "As a browser shows it"] : ["Show the source", "The text of the file"];
+      return [action(name!, about!, () => this.view.toggleSource()), terminal];
+    }
     const actions = [action("Jump to the top", "", () => this.screen.jump("top"))];
     if (tab.agent === "claude") {
       const about = "Shows Claude’s list of chats. This one keeps running, and Enter opens it again.";
@@ -910,4 +1081,10 @@ export class PhoneApp {
     this.box.style.height = "auto";
     this.box.style.height = `${this.box.scrollHeight + 2}px`;
   }
+}
+
+function fileIcon(name: string): SVGSVGElement {
+  const svg = icon("file", 1.8);
+  svg.classList.add("kind", /\.html?$/i.test(name) ? "html" : "md");
+  return svg;
 }
