@@ -19,6 +19,7 @@ const TICK: Duration = Duration::from_secs(3);
 const SILENCE: Duration = Duration::from_secs(10);
 /// A phone that is put down for a moment keeps its width.
 const GRACE: Duration = Duration::from_secs(5);
+const GOODBYE: Duration = Duration::from_secs(2);
 const PATIENCE_WITH_USER: Duration = Duration::from_secs(5 * 60);
 const MAX_MESSAGE: usize = 256 * 1024;
 /// A phone that is this many events behind gets the current screen instead.
@@ -206,6 +207,16 @@ impl Socket {
         }
     }
 
+    /// Waits until the page hangs up too. What it sends meanwhile would otherwise
+    /// make the system throw away what was said last.
+    async fn close(mut self) {
+        let goodbye = async {
+            let _ = self.0.close(None).await;
+            while let Some(Ok(_)) = self.0.next().await {}
+        };
+        let _ = timeout(GOODBYE, goodbye).await;
+    }
+
     /// The next message the page may send. Can be cancelled.
     async fn receive(&mut self) -> Result<FromPhone, Ended> {
         loop {
@@ -233,7 +244,7 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
     phone.desk().drop_ended_requests();
     phone.publish().await;
     let Ok(device) = device else {
-        let _ = timeout(SILENCE, socket.0.close(None)).await;
+        socket.close().await;
         return;
     };
 
@@ -255,7 +266,7 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
     let Visit {
         open,
         heard,
-        mut socket,
+        socket,
         ..
     } = visit;
     if let Some(tab_id) = open {
@@ -265,7 +276,7 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
             phone.manager.lock().await.leave_tab(&tab_id, connection);
         });
     }
-    let _ = timeout(SILENCE, socket.0.close(None)).await;
+    socket.close().await;
 }
 
 /// Finds out which allowed device this is, or asks the user to allow it.
