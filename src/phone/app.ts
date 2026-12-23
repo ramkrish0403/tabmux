@@ -353,6 +353,7 @@ export class PhoneApp {
       [LEFT, () => this.screen.arrow("D")],
       [RIGHT, () => this.screen.arrow("C")],
       ["/", () => "/"],
+      ["⌫", () => "\x7f"],
       ["Ctrl+C", () => "\x03"],
     ];
     this.keys.append(this.picks);
