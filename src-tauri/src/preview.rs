@@ -684,6 +684,7 @@ mod tests {
             supports_browser_tabs,
             active_workspace_id: None,
             workspaces: Vec::new(),
+            phone: None,
         };
         ResponsePayload::State { state }
     }
