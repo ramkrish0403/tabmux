@@ -97,7 +97,7 @@ Preserve these behaviors when modifying the codebase:
    - The card with details opens beside the sidebar, where pages would cover it. `BrowserManager.makeRoom` keeps it visible: on Linux pages leave a hole for it, both when they paint and for the mouse, and on macOS they step aside. Check this with a page on screen and look at the picture, because the mouse can reach a card that nobody sees.
 
 10. **Phone page (`crates/tabmuxd/src/phone/`, `src/phone/`, `src/phonePanel.ts`):**
-   - Off by default. Served only on this computer's Tailscale addresses, only to devices of the same Tailscale user, and of those only to the ones allowed here by comparing a number. Keep the `Host` and `Origin` checks and the strict content security policy. Never store a token, only its hash.
+   - Off by default. Served only on this computer's Tailscale addresses, only to devices of the same Tailscale user, and of those only to the ones allowed here by comparing a number. Keep the `Host` and `Origin` checks (own addresses, and pages of the user's other laptops) and the strict content security policy. Never store a token, only its hash.
    - A program draws for one width, so a terminal has one size: that of the screen used last. `manager/phone.rs` decides it. Everyone must hear about a new size before the output drawn for it, tabs in the back included, and output is only ever replayed in the size it was printed for (`history.rs`, `SizeChange`).
    - While a phone has a terminal, `resizeTab` only tells `tabmuxd` the size of the window. Only real keys, clicks and pastes take the terminal back (`useTabHere`), never what xterm.js answers by itself.
    - A message has an ID and is typed once. After an unclear result the page says so. It must never send again on its own what may have arrived.
@@ -105,6 +105,8 @@ Preserve these behaviors when modifying the codebase:
    - Send phone requests only to daemons that report `phone` in their state.
    - New tabs from the phone (`phone/new_tab.rs`) go through the same memory of IDs as messages, so none opens twice. An agent gets its first message as an argument, through `TABMUX_MESSAGE`: typed later, it could answer a question the agent asks at its start, and as part of the command the shell would read it.
    - Closing a tab from the phone needs no answer, because the list tells when it is gone. After a lost connection the page must not ask again on its own: somebody may use the tab by then.
+   - Several laptops share one page (`src/phone/laptops.ts`). The page connects to each one directly and has a token for each. A laptop never passes on anything but the names and addresses of the others. The page only asks to be allowed when the user taps **Connect**. Laptops may run different versions: ignore unknown requests, and add new fields as optional ones.
+   - Tab IDs alone do not say where a tab is. Answers count only if they come from the laptop that was asked (`openOn` in `src/phone/app.ts`).
    - What a phone shows or opens never changes what is selected here. Agent results count as seen only while the window has the focus or a phone shows the tab.
 
 ## Release & Versioning Checklist

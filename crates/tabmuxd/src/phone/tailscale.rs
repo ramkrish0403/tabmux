@@ -72,23 +72,62 @@ pub struct Me {
     /// Whether other devices can find it by its name.
     pub has_names: bool,
     pub addresses: Vec<IpAddr>,
+    /// Sorted by name.
+    pub others: Vec<Other>,
 }
 
 impl Me {
     pub fn short_name(&self) -> &str {
-        self.name.split('.').next().unwrap_or_default()
+        first_part(&self.name)
     }
 
     /// What browsers may call this computer.
     pub fn answers_to(&self, host: &str) -> bool {
-        let host = host.trim_matches(['[', ']']);
-        match host.parse::<IpAddr>() {
-            Ok(ip) => self.addresses.contains(&ip),
-            Err(_) => {
-                !host.is_empty()
-                    && (host.eq_ignore_ascii_case(&self.name)
-                        || host.eq_ignore_ascii_case(self.short_name()))
-            }
+        is_called(host, &self.name, &self.addresses)
+    }
+}
+
+/// Another computer of the same user that can run tabmux.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Other {
+    /// Stays the same, whatever its name or address.
+    pub id: String,
+    pub name: String,
+    pub addresses: Vec<IpAddr>,
+    pub online: bool,
+}
+
+impl Other {
+    pub fn short_name(&self) -> &str {
+        first_part(&self.name)
+    }
+
+    pub fn answers_to(&self, host: &str) -> bool {
+        is_called(host, &self.name, &self.addresses)
+    }
+
+    /// Where a browser finds it. Works without Tailscale's names.
+    pub fn address(&self) -> String {
+        let v4 = self.addresses.iter().find(|ip| ip.is_ipv4());
+        match v4.or(self.addresses.first()) {
+            Some(ip) if ip.is_ipv6() => format!("[{ip}]"),
+            Some(ip) => ip.to_string(),
+            None => String::new(),
+        }
+    }
+}
+
+fn first_part(name: &str) -> &str {
+    name.split('.').next().unwrap_or_default()
+}
+
+fn is_called(host: &str, name: &str, addresses: &[IpAddr]) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    match host.parse::<IpAddr>() {
+        Ok(ip) => addresses.contains(&ip),
+        Err(_) => {
+            !host.is_empty()
+                && (host.eq_ignore_ascii_case(name) || host.eq_ignore_ascii_case(first_part(name)))
         }
     }
 }
@@ -167,33 +206,59 @@ fn read_me(status: &Value) -> Result<Me, Problem> {
     }
     let this = &status["Self"];
     // Tagged computers belong to nobody, so every other tagged one would seem to be mine.
-    if this["Tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+    if is_tagged(this) {
         return Err("This computer has a Tailscale tag, so it belongs to no user.".into());
     }
-    let addresses: Vec<IpAddr> = this["TailscaleIPs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|ip| ip.as_str()?.parse().ok())
-        .collect();
+    let addresses = addresses(this);
     match this["UserID"].as_u64().filter(|id| *id != 0) {
         Some(user_id) if !addresses.is_empty() => Ok(Me {
             user_id,
             name: host_name(&this["DNSName"]),
             has_names: status["CurrentTailnet"]["MagicDNSEnabled"] == true,
             addresses,
+            others: read_others(status, user_id),
         }),
         _ => Err("Tailscale has no address for this computer yet.".into()),
     }
 }
 
+fn read_others(status: &Value, user_id: u64) -> Vec<Other> {
+    let peers = status["Peer"].as_object().into_iter().flatten();
+    let mut others: Vec<_> = peers
+        .filter(|(_, peer)| {
+            peer["UserID"] == user_id
+                && matches!(peer["OS"].as_str(), Some("linux" | "macOS"))
+                && !is_tagged(peer)
+        })
+        .map(|(_, peer)| Other {
+            id: peer["ID"].as_str().unwrap_or_default().into(),
+            name: host_name(&peer["DNSName"]),
+            addresses: addresses(peer),
+            online: peer["Online"] == true,
+        })
+        .filter(|o| !o.id.is_empty() && !o.name.is_empty() && !o.addresses.is_empty())
+        .collect();
+    others.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
+    others
+}
+
+fn is_tagged(device: &Value) -> bool {
+    let tags = device["Tags"].as_array();
+    tags.is_some_and(|tags| !tags.is_empty())
+}
+
+fn addresses(device: &Value) -> Vec<IpAddr> {
+    let all = device["TailscaleIPs"].as_array().into_iter().flatten();
+    all.filter_map(|ip| ip.as_str()?.parse().ok()).collect()
+}
+
 fn read_peer(answer: &Value) -> Option<Peer> {
     let node = &answer["Node"];
-    if node["Tags"].as_array().is_some_and(|tags| !tags.is_empty()) {
+    if is_tagged(node) {
         return None;
     }
     let name = host_name(&node["Name"]);
-    let name = name.split('.').next().unwrap_or_default();
+    let name = first_part(&name);
     Some(Peer {
         user_id: answer["UserProfile"]["ID"].as_u64().filter(|id| *id != 0)?,
         node: node["StableID"].as_str().filter(|s| !s.is_empty())?.into(),
@@ -242,6 +307,32 @@ mod tests {
         ] {
             assert!(!me.answers_to(host), "{host}");
         }
+    }
+
+    #[test]
+    fn finds_the_other_laptops() {
+        let peer = |id: &str, name: &str, user: u64, os: &str| {
+            json!({
+                "ID": id, "DNSName": format!("{name}.example.ts.net."), "UserID": user, "OS": os,
+                "Online": true, "TailscaleIPs": ["fd7a:115c:a1e0::2", "100.64.0.2"]
+            })
+        };
+        let mut status = status();
+        status["Peer"] = json!({
+            "a": peer("n3", "zebra", 7, "linux"),
+            "b": peer("n2", "mac", 7, "macOS"),
+            "c": peer("n4", "phone", 7, "android"),
+            "d": peer("n5", "colleague", 8, "linux"),
+            "e": {"ID": "n6", "UserID": 7, "OS": "linux"}
+        });
+        let others = read_me(&status).unwrap().others;
+        let names: Vec<_> = others.iter().map(|o| o.short_name()).collect();
+        assert_eq!(names, ["mac", "zebra"]);
+        assert_eq!(others[0].address(), "100.64.0.2");
+        assert!(others[0].answers_to("mac") && !others[0].answers_to("zebra"));
+        let mut only_v6 = others[0].clone();
+        only_v6.addresses.pop();
+        assert_eq!(only_v6.address(), "[fd7a:115c:a1e0::2]");
     }
 
     #[test]

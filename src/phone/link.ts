@@ -20,6 +20,16 @@ export interface PhoneWorkspace {
   tabs: PhoneTab[];
 }
 
+/** Another laptop of the user that can run tabmux. */
+export interface LaptopInfo {
+  /** Stays the same, whatever its name or address. */
+  id: string;
+  name: string;
+  /** Without the port, which is the same everywhere. */
+  address: string;
+  online: boolean;
+}
+
 /** What `tabmuxd` tells the page. See `crates/tabmuxd/src/phone/connection.rs`. */
 export type FromLaptop =
   | { type: "state"; workspaces: PhoneWorkspace[] }
@@ -27,6 +37,7 @@ export type FromLaptop =
   | { type: "size"; cols: number; rows: number }
   | { type: "ready" }
   | { type: "closed"; tab_id: string; reason: string }
+  | { type: "laptops"; laptops: LaptopInfo[] }
   | NewTabAnswer
   | Answer;
 
@@ -41,6 +52,8 @@ export type Status =
   | { state: "open" }
   | { state: "compare"; code: string; laptop: string }
   | { state: "refused" }
+  /** Another laptop runs tabmux, but does not know this phone. */
+  | { state: "found" }
   /** `reason` is set if the laptop answered, but not with a connection. */
   | { state: "lost"; since: number; reason: string | null };
 
@@ -51,11 +64,20 @@ export interface LinkHooks {
   onStatus: (status: Status) => void;
 }
 
+/** A laptop that did not send the page. Nobody there is asked until the user wants to. */
+export interface Elsewhere {
+  /** With the port. */
+  address: string;
+  tokenKey: string;
+}
+
 const TOKEN_KEY = "token";
 /** `tabmuxd` says something every 3 seconds. */
 const SILENCE_MS = 9_000;
 const SILENCE_AFTER_SLEEP_MS = 4_000;
 const MAX_PAUSE_MS = 5_000;
+/** Most computers that do not know this phone do not run tabmux at all. */
+const PAUSE_FOR_STRANGERS_MS = 20_000;
 
 /** Keeps a connection to the laptop, and opens a new one whenever it breaks. */
 export class Link {
@@ -64,16 +86,44 @@ export class Link {
   private heardAt = 0;
   private failures = 0;
   private timer: number | undefined;
+  private watch: number | undefined;
+  /** The user wants to be allowed there. */
+  private asking = false;
+  private readonly onOnline = () => this.wake();
 
-  constructor(private readonly hooks: LinkHooks) {}
+  constructor(private readonly hooks: LinkHooks, private readonly elsewhere: Elsewhere | null = null) {}
 
   public start(): void {
     this.connect();
     // A dead connection looks like a quiet one.
-    window.setInterval(() => {
+    this.watch = window.setInterval(() => {
       if (this.socket && performance.now() - this.heardAt > SILENCE_MS) this.lose();
     }, 1000);
-    window.addEventListener("online", () => this.wake());
+    window.addEventListener("online", this.onOnline);
+  }
+
+  public stop(): void {
+    this.hangUp();
+    window.clearInterval(this.watch);
+    window.removeEventListener("online", this.onOnline);
+  }
+
+  /** The laptop has allowed this phone before. */
+  public get isAllowed(): boolean {
+    return this.token !== null;
+  }
+
+  /** Its address in the Tailscale network can change. */
+  public set address(address: string) {
+    if (this.elsewhere) this.elsewhere.address = address;
+  }
+
+  private get token(): string | null {
+    return localStorage.getItem(this.tokenKey);
+  }
+
+  private get tokenKey(): string {
+    return this.elsewhere?.tokenKey ?? TOKEN_KEY;
   }
 
   public get isOpen(): boolean {
@@ -89,29 +139,50 @@ export class Link {
 
   /** The phone was put down for a while, or got its network back. */
   public wake(): void {
-    if (this.status.state === "refused") return;
+    if (this.isSettled) return;
     if (this.socket && performance.now() - this.heardAt < SILENCE_AFTER_SLEEP_MS) return;
     this.failures = 0;
     this.lose();
     this.connect();
   }
 
-  /** Asks to be allowed again. */
-  public askAgain(): void {
+  /** Asks to be allowed. */
+  public ask(): void {
+    this.asking = true;
     this.update({ state: "lost", since: performance.now(), reason: null });
     this.connect();
   }
 
+  /** The user does not want to be allowed any more. */
+  public stopAsking(): void {
+    this.asking = false;
+    if (this.isOpen) return;
+    this.hangUp();
+    this.update({ state: "found" });
+  }
+
+  /** Nothing happens until the user wants it. */
+  private get isSettled(): boolean {
+    return this.status.state === "refused" || this.status.state === "found";
+  }
+
   private connect(): void {
-    window.clearTimeout(this.timer);
-    const socket = new WebSocket(`ws://${location.host}/ws`);
+    this.hangUp();
+    const socket = new WebSocket(`ws://${this.elsewhere?.address ?? location.host}/ws`);
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.heardAt = performance.now();
     let answered = false;
     socket.onopen = () => {
       answered = true;
-      socket.send(JSON.stringify({ type: "hello", token: localStorage.getItem(TOKEN_KEY) }));
+      const { token } = this;
+      const quiet = this.elsewhere !== null && !this.asking;
+      if (quiet && !token) {
+        this.hangUp();
+        this.update({ state: "found" });
+        return;
+      }
+      socket.send(JSON.stringify({ type: "hello", token, ...(quiet && { ask: false }) }));
     };
     socket.onmessage = (ev) => {
       this.heardAt = performance.now();
@@ -120,7 +191,7 @@ export class Link {
     };
     socket.onclose = () => {
       this.lose();
-      if (!answered) void this.findReason();
+      if (!answered && !this.elsewhere) void this.findReason();
     };
   }
 
@@ -133,13 +204,18 @@ export class Link {
         this.update({ state: "compare", code: message.code, laptop: message.laptop });
         break;
       case "refused":
-        this.update({ state: "refused" });
+        if (this.elsewhere && !this.asking) {
+          localStorage.removeItem(this.tokenKey);
+          this.update({ state: "found" });
+        } else this.update({ state: "refused" });
+        this.asking = false;
         break;
       case "allowed":
-        localStorage.setItem(TOKEN_KEY, message.token);
+        localStorage.setItem(this.tokenKey, message.token);
         break;
       case "welcome":
         this.failures = 0;
+        this.asking = false;
         this.update({ state: "open" });
         this.hooks.onWelcome(message.start_id, message.laptop);
         break;
@@ -148,19 +224,22 @@ export class Link {
     }
   }
 
+  private hangUp(): void {
+    window.clearTimeout(this.timer);
+    if (!this.socket) return;
+    this.socket.onopen = this.socket.onmessage = this.socket.onclose = null;
+    this.socket.close();
+    this.socket = null;
+  }
+
   private lose(): void {
-    if (this.socket) {
-      this.socket.onopen = this.socket.onmessage = this.socket.onclose = null;
-      this.socket.close();
-      this.socket = null;
-    }
-    // Only the user can ask again.
-    if (this.status.state === "refused") return;
+    this.hangUp();
+    if (this.isSettled) return;
     if (this.status.state !== "lost") {
       this.update({ state: "lost", since: performance.now(), reason: null });
     }
-    window.clearTimeout(this.timer);
-    const pause = Math.min(MAX_PAUSE_MS, 250 * 2 ** this.failures++);
+    const isStranger = this.elsewhere !== null && !this.isAllowed && !this.asking;
+    const pause = isStranger ? PAUSE_FOR_STRANGERS_MS : Math.min(MAX_PAUSE_MS, 250 * 2 ** this.failures++);
     this.timer = window.setTimeout(() => this.connect(), pause);
   }
 

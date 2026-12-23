@@ -168,6 +168,16 @@ impl Laptop {
         String::from_utf8_lossy(&answer).into_owned()
     }
 
+    /// Adds other devices to the Tailscale network.
+    fn others(&self, peers: Value) {
+        self.tailscale("status", json!({
+            "BackendState": "Running",
+            "CurrentTailnet": {"MagicDNSEnabled": true},
+            "Self": {"UserID": 7, "DNSName": "laptop.example.ts.net.", "TailscaleIPs": ["127.0.0.1"]},
+            "Peer": peers
+        }));
+    }
+
     async fn dial(&self, origin: &str) -> Option<Page> {
         let stream = TcpStream::connect(("127.0.0.1", self.port)).await.ok()?;
         let request = tokio_tungstenite::tungstenite::http::Request::builder()
@@ -832,4 +842,78 @@ async fn notices_an_agent_that_is_started_by_hand() {
             .await;
         page.hears_that("state", |m| agent(m) == expected).await;
     }
+}
+
+fn device(id: &str, name: &str, user: u64, os: &str, online: bool) -> Value {
+    json!({
+        "ID": id, "DNSName": format!("{name}.example.ts.net."), "UserID": user, "OS": os,
+        "Online": online, "TailscaleIPs": ["fd7a:115c:a1e0::2", "100.64.0.2"]
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_may_show_several_laptops() {
+    let mut laptop = Laptop::new();
+    let mac = |online| device("n2", "mac", 7, "macOS", online);
+    let mut tagged = device("n5", "server", 7, "linux", true);
+    tagged["Tags"] = json!(["tag:server"]);
+    laptop.others(json!({
+        "k1": mac(false),
+        "k2": device("n3", "my-phone", 7, "android", true),
+        "k3": device("n4", "colleague", 8, "linux", true),
+        "k4": tagged
+    }));
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    laptop.until("the page is up", |phone| phone["addresses"][0].is_string());
+    let (mut page, token) = laptop.allowed().await;
+    let told = page.hears("laptops").await;
+    let mac_as_told =
+        |online| json!([{"id": "n2", "name": "mac", "address": "100.64.0.2", "online": online}]);
+    assert_eq!(told["laptops"], mac_as_told(false));
+
+    // The browser may connect to that one too, and to no other.
+    let port = laptop.port;
+    let answer = laptop.get("/", &format!("laptop:{port}")).await;
+    let allowed = format!("connect-src 'self' ws://laptop:{port} ws://100.64.0.2:{port};");
+    assert!(answer.contains(&allowed), "{answer}");
+
+    // It is the same the other way round: a page from the Mac connects to this one.
+    for host in ["mac", "mac.example.ts.net", "100.64.0.2"] {
+        let origin = format!("http://{host}:{port}");
+        let mut page = laptop.dial(&origin).await.expect(host);
+        page.say(json!({"type": "hello", "token": token})).await;
+        page.hears("welcome").await;
+    }
+    for origin in [
+        format!("http://my-phone:{port}"),
+        format!("http://colleague:{port}"),
+        format!("http://server:{port}"),
+        format!("https://mac:{port}"),
+        "http://mac:80".into(),
+        "http://mac".into(),
+    ] {
+        assert!(laptop.dial(&origin).await.is_none(), "{origin}");
+    }
+
+    laptop.others(json!({"k1": mac(true)}));
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    page.hears_that("laptops", |m| m["laptops"] == mac_as_told(true))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_can_look_without_asking() {
+    let mut laptop = Laptop::switched_on();
+    let mut page = laptop.page().await;
+    page.say(json!({"type": "hello", "token": "forgotten", "ask": false}))
+        .await;
+    page.hears("refused").await;
+    assert_eq!(laptop.state()["phone"]["requests"], json!([]));
+
+    // Laptops may have different versions, so one gets requests it does not know.
+    let (mut page, _) = laptop.allowed().await;
+    page.say(json!({"type": "from_the_future", "id": "x"}))
+        .await;
+    page.say(json!({"type": "check", "id": "x"})).await;
+    page.hears_that("unknown", |m| m["id"] == "x").await;
 }

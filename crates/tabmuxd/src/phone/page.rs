@@ -1,11 +1,17 @@
 //! The page itself. `npm run build` makes it, and `build.rs` puts it in here.
 use super::http::{respond, Request};
+use super::tailscale::Me;
 use std::io;
 use tokio::net::TcpStream;
 
 include!(concat!(env!("OUT_DIR"), "/page.rs"));
 
-pub async fn send(stream: &mut TcpStream, path: &str, request: &Request) -> io::Result<()> {
+pub async fn send(
+    stream: &mut TcpStream,
+    path: &str,
+    request: &Request,
+    me: &Me,
+) -> io::Result<()> {
     let path = if path == "/" { "/index.html" } else { path };
     let Some((_, content)) = FILES.iter().find(|(name, _)| *name == path) else {
         return super::refuse(stream, "404 Not Found", "There is nothing here.").await;
@@ -20,12 +26,16 @@ pub async fn send(stream: &mut TcpStream, path: &str, request: &Request) -> io::
         _ => "application/octet-stream",
     };
     // `serve` has checked the host. Older Safari versions do not count
-    // WebSockets as 'self'.
+    // WebSockets as 'self'. The page shows the user's other laptops too.
+    let mut sockets = format!("ws://{}", request.header("host").unwrap_or_default());
+    for other in &me.others {
+        let port = request.port().map(|p| format!(":{p}")).unwrap_or_default();
+        sockets.push_str(&format!(" ws://{}{port}", other.address()));
+    }
     let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data:; manifest-src 'self'; connect-src 'self' ws://{}; \
-         base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        request.header("host").unwrap_or_default()
+         img-src 'self' data:; manifest-src 'self'; connect-src 'self' {sockets}; \
+         base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );
     // Everything but the page itself has a name of its own for each version.
     let cache = match path.starts_with("/assets/") {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Link, type Status } from "./link";
 
 class FakeSocket {
@@ -6,7 +6,7 @@ class FakeSocket {
   static all: FakeSocket[] = [];
   readyState = 1;
   binaryType = "";
-  sent: { type: string; token?: string | null }[] = [];
+  sent: { type: string; token?: string | null; ask?: boolean }[] = [];
   onopen: (() => void) | null = null;
   onclose: (() => void) | null = null;
   onmessage: ((ev: { data: string }) => void) | null = null;
@@ -33,7 +33,7 @@ beforeEach(() => {
     getItem: (key: string) => saved.get(key) ?? null,
     setItem: (key: string, value: string) => saved.set(key, value),
   });
-  vi.stubGlobal("window", Object.assign(Object.create(globalThis), { addEventListener: vi.fn() }));
+  vi.stubGlobal("window", Object.assign(Object.create(globalThis), { addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("no network"); }));
   link = new Link({
     onWelcome: vi.fn(), onMessage: vi.fn(), onOutput: vi.fn(),
@@ -87,6 +87,88 @@ it("asks again after a refusal only when the user wants to", () => {
   vi.advanceTimersByTime(60_000);
   link.wake();
   expect(FakeSocket.all).toHaveLength(1);
-  link.askAgain();
+  link.ask();
   expect(FakeSocket.all).toHaveLength(2);
+});
+
+describe("another laptop", () => {
+  const found: Status["state"][] = [];
+  let mac: Link;
+  beforeEach(() => {
+    link.stop();
+    FakeSocket.all = [];
+    found.length = 0;
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => saved.get(key) ?? null,
+      setItem: (key: string, value: string) => saved.set(key, value),
+      removeItem: (key: string) => saved.delete(key),
+    });
+    mac = new Link({
+      onWelcome: vi.fn(), onMessage: vi.fn(), onOutput: vi.fn(),
+      onStatus: (status) => found.push(status.state),
+    }, { address: "100.64.0.2:7620", tokenKey: "token:n2" });
+  });
+
+  it("is found without asking anybody there", () => {
+    mac.start();
+    expect(last().url).toBe("ws://100.64.0.2:7620/ws");
+    last().onopen?.();
+    expect(last().sent).toEqual([]);
+    expect(last().readyState).toBe(3);
+    vi.advanceTimersByTime(120_000);
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(found).toEqual(["found"]);
+  });
+
+  it("asks when the user wants to, and remembers the answer for this laptop only", () => {
+    mac.start();
+    last().onopen?.();
+    mac.ask();
+    last().onopen?.();
+    expect(last().sent).toEqual([{ type: "hello", token: null }]);
+    last().says({ type: "compare", code: "12 34", laptop: "mac" }, { type: "allowed", token: "other" }, WELCOME);
+    expect(found.at(-1)).toBe("open");
+    expect([...saved]).toEqual([["token:n2", "other"]]);
+    last().onclose?.();
+    vi.advanceTimersByTime(300);
+    last().onopen?.();
+    expect(last().sent).toEqual([{ type: "hello", token: "other", ask: false }]);
+  });
+
+  it("can be left while it asks", () => {
+    mac.start();
+    last().onopen?.();
+    mac.ask();
+    last().onopen?.();
+    last().says({ type: "compare", code: "12 34", laptop: "mac" });
+    mac.stopAsking();
+    expect(last().readyState).toBe(3);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(found).toEqual(["found", "lost", "compare", "found"]);
+  });
+
+  it("is only found again after it forgot this phone", () => {
+    saved.set("token:n2", "old");
+    mac.start();
+    last().onopen?.();
+    expect(last().sent).toEqual([{ type: "hello", token: "old", ask: false }]);
+    last().says({ type: "refused" });
+    last().onclose?.();
+    expect(found).toEqual(["found"]);
+    expect(saved.has("token:n2")).toBe(false);
+  });
+
+  it("is looked for less often until it is allowed", () => {
+    mac.start();
+    for (let i = 0; i < 8; i++) {
+      last().onclose?.();
+      vi.advanceTimersByTime(5_000);
+    }
+    expect(FakeSocket.all.length).toBeLessThan(8);
+    mac.stop();
+    const before = FakeSocket.all.length;
+    vi.advanceTimersByTime(120_000);
+    expect(FakeSocket.all).toHaveLength(before);
+  });
 });

@@ -10,6 +10,7 @@ mod tailscale;
 
 use crate::manager::SessionManager;
 use desk::Desk;
+use http::Request;
 use new_tab::NewTab;
 use std::collections::{HashMap, VecDeque};
 use std::io;
@@ -37,6 +38,14 @@ const MAX_CONNECTIONS: usize = 64;
 const SEND_BUFFER: u32 = 128 * 1024;
 /// Agents take text and Enter that arrive together for pasted text.
 const ENTER_DELAY: Duration = Duration::from_millis(150);
+
+/// Whether the page came from this laptop, or from another one of the same user.
+fn is_from_a_laptop(request: &Request, me: &Me) -> bool {
+    request.is_from_own_page()
+        || request.origin().is_some_and(|(host, port)| {
+            port == request.port() && me.others.iter().any(|o| o.answers_to(host))
+        })
+}
 
 pub struct Phone {
     manager: Arc<Mutex<SessionManager>>,
@@ -255,7 +264,7 @@ impl Phone {
             ("GET", "/ws") => {
                 let key = request.header("sec-websocket-key");
                 let version = request.header("sec-websocket-version");
-                let (Some(key), Some("13"), true) = (key, version, request.is_from_own_page())
+                let (Some(key), Some("13"), true) = (key, version, is_from_a_laptop(&request, &me))
                 else {
                     return refuse(&mut stream, "403 Forbidden", "Only this page may connect.")
                         .await;
@@ -270,7 +279,7 @@ impl Phone {
                 connection::run(self, stream, peer, me.short_name()).await;
                 Ok(())
             }
-            ("GET", path) => page::send(&mut stream, path, &request).await,
+            ("GET", path) => page::send(&mut stream, path, &request, &me).await,
             _ => {
                 refuse(
                     &mut stream,

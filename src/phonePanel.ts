@@ -153,7 +153,7 @@ export class PhonePanel {
       list.append(this.act(this.adding ? "Hide the code" : "Add another phone", "phone-link add", () => {
         this.adding = !this.adding;
         this.draw();
-      }));
+      }), h("p", {}, "Your other laptops join the same page once you switch this on there too."));
     }
     return list;
   }

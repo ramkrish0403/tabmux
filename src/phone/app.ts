@@ -2,9 +2,9 @@ import { ageText, reasonText, type Mark } from "../attention";
 import { AGENTS } from "../tabIcons";
 import { choices } from "./choices";
 import { h, icon } from "../dom";
-import { Link, type FromLaptop, type PhoneTab, type PhoneWorkspace, type Status } from "./link";
+import { Laptops, type Laptop } from "./laptops";
+import type { FromLaptop, PhoneTab, PhoneWorkspace } from "./link";
 import { NewTab } from "./newTab";
-import { Outbox } from "./outbox";
 import { Screen } from "./screen";
 import { swipedTo } from "./swipe";
 
@@ -18,6 +18,7 @@ const LEFT = "←";
 const RIGHT = "→";
 
 interface Place {
+  laptop: Laptop;
   ws: PhoneWorkspace;
   tab: PhoneTab;
 }
@@ -27,15 +28,21 @@ function markOf(tab: PhoneTab): Mark | null {
   return tab.attention.reason === "finished" ? "done" : "needs";
 }
 
+/** The part of the page's address that opens a tab. */
+function addressOf(tabId: string, laptop: Laptop | null): string {
+  return `tab=${tabId}${laptop?.id ? `&on=${laptop.id}` : ""}`;
+}
+
 export class PhoneApp {
-  private readonly link: Link;
-  private readonly outbox: Outbox;
+  private readonly laptops: Laptops;
   private readonly screen: Screen;
-  private status: Status = { state: "lost", since: performance.now(), reason: null };
-  private laptop = "";
-  private workspaces: PhoneWorkspace[] | null = null;
-  /** The tab on the screen. */
+  /** The tab on the screen, and its laptop. */
   private openId: string | null = null;
+  private openOn: Laptop | null = null;
+  /** The laptop that this phone wants to be allowed on. */
+  private joining: Laptop | null = null;
+  /** The only laptop in the overview, if the user chose one. */
+  private onlyId: string | null = null;
   /** This phone decides how wide the open terminal is. */
   private holds = false;
   private closedReason: string | null = null;
@@ -94,7 +101,6 @@ export class PhoneApp {
       this.menu,
     );
     this.newTab = new NewTab({
-      send: (request) => this.link.send(request),
       close: () => history.back(),
       created: (tabId) => {
         this.nextId = tabId;
@@ -102,28 +108,22 @@ export class PhoneApp {
       },
     });
     root.append(this.banner, this.home, this.plus, this.tabView, this.gate, this.newTab.element);
-    this.link = new Link({
-      onWelcome: (startId, laptop) => {
-        this.laptop = laptop;
-        this.outbox.connected(startId);
-        this.newTab.connected(startId);
-        if (this.openId) this.ask(this.openId);
+    this.laptops = new Laptops({
+      onWelcome: (laptop) => {
+        this.newTab.connected(laptop);
+        if (laptop === this.openOn && this.openId) this.ask();
+        if (laptop === this.joining) history.back();
       },
-      onMessage: (message) => this.receive(message),
-      onOutput: (bytes) => this.screen.write(bytes),
-      onStatus: (status) => {
-        this.status = status;
-        if (status.state !== "open") {
-          this.outbox.disconnected();
-          this.newTab.disconnected();
-          if (this.closing === "asked") this.closing = "unsure";
-        }
+      onMessage: (laptop, message) => this.receive(laptop, message),
+      onOutput: (laptop, bytes) => {
+        if (laptop === this.openOn) this.screen.write(bytes);
+      },
+      onStatus: (laptop) => {
+        if (laptop === this.openOn && !laptop.isOpen && this.closing === "asked") this.closing = "unsure";
+        this.newTab.update(this.laptops.shown);
         this.draw();
       },
-    });
-    this.outbox = new Outbox(localStorage, {
-      send: (request) => this.link.send(request),
-      onChanged: () => this.drawForm(),
+      onOutbox: () => this.drawForm(),
       onReturned: (tabId, text, reason) => {
         this.notes.set(tabId, reason);
         if (text) this.saveDraft(tabId, [this.draft(tabId), text].filter(Boolean).join("\n"));
@@ -132,7 +132,7 @@ export class PhoneApp {
       },
     });
     this.screen = new Screen(this.terminal, this.touch, {
-      onKeys: (data) => this.openId && this.link.send({ type: "keys", tab_id: this.openId, data }),
+      onKeys: (data) => this.openId && this.openOn?.link.send({ type: "keys", tab_id: this.openId, data }),
       onTap: () => {
         if (this.screen.isSmall) this.hold();
         else this.box.blur();
@@ -145,20 +145,43 @@ export class PhoneApp {
   }
 
   public start(): void {
+    // The address may name another laptop.
+    this.laptops.start();
     this.route(true);
-    this.link.start();
     window.setInterval(() => this.draw(), 1000);
   }
 
-  private receive(message: FromLaptop): void {
+  private receive(laptop: Laptop, message: FromLaptop): void {
     switch (message.type) {
+      case "laptops":
+        // The others know the same ones, but would list this one as well.
+        if (laptop !== this.laptops.own) return;
+        this.laptops.update(message.laptops);
+        this.newTab.update(this.laptops.shown);
+        this.draw();
+        return;
       case "state":
-        this.workspaces = message.workspaces;
-        this.newTab.update(message.workspaces);
+        this.newTab.update(this.laptops.shown);
         this.forgetOldDrafts();
         this.seeIfClosed();
         this.draw();
-        break;
+        return;
+      case "created":
+      case "folder":
+      case "no_folder":
+        this.newTab.answered(laptop, message);
+        return;
+      case "sent":
+      case "unknown":
+        laptop.outbox.answered(message);
+        return;
+      case "failed":
+        if (!this.newTab.answered(laptop, message)) laptop.outbox.answered(message);
+        return;
+    }
+    // The rest is about the terminal on the screen.
+    if (laptop !== this.openOn) return;
+    switch (message.type) {
       case "picture":
         if (message.tab_id === this.openId) this.screen.picture();
         break;
@@ -184,14 +207,6 @@ export class PhoneApp {
         this.closedReason = message.reason;
         this.draw();
         break;
-      case "created":
-      case "folder":
-      case "no_folder":
-        this.newTab.answered(message);
-        break;
-      default:
-        if (message.type === "failed" && this.newTab.answered(message)) break;
-        this.outbox.answered(message);
     }
   }
 
@@ -201,14 +216,14 @@ export class PhoneApp {
     window.addEventListener("hashchange", () => this.route());
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
-        this.link.send({ type: "away" });
+        this.openOn?.link.send({ type: "away" });
         return;
       }
-      this.link.wake();
+      for (const laptop of this.laptops.all) laptop.link.wake();
       // The user is back, so the terminal gets the phone's width again.
       if (this.openId) {
         this.holds = true;
-        this.ask(this.openId);
+        this.ask();
       }
       this.draw();
     });
@@ -261,18 +276,26 @@ export class PhoneApp {
   private clicked(target: Element): void {
     const button = target.closest<HTMLElement>("button");
     if (!button) return;
-    const { tab, ws } = button.dataset;
+    const { tab, ws, laptop } = button.dataset;
     if (tab) this.goTo(tab);
     else if (ws) this.toggleWorkspace(ws);
     else if (button.classList.contains("back")) this.goBack();
-    else if (button.classList.contains("again")) this.link.askAgain();
+    else if (button.classList.contains("again")) (this.joining ?? this.laptops.own).link.ask();
+    else if (button.classList.contains("not-now")) history.back();
+    else if (button.classList.contains("join")) location.hash = `join=${laptop}`;
+    else if (button.classList.contains("only")) {
+      this.onlyId = laptop ?? null;
+      this.pressed = false;
+      this.draw();
+    }
   }
 
   private goTo(tabId: string): void {
     this.openMenu(null);
-    if (this.openId === null) history.pushState("from home", "", `#tab=${tabId}`);
+    const address = `#${addressOf(tabId, this.place(tabId)?.laptop ?? null)}`;
+    if (this.openId === null) history.pushState("from home", "", address);
     // From one tab to another, "Back" still leads to the overview.
-    else history.replaceState(history.state, "", `#tab=${tabId}`);
+    else history.replaceState(history.state, "", address);
     this.route();
   }
 
@@ -285,15 +308,28 @@ export class PhoneApp {
   /** Opens the sheet for a new tab. "Back" closes it, so it has an address too. */
   private askForTab(): void {
     this.openMenu(null);
-    location.hash = this.openId ? `tab=${this.openId}&new` : "new";
+    location.hash = this.openId ? `${addressOf(this.openId, this.openOn)}&new` : "new";
   }
 
   private route(first = false): void {
-    const [, tabId = null, flag] = /^#(?:tab=([\w-]+))?&?(new)?$/.exec(location.hash) ?? [];
-    // On a page that was loaded again, "Back" would leave it instead of closing the sheet.
-    const isNew = flag !== undefined && !first;
-    if (flag && first) history.replaceState(null, "", tabId ? `#tab=${tabId}` : "#");
-    if (isNew && !this.newTab.isOpen) this.newTab.open(this.place()?.ws.id ?? null);
+    const address = new URLSearchParams(location.hash.slice(1));
+    const tabId = address.get("tab");
+    const laptop = tabId === null ? null : this.laptops.find(address.get("on") ?? "");
+    // On a page that was loaded again, "Back" would leave it instead of closing these.
+    const isNew = address.has("new") && !first;
+    const joining = first ? null : this.laptops.find(address.get("join") || "none");
+    if (first && (address.has("new") || address.has("join"))) {
+      history.replaceState(null, "", tabId ? `#${addressOf(tabId, laptop)}` : "#");
+    }
+    if (joining !== this.joining) {
+      this.joining?.link.stopAsking();
+      this.joining = joining;
+      joining?.link.ask();
+    }
+    if (isNew && !this.newTab.isOpen) {
+      const place = this.place();
+      this.newTab.open(place?.laptop ?? this.only, place?.ws.id ?? null);
+    }
     else if (!isNew && this.newTab.isOpen) {
       this.newTab.hide();
       this.settle();
@@ -306,7 +342,9 @@ export class PhoneApp {
     }
     if (tabId !== this.openId) {
       if (this.openId === null && !first) history.replaceState("from home", "");
+      if (this.openOn !== laptop) this.openOn?.link.send({ type: "leave" });
       this.openId = tabId;
+      this.openOn = laptop;
       this.menuShows = null;
       this.closing = null;
       this.closedReason = null;
@@ -317,11 +355,8 @@ export class PhoneApp {
         this.loading = true;
         this.terminal.classList.add("settling");
         this.loadDraft();
-        this.ask(tabId);
-      } else {
-        this.holds = false;
-        this.link.send({ type: "leave" });
-      }
+        this.ask();
+      } else this.holds = false;
     }
     this.draw();
     if (tabId) this.fitBox();
@@ -329,7 +364,10 @@ export class PhoneApp {
 
   /** To the workspace beside this one, in the order of the overview. */
   private swipe(moved: number, speed: number, done: boolean): void {
-    const all = (this.workspaces ?? []).filter((ws) => ws.tabs.length > 0);
+    const all = this.laptops.all
+      .filter((laptop) => laptop.isOpen || laptop === this.openOn)
+      .flatMap((laptop) => (laptop.workspaces ?? []).map((ws) => ({ ...ws, laptop })))
+      .filter((ws) => ws.tabs.length > 0);
     const at = all.findIndex((ws) => ws.tabs.some((tab) => tab.id === this.openId));
     const next = at < 0 ? undefined : all[at + (moved < 0 ? 1 : -1)];
     const goes = next !== undefined && swipedTo(moved, speed) !== 0;
@@ -337,7 +375,8 @@ export class PhoneApp {
     this.terminal.style.transform = done ? "" : `translateX(${next ? moved : moved / 4}px)`;
     this.ahead.hidden = done;
     this.ahead.className = `ahead ${moved < 0 ? "right" : "left"}${goes ? " enough" : ""}`;
-    this.ahead.textContent = next?.name ?? "No more workspaces";
+    const isElsewhere = next !== undefined && next.laptop !== this.openOn;
+    this.ahead.textContent = next ? next.name + (isElsewhere ? ` · ${next.laptop.name}` : "") : "No more workspaces";
     if (!done || !goes) return;
     const last = this.lastTabs.get(next.id);
     this.goTo((next.tabs.find((tab) => tab.id === last) ?? next.tabs[0]!).id);
@@ -345,7 +384,7 @@ export class PhoneApp {
 
   private closeTab(tabId: string): void {
     this.openMenu(null);
-    if (tabId !== this.openId || !this.link.send({ type: "close", tab_id: tabId })) return;
+    if (tabId !== this.openId || !this.openOn?.link.send({ type: "close", tab_id: tabId })) return;
     this.closing = "asked";
     this.draw();
   }
@@ -358,16 +397,27 @@ export class PhoneApp {
     } else if (this.closing === "unsure") this.closing = null;
   }
 
-  private ask(tabId: string): void {
-    this.link.send({ type: "open", tab_id: tabId });
+  private ask(): void {
+    this.openOn?.link.send({ type: "open", tab_id: this.openId });
   }
 
   private place(id = this.openId): Place | null {
-    for (const ws of this.workspaces ?? []) {
-      const tab = ws.tabs.find((t) => t.id === id);
-      if (tab) return { ws, tab };
-    }
-    return null;
+    return id === null ? null : (this.places().find(({ tab }) => tab.id === id) ?? null);
+  }
+
+  private places(laptops = this.laptops.all): Place[] {
+    return laptops.flatMap((laptop) =>
+      (laptop.workspaces ?? []).flatMap((ws) => ws.tabs.map((tab) => ({ laptop, ws, tab }))));
+  }
+
+  /** The laptop that the overview is limited to. */
+  private get only(): Laptop | null {
+    const laptop = this.onlyId === null ? null : this.laptops.find(this.onlyId);
+    return laptop?.workspaces ? laptop : null;
+  }
+
+  private get hasSeveral(): boolean {
+    return this.laptops.shown.filter((l) => l.status.state !== "found").length > 1;
   }
 
   // ---- The terminal's width ----------------------------------------------
@@ -385,7 +435,7 @@ export class PhoneApp {
     const size = this.screen.fits();
     if (!size) return;
     this.holds = true;
-    this.link.send({ type: "hold", ...size });
+    this.openOn?.link.send({ type: "hold", ...size });
   }
 
   /** Fits everything into what the phone's keyboard leaves free. */
@@ -440,14 +490,14 @@ export class PhoneApp {
     if (!this.openId) return;
     navigator.vibrate?.(8);
     this.notes.delete(this.openId);
-    if (this.outbox.submit(this.openId, data, true)) this.hold();
+    if (this.openOn?.outbox.submit(this.openId, data, true)) this.hold();
   }
 
   private submit(): void {
     const text = this.box.value.trim();
     if (!this.openId || !text) return;
     this.notes.delete(this.openId);
-    if (this.outbox.submit(this.openId, text)) {
+    if (this.openOn?.outbox.submit(this.openId, text)) {
       this.saveDraft(this.openId, "");
       this.loadDraft();
       this.hold();
@@ -472,6 +522,8 @@ export class PhoneApp {
   }
 
   private forgetOldDrafts(): void {
+    // The tab may be on a laptop that has not answered yet.
+    if (this.laptops.shown.some((l) => !l.workspaces && l.link.isAllowed)) return;
     for (const key of Object.keys(localStorage)) {
       if (key.startsWith("draft:") && !this.place(key.slice(6))) localStorage.removeItem(key);
     }
@@ -480,14 +532,14 @@ export class PhoneApp {
   // ---- Drawing --------------------------------------------------------------
 
   private draw(): void {
-    const { state } = this.status;
-    const asking = state === "compare" || state === "refused";
-    this.gate.hidden = !asking;
-    this.home.hidden = asking || this.openId !== null;
-    this.tabView.hidden = asking || this.openId === null;
-    this.plus.hidden = this.home.hidden || !this.workspaces;
-    this.drawBanner();
-    if (asking) this.drawGate();
+    const { state } = this.laptops.own.status;
+    const gate = state === "compare" || state === "refused" ? this.laptops.own : this.joining;
+    this.gate.hidden = gate === null;
+    this.home.hidden = gate !== null || this.openId !== null;
+    this.tabView.hidden = gate !== null || this.openId === null;
+    this.plus.hidden = this.home.hidden || !this.laptops.all.some((l) => l.workspaces);
+    this.drawBanner(gate);
+    if (gate) this.drawGate(gate);
     else if (this.openId) this.drawTab();
     else this.drawHome();
     const needs = this.count("needs");
@@ -495,18 +547,20 @@ export class PhoneApp {
   }
 
   private count(mark: Mark, except: string | null = null): number {
-    const tabs = (this.workspaces ?? []).flatMap((ws) => ws.tabs);
-    return tabs.filter((t) => t.id !== except && markOf(t) === mark).length;
+    return this.places().filter(({ tab }) => tab.id !== except && markOf(tab) === mark).length;
   }
 
-  private drawBanner(): void {
-    const laptop = this.laptop || "your laptop";
+  private drawBanner(gate: Laptop | null): void {
+    // In the overview each laptop has a mark of its own, as long as one answers.
+    const isFine = gate !== null || (this.openId === null && this.laptops.all.some((l) => l.isOpen));
+    const laptop = this.openId === null ? this.laptops.own : this.openOn;
+    const name = laptop?.name || "your laptop";
     let text = "";
-    if (this.status.state === "lost") {
-      const lostFor = performance.now() - this.status.since;
-      if (this.status.reason) text = this.status.reason;
+    if (!isFine && laptop?.status.state === "lost") {
+      const lostFor = performance.now() - laptop.status.since;
+      if (laptop.status.reason) text = laptop.status.reason;
       else if (lostFor > PROBABLY_ASLEEP_MS) {
-        text = `No answer from ${laptop}. It may be asleep. This page connects again by itself.`;
+        text = `No answer from ${name}. It may be asleep. This page connects again by itself.`;
       } else if (lostFor > MENTION_LOSS_MS) text = "Connecting…";
     }
     if (this.banner.textContent === text) return;
@@ -514,72 +568,120 @@ export class PhoneApp {
     this.banner.hidden = !text;
   }
 
-  private drawGate(): void {
-    const { status } = this;
-    const key = JSON.stringify(status);
+  private drawGate(laptop: Laptop): void {
+    const { status } = laptop;
+    const name = (status.state === "compare" && status.laptop) || laptop.name || "your laptop";
+    const isSlow = status.state === "lost" && performance.now() - status.since > PROBABLY_ASLEEP_MS;
+    const key = JSON.stringify([laptop.id, name, status.state, status.state === "compare" && status.code, isSlow]);
     if (this.gate.dataset.shows === key) return;
     this.gate.dataset.shows = key;
+    const notNow = laptop !== this.laptops.own && h("button", { class: "not-now" }, "Not now");
     if (status.state === "compare") {
       this.gate.replaceChildren(
-        h("h1", {}, `Allow this phone on ${status.laptop || "your laptop"}`),
+        h("h1", {}, `Allow this phone on ${name}`),
         h("p", {}, "Check that the laptop shows the same number, then choose Allow there. You only do this once."),
         h("div", { class: "code" }, status.code),
         h("p", {}, "Only devices signed in to your own Tailscale can get this far."),
+        notNow || "",
       );
-    } else {
+    } else if (status.state === "refused") {
       this.gate.replaceChildren(
         h("h1", {}, "This phone was not allowed"),
         h("p", {}, "Somebody chose Refuse on the laptop, or nobody answered."),
         h("button", { class: "go again" }, "Ask again"),
+        notNow || "",
+      );
+    } else {
+      this.gate.replaceChildren(
+        h("h1", {}, `Connecting to ${name}…`),
+        h("p", {}, isSlow ? "No answer. The laptop may be asleep." : ""),
+        notNow || "",
       );
     }
   }
 
   private drawHome(): void {
-    const lost = this.status.state !== "open";
+    const several = this.hasSeveral;
+    const { only } = this;
     const minute = Math.floor(Date.now() / 60_000);
-    const key = JSON.stringify([this.workspaces, this.closedWorkspaces(), this.laptop, lost, minute]);
+    const shown = this.laptops.shown.map((l) => [l.id, l.name, this.stateOf(l), l.workspaces]);
+    const key = JSON.stringify([shown, only?.id, this.closedWorkspaces(), minute]);
     if (this.home.dataset.shows === key) return;
     this.homeOutdated = this.pressed;
     if (this.pressed) return;
     this.home.dataset.shows = key;
+    const { own } = this.laptops;
     const top = h(
       "div",
       { class: "top" },
       "tabmux",
-      this.laptop && h("small", {}, h("i", { class: lost ? "dot" : "dot up" }), this.laptop),
+      !several && own.name && h("small", {}, h("i", { class: own.isOpen ? "dot up" : "dot" }), own.name),
     );
-    if (!this.workspaces) {
-      this.home.replaceChildren(top);
+    const laptops = (only ? [only] : this.laptops.shown).filter((l) => l.workspaces);
+    const chips = this.laptops.shown.length > 1 && this.chips(only);
+    if (laptops.length === 0) {
+      this.home.replaceChildren(top, chips || "");
       return;
     }
-    const places = this.workspaces.flatMap((ws) => ws.tabs.map((tab): Place => ({ ws, tab })));
+    const places = this.places(laptops);
     const needs = places.filter((p) => markOf(p.tab) === "needs");
     const done = places.filter((p) => markOf(p.tab) === "done");
     const closed = this.closedWorkspaces();
     this.home.replaceChildren(
       top,
+      chips || "",
       h("h2", {}, needs.length > 0 ? "Needs you" : "Nothing needs you right now"),
       ...needs.map((p) => this.item(p, "ask")),
       ...(done.length > 0 ? [h("h2", {}, "Finished"), ...done.map((p) => this.item(p, "row"))] : []),
-      h("h2", {}, "Workspaces"),
-      ...this.workspaces.map((ws) => this.workspace(ws, !closed.includes(ws.id))),
+      ...laptops.flatMap((laptop) => [
+        h("h2", {}, several ? `Workspaces on ${laptop.name}` : "Workspaces"),
+        ...laptop.workspaces!.map((ws) => this.workspace(laptop, ws, !closed.includes(ws.id))),
+      ]),
     );
-    this.home.classList.toggle("stale", lost);
   }
 
-  private item({ ws, tab }: Place, kind: "ask" | "row"): HTMLElement {
+  /** What to say about a laptop that does not answer. Null while it may only take a moment. */
+  private stateOf(laptop: Laptop): "open" | "found" | "offline" | "closed" | null {
+    const { status } = laptop;
+    if (status.state === "open" || status.state === "found") return status.state;
+    if (status.state !== "lost" || performance.now() - status.since < MENTION_LOSS_MS * 2) return null;
+    return laptop.online ? "closed" : "offline";
+  }
+
+  private chips(only: Laptop | null): HTMLElement {
+    const several = this.hasSeveral;
+    const all = several && h("button", { class: "chip only", "aria-pressed": String(only === null) }, "All");
+    const rest = this.laptops.shown.map((laptop) => {
+      const state = this.stateOf(laptop);
+      if (!several && state !== "found") return "";
+      if (state === "found") {
+        return h("button", { class: "chip join", "data-laptop": laptop.id }, icon("plus", 2.4), h("span", {}, `Connect ${laptop.name}`));
+      }
+      const about = state === "offline" ? " · offline" : state === "closed" ? " · not open" : "";
+      const chip = h(
+        "button",
+        { class: "chip only", "data-laptop": laptop.id, "aria-pressed": String(laptop === only) },
+        h("i", { class: laptop.isOpen ? "dot up" : "dot" }),
+        h("span", {}, laptop.name + about),
+      );
+      chip.disabled = !laptop.workspaces;
+      return chip;
+    });
+    return h("div", { class: "chips" }, all, ...rest);
+  }
+
+  private item({ laptop, ws, tab }: Place, kind: "ask" | "row"): HTMLElement {
     const attention = tab.attention!;
     return h(
       "button",
-      { class: kind, "data-tab": tab.id },
+      { class: laptop.isOpen ? kind : `${kind} stale`, "data-tab": tab.id },
       h(
         "span",
         { class: "r" },
         this.logo(tab),
         h("b", {}, tab.name),
         h("time", {}, ageText(attention.since_ms, Date.now())),
-        h("span", { class: "where" }, ws.name),
+        h("span", { class: "where" }, this.hasSeveral ? `${laptop.name} · ${ws.name}` : ws.name),
         h(
           "span",
           { class: "why" },
@@ -590,7 +692,7 @@ export class PhoneApp {
     );
   }
 
-  private workspace(ws: PhoneWorkspace, open: boolean): HTMLElement {
+  private workspace(laptop: Laptop, ws: PhoneWorkspace, open: boolean): HTMLElement {
     const head = h(
       "button",
       { class: open ? "ws open" : "ws", "data-ws": ws.id, "aria-expanded": String(open) },
@@ -599,7 +701,7 @@ export class PhoneApp {
       h("span", {}, open ? "" : ws.tabs.length === 1 ? "1 tab" : `${ws.tabs.length} tabs`),
       ...this.numbers(ws),
     );
-    return h("div", { class: "group" }, head, open && this.tabs(ws));
+    return h("div", { class: laptop.isOpen ? "group" : "group stale" }, head, open && this.tabs(ws));
   }
 
   private tabs(ws: PhoneWorkspace): HTMLElement {
@@ -651,12 +753,13 @@ export class PhoneApp {
     this.others.textContent = others > 0 ? String(others) : "";
     this.others.hidden = others === 0;
     // While the list is still on its way, nothing is known about the tab.
-    const gone = this.workspaces !== null && !place;
+    const gone = !place && (this.openOn === null || this.openOn.workspaces !== null);
+    const isForgotten = this.openOn?.status.state === "found";
     if (place) {
-      const { tab, ws } = place;
+      const { laptop, tab, ws } = place;
       this.lastTabs.set(ws.id, tab.id);
-      const name = h("span", { class: "names" }, h("b", {}, tab.name), h("span", {}, [this.laptop, ws.name].filter(Boolean).join(" · ")));
-      const key = JSON.stringify([tab.name, tab.agent, tab.working, tab.ended, tab.attention, ws.name, this.laptop]);
+      const name = h("span", { class: "names" }, h("b", {}, tab.name), h("span", {}, [laptop.name, ws.name].filter(Boolean).join(" · ")));
+      const key = JSON.stringify([tab.name, tab.agent, tab.working, tab.ended, tab.attention, ws.name, laptop.name]);
       if (this.title.dataset.shows !== key) {
         this.title.dataset.shows = key;
         this.title.replaceChildren(this.logo(tab), name, this.state(tab) ?? "", icon("chevron", 3));
@@ -670,6 +773,7 @@ export class PhoneApp {
     }
     let over = "";
     if (this.closing) over = "loading";
+    else if (isForgotten) over = `This phone is no longer allowed on ${this.openOn!.name}. Go back to connect it again.`;
     else if (gone || this.closedReason) over = this.closedReason ?? "This tab was closed on the laptop.";
     else if (this.loading) over = "loading";
     else if (place?.tab.ended) over = "This program has ended. Press Enter in its tab on the laptop to start again.";
@@ -703,7 +807,8 @@ export class PhoneApp {
       delete this.menu.dataset.shows;
       return;
     }
-    const key = JSON.stringify([this.menuShows, this.openId, this.workspaces, this.link.isOpen]);
+    const laptops = this.laptops.all.map((l) => [l.name, l.isOpen, l.workspaces]);
+    const key = JSON.stringify([this.menuShows, this.openId, laptops]);
     if (this.menu.dataset.shows === key || this.pressed) return;
     this.menu.dataset.shows = key;
     const { scrollTop } = this.menu;
@@ -716,10 +821,19 @@ export class PhoneApp {
   }
 
   private allTabs(): HTMLElement[] {
-    const workspaces = this.workspaces!.filter((ws) => ws.tabs.length > 0);
+    const several = this.hasSeveral;
+    const laptops = this.laptops.all.filter((l) => l.isOpen || l === this.openOn);
+    const workspaces = laptops.flatMap((laptop) =>
+      (laptop.workspaces ?? []).filter((ws) => ws.tabs.length > 0).map((ws) => ({ laptop, ws })));
     const add = h("button", { class: "add" }, icon("plus", 2.4), "New tab");
     add.addEventListener("click", () => this.askForTab());
-    return [...workspaces.flatMap((ws) => [h("h2", {}, ws.name), this.tabs(ws)]), add];
+    return [
+      ...workspaces.flatMap(({ laptop, ws }) => [
+        h("h2", {}, ws.name, several && h("small", {}, ` · ${laptop.name}`)),
+        this.tabs(ws),
+      ]),
+      add,
+    ];
   }
 
   private rareActions(tab: PhoneTab): HTMLElement[] {
@@ -741,16 +855,16 @@ export class PhoneApp {
     return [...actions, close];
   }
 
-  private closeQuestion({ ws, tab }: Place): HTMLElement {
+  private closeQuestion({ laptop, ws, tab }: Place): HTMLElement {
     const agent = tab.agent ? AGENTS[tab.agent]?.name : undefined;
     let about = agent ? `${agent} stops.` : "Whatever runs in it stops.";
     if (tab.ended) about = "Its program has ended already.";
     else if (tab.working) about = `${agent ?? "Its program"} is still working and would stop.`;
     if (tab.closes_workspace) about += ` The workspace “${ws.name}” closes too, because this is its only tab.`;
-    if (!this.link.isOpen) about = "That needs a connection to the laptop. It comes back by itself.";
+    if (!laptop.isOpen) about = "That needs a connection to the laptop. It comes back by itself.";
     const keep = h("button", { class: "keep" }, "Keep it");
     const close = h("button", { class: "close-it" }, "Close tab");
-    close.disabled = !this.link.isOpen;
+    close.disabled = !laptop.isOpen;
     keep.addEventListener("click", () => this.openMenu(null));
     close.addEventListener("click", () => {
       if (performance.now() - this.menuSince > READING_MS) this.closeTab(tab.id);
@@ -782,13 +896,13 @@ export class PhoneApp {
 
   private drawForm(): void {
     if (!this.openId) return;
-    const waiting = this.outbox.waiting(this.openId).filter((p) => !p.keys);
+    const waiting = this.openOn?.outbox.waiting(this.openId).filter((p) => !p.keys) ?? [];
     const note = this.notes.get(this.openId);
     const text = waiting.length > 0 ? `Sending “${waiting[0]!.text}”` : (note ?? "");
     this.note.textContent = text;
     this.note.classList.toggle("problem", waiting.length === 0 && !!note);
     this.note.hidden = !text;
-    const usable = this.link?.isOpen && !this.closedReason && !this.place()?.tab.ended;
+    const usable = this.openOn?.isOpen && !this.closedReason && !this.place()?.tab.ended;
     this.sendButton.disabled = !usable || this.box.value.trim() === "";
   }
 

@@ -23,11 +23,18 @@ impl Request {
 
     /// The name in the address the browser opened, without the port.
     pub fn host(&self) -> Option<&str> {
-        let host = self.header("host")?;
-        match host.rfind(':') {
-            Some(at) if !host.ends_with(']') => Some(&host[..at]),
-            _ => Some(host),
-        }
+        Some(split_port(self.header("host")?).0)
+    }
+
+    /// The port in it.
+    pub fn port(&self) -> Option<&str> {
+        split_port(self.header("host")?).1
+    }
+
+    /// The name and port of the page that sends this.
+    pub fn origin(&self) -> Option<(&str, Option<&str>)> {
+        let origin = self.header("origin")?.strip_prefix("http://")?;
+        Some(split_port(origin))
     }
 
     /// Whether the page that asks for a WebSocket came from this server too.
@@ -56,6 +63,13 @@ impl Request {
             path: target.split('?').next()?.into(),
             headers,
         })
+    }
+}
+
+fn split_port(host: &str) -> (&str, Option<&str>) {
+    match host.rfind(':') {
+        Some(at) if !host.ends_with(']') => (&host[..at], Some(&host[at + 1..])),
+        _ => (host, None),
     }
 }
 
@@ -145,6 +159,11 @@ mod tests {
         }
         let none = "GET /ws HTTP/1.1\r\nHost: laptop\r\n\r\n";
         assert!(!read(none).await.unwrap().is_from_own_page());
+        assert_eq!(read(none).await.unwrap().origin(), None);
+        let other = "GET /ws HTTP/1.1\r\nHost: a:1\r\nOrigin: http://[fd7a::1]:1\r\n\r\n";
+        let other = read(other).await.unwrap();
+        assert_eq!(other.origin(), Some(("[fd7a::1]", Some("1"))));
+        assert_eq!(other.port(), Some("1"));
         let twice = "GET /ws HTTP/1.1\r\nHost: a\r\nHost: b\r\nOrigin: http://a\r\n\r\n";
         assert_eq!(read(twice).await.unwrap().host(), None);
     }

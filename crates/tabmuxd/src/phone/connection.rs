@@ -32,6 +32,9 @@ enum FromPhone {
     Hello {
         #[serde(default)]
         token: Option<String>,
+        /// Whether to ask the user if the token is not known.
+        #[serde(default = "yes")]
+        ask: bool,
     },
     /// Shows a tab. Its output follows from here on.
     Open {
@@ -76,6 +79,13 @@ enum FromPhone {
         id: String,
     },
     Tick,
+    /// The page may come from a laptop with a newer version.
+    #[serde(other)]
+    Unknown,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Serialize)]
@@ -96,6 +106,10 @@ enum ToPhone<'a> {
     },
     State {
         workspaces: &'a [Workspace],
+    },
+    /// The user's other laptops. The page connects to them itself.
+    Laptops {
+        laptops: &'a [Laptop],
     },
     /// The terminal starts over. Sizes and output follow, then `Ready`.
     Picture {
@@ -133,6 +147,15 @@ enum ToPhone<'a> {
         id: &'a str,
     },
     Tick,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct Laptop {
+    id: String,
+    name: String,
+    /// The port is the same as here.
+    address: String,
+    online: bool,
 }
 
 /// What the page lists: terminals only.
@@ -258,6 +281,7 @@ pub(super) async fn run(phone: Arc<Phone>, stream: TcpStream, peer: Peer, laptop
         open: None,
         size: None,
         listed: Vec::new(),
+        laptops: Vec::new(),
         heard: Instant::now(),
     };
     let _ = visit.stay(&end, laptop).await;
@@ -287,13 +311,13 @@ async fn recognise(
     laptop: &str,
 ) -> Result<String, Ended> {
     let hello = timeout(SILENCE, socket.receive()).await;
-    let Ok(Ok(FromPhone::Hello { token })) = hello else {
+    let Ok(Ok(FromPhone::Hello { token, ask })) = hello else {
         return Err(Ended);
     };
     if let Some(device) = token.and_then(|token| phone.desk().device(&token, peer)) {
         return Ok(device);
     }
-    let asked = phone.desk().request(peer);
+    let asked = ask.then(|| phone.desk().request(peer)).flatten();
     let Some((code, mut answer)) = asked else {
         socket.send(ToPhone::Refused).await?;
         return Err(Ended);
@@ -343,6 +367,7 @@ struct Visit {
     size: Option<TermSize>,
     /// The list the page knows.
     listed: Vec<Workspace>,
+    laptops: Vec<Laptop>,
     heard: Instant,
 }
 
@@ -386,6 +411,7 @@ impl Visit {
                         return Err(Ended);
                     }
                     self.socket.send(ToPhone::Tick).await?;
+                    self.name_laptops().await?;
                 }
                 _ = tokio::time::sleep_until(away.unwrap_or_else(Instant::now)), if away.is_some() => {
                     away = None;
@@ -422,6 +448,26 @@ impl Visit {
             Some(id) => self.report(&id, Some(&outcome)).await,
             None => Ok(()),
         }
+    }
+
+    /// Tells which other laptops there are, if that has changed.
+    async fn name_laptops(&mut self) -> Result<(), Ended> {
+        let laptops: Vec<_> = match &self.phone.desk().me {
+            Some(me) => me.others.iter().map(|other| Laptop {
+                id: other.id.clone(),
+                name: other.short_name().into(),
+                address: other.address(),
+                online: other.online,
+            }),
+            None => return Ok(()),
+        }
+        .collect();
+        if laptops == self.laptops {
+            return Ok(());
+        }
+        self.laptops = laptops;
+        let laptops = &self.laptops;
+        self.socket.send(ToPhone::Laptops { laptops }).await
     }
 
     async fn show_folder(&mut self, path: Option<String>) -> Result<(), Ended> {

@@ -1,5 +1,6 @@
 import { h, icon } from "../dom";
 import { AGENTS } from "../tabIcons";
+import type { Laptop } from "./laptops";
 import type { PhoneWorkspace } from "./link";
 import { newId } from "./outbox";
 
@@ -21,7 +22,6 @@ interface Create {
 }
 
 interface Hooks {
-  send: (request: Create | { type: "folder"; path: string | null }) => boolean;
   close: () => void;
   /** The tab is open, and the page knows it already. */
   created: (tabId: string) => void;
@@ -48,16 +48,20 @@ export function nameFrom(text: string): string {
 
 /** Slides in from below: where to open a new tab, and what to start in it. */
 export class NewTab {
-  private workspaces: PhoneWorkspace[] = [];
+  private laptops: Laptop[] = [];
+  private laptop: Laptop | null = null;
+  /** What is drawn, to notice changes. */
+  private drawn = "";
   /** Null while a folder for a new workspace is chosen. */
   private workspaceId: string | null = null;
   private folder: Extract<FolderAnswer, { type: "folder" }> | null = null;
   private folderProblem = "";
   private agent: string | null;
   /** Sent and not answered yet, with the run of `tabmuxd` that got it. */
-  private pending: { request: Create; startId: string } | null = null;
-  private startId: string | null = null;
+  private pending: { request: Create; laptop: Laptop; startId: string } | null = null;
 
+  private readonly laptopChips = h("div", { class: "chips" });
+  private readonly laptopPart = h("div", {}, h("h2", {}, "Laptop"), this.laptopChips);
   private readonly chips = h("div", { class: "chips" });
   private readonly path = h("button", { type: "button", class: "path" });
   private readonly folders = h("div", { class: "folders" });
@@ -77,6 +81,7 @@ export class NewTab {
     const veil = h("div", { class: "veil" });
     const close = h("button", { type: "button", class: "close", "aria-label": "Close" }, icon("close"));
     this.body = h("div", { class: "scroll" },
+      this.laptopPart,
       h("h2", {}, "Workspace"), this.chips, this.browser,
       h("h2", {}, "Start"), this.tools,
       this.asks, this.box,
@@ -97,11 +102,11 @@ export class NewTab {
     return !this.element.hidden;
   }
 
-  public open(workspaceId: string | null): void {
+  /** Without a laptop, it is the first one that is connected. */
+  public open(laptop: Laptop | null, workspaceId: string | null): void {
     this.element.hidden = false;
     this.problem.textContent = "";
-    this.workspaceId = workspaceId ?? this.workspaces[0]?.id ?? null;
-    if (this.workspaceId === null) this.browse(this.folder?.path ?? null);
+    this.choose(laptop ?? this.laptops.find((l) => l.isOpen) ?? null, workspaceId);
     this.box.value = localStorage.getItem(TEXT_KEY) ?? "";
     this.draw();
     this.body.scrollTop = 0;
@@ -113,45 +118,40 @@ export class NewTab {
     this.box.blur();
   }
 
-  public update(workspaces: PhoneWorkspace[]): void {
-    const names = (list: PhoneWorkspace[]) => JSON.stringify(list.map((ws) => [ws.id, ws.name]));
-    const changed = names(workspaces) !== names(this.workspaces);
-    this.workspaces = workspaces;
-    if (!changed) return;
+  /** Something about the laptops has changed. */
+  public update(laptops: Laptop[]): void {
+    this.laptops = laptops;
+    if (!this.isOpen) return;
+    if (!this.laptop) this.choose(laptops.find((l) => l.isOpen) ?? null, null);
     // The chosen one was closed on the laptop.
-    if (this.workspaceId && !workspaces.some((ws) => ws.id === this.workspaceId)) {
-      this.workspaceId = workspaces[0]?.id ?? null;
+    if (this.workspaceId && !this.workspaces.some((ws) => ws.id === this.workspaceId)) {
+      this.workspaceId = this.workspaces[0]?.id ?? null;
+      if (this.workspaceId === null) this.browse(null);
     }
-    if (this.isOpen) this.draw();
+    if (this.state() !== this.drawn) this.draw();
   }
 
   /** `tabmuxd` opens a tab once for each ID, so asking the same run again is safe. */
-  public connected(startId: string): void {
-    this.startId = startId;
-    if (this.pending && this.pending.startId !== startId) {
-      this.finish("tabmux was restarted meanwhile. Check whether the tab is there before you try again.");
-    } else if (this.pending) {
-      this.hooks.send(this.pending.request);
+  public connected(laptop: Laptop): void {
+    if (this.pending?.laptop === laptop) {
+      if (this.pending.startId === laptop.startId) laptop.link.send(this.pending.request);
+      else this.finish("tabmux was restarted meanwhile. Check whether the tab is there before you try again.");
     }
-    if (this.isOpen && this.workspaceId === null) this.browse(this.folder?.path ?? null);
-    this.draw();
-  }
-
-  public disconnected(): void {
-    this.startId = null;
-    this.draw();
+    if (this.isOpen && this.laptop === laptop && this.workspaceId === null) this.browse(this.folder?.path ?? null);
   }
 
   /** Whether the answer was meant for this sheet. */
-  public answered(answer: NewTabAnswer | { type: "failed"; id: string; reason: string }): boolean {
+  public answered(laptop: Laptop, answer: NewTabAnswer | { type: "failed"; id: string; reason: string }): boolean {
     switch (answer.type) {
       case "folder":
+        if (laptop !== this.laptop) return true;
         this.folder = answer;
         this.folderProblem = "";
         this.draw();
         this.folders.scrollTop = 0;
         return true;
       case "no_folder":
+        if (laptop !== this.laptop) return true;
         this.folderProblem = answer.reason;
         this.draw();
         return true;
@@ -180,7 +180,8 @@ export class NewTab {
   }
 
   private start(): void {
-    if (this.pending || this.startId === null) return;
+    const { laptop } = this;
+    if (this.pending || !laptop?.startId) return;
     const text = this.box.value.trim();
     const request: Create = {
       type: "create",
@@ -191,20 +192,39 @@ export class NewTab {
       agent: this.agent,
       text,
     };
-    if (!this.hooks.send(request)) return;
-    this.pending = { request, startId: this.startId };
+    if (!laptop.link.send(request)) return;
+    this.pending = { request, laptop, startId: laptop.startId };
     this.problem.textContent = "";
     this.box.blur();
     this.draw();
   }
 
   private browse(path: string | null): void {
-    this.hooks.send({ type: "folder", path });
+    this.laptop?.link.send({ type: "folder", path });
+  }
+
+  private get workspaces(): PhoneWorkspace[] {
+    return this.laptop?.workspaces ?? [];
+  }
+
+  private choose(laptop: Laptop | null, workspaceId: string | null): void {
+    if (laptop !== this.laptop) {
+      this.folder = null;
+      this.folderProblem = "";
+    }
+    this.laptop = laptop;
+    this.workspaceId = workspaceId ?? this.workspaces[0]?.id ?? null;
+    if (this.workspaceId === null) this.browse(this.folder?.path ?? null);
+  }
+
+  private state(): string {
+    return JSON.stringify([this.laptops.map((l) => [l.id, l.name, l.isOpen]), this.workspaces.map((ws) => [ws.id, ws.name])]);
   }
 
   // ---- Drawing --------------------------------------------------------------
 
   private draw(): void {
+    this.drawn = this.state();
     const isNew = this.workspaceId === null;
     const chip = (content: (Node | string)[], chosen: boolean, choose: () => void) => {
       const button = h("button", { type: "button", class: "chip", "aria-pressed": String(chosen) }, ...content);
@@ -214,6 +234,11 @@ export class NewTab {
       });
       return button;
     };
+    const laptops = this.laptops.filter((l) => l.isOpen || l === this.laptop);
+    this.laptopPart.hidden = laptops.length < 2;
+    this.laptopChips.replaceChildren(
+      ...laptops.map((l) => chip([h("i", { class: l.isOpen ? "dot up" : "dot" }), h("span", {}, l.name)], l === this.laptop, () => this.choose(l, null))),
+    );
     this.chips.replaceChildren(
       ...this.workspaces.map((ws) => chip([h("span", {}, ws.name)], ws.id === this.workspaceId, () => { this.workspaceId = ws.id; })),
       chip([icon("plus"), h("span", {}, "New workspace")], isNew, () => {
@@ -261,7 +286,7 @@ export class NewTab {
       : this.workspaces.find((ws) => ws.id === this.workspaceId)?.name;
     const what = this.agent ? `Start ${AGENTS[this.agent]!.name}` : "Open a terminal";
     this.go.textContent = this.pending ? "Starting…" : `${what}${place ? ` in ${place}` : ""}`;
-    this.go.disabled = !place || this.pending !== null || this.startId === null;
+    this.go.disabled = !place || this.pending !== null || !this.laptop?.isOpen;
   }
 
   private fitBox(): void {
