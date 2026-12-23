@@ -3,6 +3,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import { BottomKeeper, jumpKeys } from "../terminalScroll";
 import { THEME } from "../terminalTheme";
+import { Follower } from "./movement";
 
 export interface Size {
   cols: number;
@@ -19,8 +20,8 @@ interface ScreenHooks {
 }
 
 const FONT_SIZE = 12;
-/** A finger moves this many lines for each turn of the wheel that programs get. */
-const LINES_PER_TURN = 2;
+/** How much speed is left after each millisecond without the finger, as on iPhones. */
+const GLIDE = 0.998;
 const TAP_DISTANCE = 10;
 const TAP_MS = 500;
 
@@ -28,6 +29,7 @@ interface Shown {
   term: Terminal;
   box: HTMLElement;
   keeper: BottomKeeper;
+  follower: Follower;
 }
 
 /** The terminal on the phone. It always has the size the program draws for, and shrinks
@@ -40,6 +42,8 @@ export class Screen {
   private fullHeight = 0;
   private fullWidth = 0;
   private turning = false;
+  /** What the program gets to hear about the turns of the wheel. */
+  private turned = "";
   private rest = 0;
   /** Scrolled up in a program that keeps its own history. */
   private scrolledInside = false;
@@ -194,7 +198,7 @@ export class Screen {
     // The message box is for typing. The laptop answers what programs ask.
     if (term.textarea) term.textarea.disabled = true;
     term.onData((keys) => {
-      if (this.turning) this.hooks.onKeys(keys);
+      if (this.turning) this.turned += keys;
     });
     const keeper = new BottomKeeper(term);
     const scrolled = () => {
@@ -202,14 +206,19 @@ export class Screen {
       this.hooks.onChanged();
     };
     box.querySelector(".xterm-viewport")?.addEventListener("scroll", scrolled);
+    const follower = new Follower({ lines: () => this.lines(), turn: (turns) => this.turnWheel(turns) });
+    const shown: Shown = { term, box, keeper, follower };
+    term.buffer.onBufferChange(() => follower.reset());
     term.onWriteParsed(() => {
       keeper.keep();
+      if (this.shown === shown) follower.drawn();
       if (this.shown?.term === term) this.hooks.onChanged();
     });
-    return { term, box, keeper };
+    return shown;
   }
 
   private discard(shown: Shown | null): void {
+    shown?.follower.reset();
     shown?.term.dispose();
     shown?.box.remove();
   }
@@ -263,7 +272,7 @@ export class Screen {
       const took = Math.min(50, now - before);
       before = now;
       this.drag(speed * took);
-      speed *= 0.997 ** took;
+      speed *= GLIDE ** took;
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
@@ -272,20 +281,17 @@ export class Screen {
   private drag(pixels: number): void {
     const cell = this.cell();
     if (!this.shown || !cell) return;
-    const { term, keeper } = this.shown;
-    const inside = term.buffer.active.type === "alternate";
-    const step = cell.height * (inside ? LINES_PER_TURN : 1);
-    this.rest += pixels;
-    const steps = Math.trunc(this.rest / step);
-    if (steps === 0) return;
-    this.rest -= steps * step;
-    if (inside) {
-      this.turnWheel(-steps);
-      if (steps > 0) this.scrolledInside = true;
-    } else {
-      keeper.userActed(performance.now());
-      term.scrollLines(-steps);
+    const { term, keeper, follower } = this.shown;
+    if (term.buffer.active.type === "alternate") {
+      follower.follow(pixels / cell.height);
+      return;
     }
+    this.rest += pixels;
+    const steps = Math.trunc(this.rest / cell.height);
+    if (steps === 0) return;
+    this.rest -= steps * cell.height;
+    keeper.userActed(performance.now());
+    term.scrollLines(-steps);
     this.hooks.onChanged();
   }
 
@@ -293,12 +299,13 @@ export class Screen {
   private turnWheel(turns: number): void {
     const element = this.shown?.term.element;
     if (!element) return;
+    if (turns > 0) this.scrolledInside = true;
     const place = element.getBoundingClientRect();
     this.turning = true;
     for (let i = 0; i < Math.abs(turns); i++) {
       element.dispatchEvent(
         new WheelEvent("wheel", {
-          deltaY: Math.sign(turns),
+          deltaY: -Math.sign(turns),
           deltaMode: WheelEvent.DOM_DELTA_LINE,
           clientX: place.left + place.width / 2,
           clientY: place.top + place.height / 2,
@@ -308,6 +315,9 @@ export class Screen {
       );
     }
     this.turning = false;
+    if (this.turned) this.hooks.onKeys(this.turned);
+    this.turned = "";
+    this.hooks.onChanged();
   }
 
   private tap(clientX: number, clientY: number): void {
