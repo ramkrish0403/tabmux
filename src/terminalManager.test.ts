@@ -30,6 +30,7 @@ vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 vi.mock("./backend", () => ({
   backend: {
+    resolvePreviewPaths: vi.fn(async () => []),
     resizeTab: vi.fn(), writeInput: vi.fn(), useTabHere: vi.fn(async () => {}),
     attachTab: vi.fn(async (): Promise<TabSnapshot> => ({ data: [65], sizes: [] })),
   },
@@ -65,7 +66,7 @@ function classList() {
   };
 }
 
-function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn()): TerminalManager {
+function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn(), onOpenPreview = vi.fn()): TerminalManager {
   vi.stubGlobal("ResizeObserver", class { observe() {} });
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("document", {
@@ -77,8 +78,8 @@ function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn()): TerminalMan
     }),
   });
   return new TerminalManager({ appendChild: vi.fn() } as unknown as HTMLElement, {
-    getTabContext: () => null,
-    onOpenPreview: vi.fn(), onOpenUrl, mayTakeFocus,
+    getTabContext: () => ({ cwd: "/site", workspaceId: "w", laptopId: null }) as never,
+    onOpenPreview, onOpenUrl, mayTakeFocus,
   });
 }
 
@@ -100,8 +101,27 @@ it("opens links that programs mark themselves", async () => {
   const { linkHandler } = created.mock.calls[0][0];
   linkHandler.activate({}, "https://a.example/page");
   expect(onOpenUrl).toHaveBeenCalledWith("one", "https://a.example/page");
-  // Other addresses, such as javascript:, stay plain text.
-  expect(linkHandler.allowNonHttpProtocols ?? false).toBe(false);
+  // The terminal passes on every address, so the handler has to refuse the others.
+  for (const address of ["javascript:alert(1)", "data:text/html,x", "tabmux://x", " file:///a.md"]) {
+    linkHandler.activate({}, address);
+  }
+  expect(onOpenUrl).toHaveBeenCalledTimes(1);
+  expect(backend.resolvePreviewPaths).not.toHaveBeenCalled();
+});
+
+it("opens files that programs mark themselves", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const [onOpenUrl, onOpenPreview] = [vi.fn(), vi.fn()];
+  const manager = newManager(() => true, onOpenUrl, onOpenPreview);
+  await manager.showTab("one");
+  const { linkHandler } = created.mock.calls[0][0];
+  const file = { path: "/site/my notes.md" };
+  vi.mocked(backend.resolvePreviewPaths).mockResolvedValue([file as never]);
+  linkHandler.activate({}, "file://laptop/site/my%20notes.md");
+  await vi.waitFor(() => expect(onOpenPreview).toHaveBeenCalled());
+  expect(vi.mocked(backend.resolvePreviewPaths).mock.calls[0]).toEqual(["/site", ["/site/my%20notes.md"], null]);
+  expect(onOpenPreview.mock.calls[0].slice(1)).toEqual(["one", file]);
+  expect(onOpenUrl).not.toHaveBeenCalled();
 });
 
 it("sends a line feed for Shift+Enter only", async () => {
