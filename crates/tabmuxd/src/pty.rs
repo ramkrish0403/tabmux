@@ -1,15 +1,15 @@
 use crate::config::AgentResumeRule;
 use crate::history::{History, Part};
+use crate::lines::{self, at_least_one};
 use crate::process::{inspect_pty_foreground, ProcessInfo};
 use crate::status::{self, StatusTracker};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{Read, Write};
-use std::num::NonZeroU16;
 use std::os::fd::{BorrowedFd, RawFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tabmux_protocol::{Attention, ServerEvent, TermSize};
+use tabmux_protocol::{Attention, ServerEvent, SizeChange, TermSize};
 use tokio::sync::{broadcast, Notify};
 
 /// How much of the history phones get. Theirs is a slower connection.
@@ -58,8 +58,11 @@ pub struct TerminalState {
     rows: u16,
 }
 
-fn at_least_one(n: u16) -> NonZeroU16 {
-    NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
+/// Everything a window needs to show a terminal.
+#[derive(Default)]
+pub struct Snapshot {
+    pub data: Vec<u8>,
+    pub sizes: Vec<SizeChange>,
 }
 
 impl TerminalState {
@@ -74,7 +77,7 @@ impl TerminalState {
             }
         }
         Self {
-            parser: vt100::Parser::new(at_least_one(rows), at_least_one(cols), 2000),
+            parser: lines::screen(TermSize { cols, rows }),
             normal_history: History::new(TermSize { cols, rows }),
             restored_prefix,
             cols,
@@ -150,9 +153,10 @@ impl TerminalState {
         parts
     }
 
-    pub fn snapshot_for_attach(&self) -> Vec<u8> {
+    pub fn snapshot_for_attach(&self) -> Snapshot {
         let screen = self.parser.screen();
-        let mut out = Vec::with_capacity(self.restored_prefix.len() + self.normal_history.len());
+        let before = self.restored_prefix.len();
+        let mut out = Vec::with_capacity(before + self.normal_history.len());
         out.extend_from_slice(&self.restored_prefix);
         let (a, b) = self.normal_history.as_slices();
         out.extend_from_slice(a);
@@ -165,7 +169,10 @@ impl TerminalState {
             out.extend_from_slice(screen.state_formatted().as_bytes());
         }
 
-        out
+        Snapshot {
+            data: out,
+            sizes: self.normal_history.sizes(before),
+        }
     }
 
     pub fn snapshot_scrollback_text(&mut self, max_lines: usize) -> String {
@@ -181,27 +188,13 @@ impl TerminalState {
             }
         }
 
-        // Walk vt100 scrollback + visible rows.
-        self.parser.screen_mut().set_scrollback(usize::MAX);
-        let total_scrollback = self.parser.screen().scrollback();
-        let rows = self.rows as usize;
-
-        if total_scrollback > 0 {
-            let mut offset = total_scrollback;
-            while offset > 0 {
-                self.parser.screen_mut().set_scrollback(offset);
-                let step = offset.min(rows);
-                for r in 0..step {
-                    lines.push(extract_row_text(self.parser.screen(), r as u16, self.cols));
-                }
-                offset -= step;
-            }
-        }
-
-        self.parser.screen_mut().set_scrollback(0);
-        for r in 0..rows {
-            lines.push(extract_row_text(self.parser.screen(), r as u16, self.cols));
-        }
+        lines.extend(
+            if self.parser.screen().alternate_screen() || !self.normal_history.changed_width() {
+                lines::on_screen(&mut self.parser)
+            } else {
+                lines::printed(&self.normal_history.parts(usize::MAX))
+            },
+        );
 
         // Trim trailing blank lines
         while lines.last().is_some_and(|l| l.trim().is_empty()) {
@@ -215,23 +208,6 @@ impl TerminalState {
 
         lines.join("\r\n")
     }
-}
-
-fn extract_row_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
-    let mut s = String::new();
-    for c in 0..cols {
-        if let Some(cell) = screen.cell(row, c) {
-            if !cell.is_wide_continuation() {
-                let contents = cell.contents();
-                if contents.is_empty() {
-                    s.push(' ');
-                } else {
-                    s.push_str(contents);
-                }
-            }
-        }
-    }
-    s.trim_end().to_string()
 }
 
 pub struct PtySession {
@@ -421,7 +397,7 @@ impl PtySession {
         Ok(())
     }
 
-    pub fn snapshot_for_attach(&self) -> Vec<u8> {
+    pub fn snapshot_for_attach(&self) -> Snapshot {
         let bytes = self
             .state
             .lock()
@@ -660,7 +636,7 @@ mod tests {
         // 3. Client reattaches while Claude is active
         let snap = state.snapshot_for_attach();
         let mut client = vt100::Parser::new(at_least_one(24), at_least_one(80), 100);
-        client.process(&snap);
+        client.process(&snap.data);
 
         assert!(
             client.screen().alternate_screen(),
@@ -690,7 +666,7 @@ mod tests {
         // 5. Reattaching *after* Claude exited should also stay completely clean
         let post_exit_snap = state.snapshot_for_attach();
         let mut client2 = vt100::Parser::new(at_least_one(24), at_least_one(80), 100);
-        client2.process(&post_exit_snap);
+        client2.process(&post_exit_snap.data);
         let contents2 = client2.screen().contents();
         assert!(!client2.screen().alternate_screen());
         assert!(contents2.contains("Resume this session with:"));
@@ -698,5 +674,56 @@ mod tests {
             !contents2.contains("v2.1.332") && !contents2.contains("Status bar"),
             "stale alt-screen TUI leaked into post-exit snapshot: {contents2:?}"
         );
+    }
+
+    const WIDE: TermSize = TermSize { cols: 60, rows: 6 };
+    const PHONE: TermSize = TermSize { cols: 20, rows: 5 };
+
+    #[test]
+    fn a_snapshot_says_what_was_printed_in_which_size() {
+        let mut state = TerminalState::new(WIDE.cols, WIDE.rows, Some("before"));
+        let start = state.snapshot_for_attach().data.len();
+        state.process_output(b"wide\r\n");
+        state.resize(PHONE.cols, PHONE.rows);
+        state.process_output(b"narrow\r\n");
+        let snapshot = state.snapshot_for_attach();
+        let narrow = start + "wide\r\n".len();
+        assert_eq!(&snapshot.data[narrow..], b"narrow\r\n");
+        let at = |at, size| SizeChange { at, size };
+        assert_eq!(snapshot.sizes, [at(0, WIDE), at(narrow, PHONE)]);
+    }
+
+    /// A narrower screen forgets what no longer fits on it.
+    #[test]
+    fn using_a_phone_cuts_nothing_off_the_saved_text() {
+        let long = "a line that is much longer than the screen of a phone";
+        let mut state = TerminalState::new(WIDE.cols, WIDE.rows, None);
+        for n in 0..8 {
+            state.process_output(format!("{n} {long}\r\n").as_bytes());
+        }
+        state.process_output(b"$ ");
+        state.resize(PHONE.cols, PHONE.rows);
+        // The shell draws its prompt again, and more is printed.
+        state.process_output(b"\r\x1b[J$ echo hi\r\nhi\r\n$ ");
+        state.resize(WIDE.cols, WIDE.rows);
+        state.process_output(b"\r\x1b[J$ exit\r\n");
+        let mut expected: Vec<String> = (0..8).map(|n| format!("{n} {long}")).collect();
+        expected.extend(["$ echo hi", "hi", "$ exit"].map(String::from));
+        let saved = state.snapshot_scrollback_text(100);
+        assert_eq!(saved.split("\r\n").collect::<Vec<_>>(), expected);
+        assert_eq!(state.snapshot_scrollback_text(2), "hi\r\n$ exit");
+    }
+
+    /// Agents draw their last lines again and again, with the cursor in between.
+    #[test]
+    fn what_was_drawn_over_is_not_saved() {
+        let mut state = TerminalState::new(WIDE.cols, WIDE.rows, None);
+        state.process_output(b"$ agent\r\n> type here\r\n  a hint below\x1b[1A\x1b[3G");
+        state.resize(PHONE.cols, PHONE.rows);
+        state.process_output(b"\r\x1b[J> narrow\r\n  hint\x1b[1A\x1b[3G");
+        state.resize(WIDE.cols, WIDE.rows);
+        state.process_output(b"\r\x1b[J> wide\r\n  hint");
+        let saved = state.snapshot_scrollback_text(100);
+        assert_eq!(saved, "$ agent\r\n> wide\r\n  hint");
     }
 }

@@ -6,6 +6,7 @@ import type {
   ServerEvent,
   StateSnapshot,
   TabDto,
+  TabSnapshot,
   WorkspaceDto,
 } from "./types";
 
@@ -23,8 +24,8 @@ export const backend = {
     return invoke<StateSnapshot>("connect_stream", { onEvent: channel });
   },
 
-  attachTab(tabId: string): Promise<number[]> {
-    return invoke<number[]>("attach_tab", { tabId });
+  attachTab(tabId: string): Promise<TabSnapshot> {
+    return invoke("attach_tab", { tabId });
   },
 
   pickWorkspaceFolder(initial?: string | null): Promise<string | null> {
@@ -205,6 +206,29 @@ export const backend = {
 
   resizeTab(tabId: string, cols: number, rows: number): Promise<void> {
     return invoke<void>("resize_tab", { tabId, cols, rows });
+  },
+
+  // The daemon has to know about phones for these.
+
+  /** Takes a terminal's size back from a phone. */
+  useTabHere(tabId: string): Promise<void> {
+    return invoke("use_tab_here", { tabId });
+  },
+
+  setWindowFocus(focused: boolean): Promise<void> {
+    return invoke("set_window_focus", { focused });
+  },
+
+  setPhone(change: { enabled?: boolean; keepAwake?: boolean }): Promise<void> {
+    return invoke("set_phone", { enabled: change.enabled ?? null, keepAwake: change.keepAwake ?? null });
+  },
+
+  answerPhone(requestId: string, allow: boolean): Promise<void> {
+    return invoke("answer_phone", { requestId, allow });
+  },
+
+  forgetPhone(deviceId: string): Promise<void> {
+    return invoke("forget_phone", { deviceId });
   },
 
   tabCwd(tabId: string): Promise<string> {

@@ -11,6 +11,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
   - **Restart (`Restart` button):** Restarts the GUI window while `tabmuxd` (from about 5 MB RAM, growing with the history of your tabs) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
 - **Marks for agents that need you.** Each workspace shows how many of its agents wait for you and how many have finished. [More below](#agents-that-need-you).
+- **Your terminals on your phone**, in its browser, over Tailscale. Answer an agent from anywhere. [More below](#on-your-phone).
 - **Coding-agent session restore** remembers identified chats for `claude`, `codex`, `agy`, and `pi` after a full quit or OS reboot. Configure resume rules in `~/.config/tabmux/config.json`.
 
 ## Install (Prebuilt Binaries)
@@ -73,6 +74,23 @@ make; printf '\033]7501;state=done:app=make\033\\'
 ```
 
 After updating from a version without these marks, fully quit and reopen tabmux once.
+
+## On your phone
+
+Click the phone at the top of the sidebar and switch on **Use tabmux on your phone**. You need [Tailscale](https://tailscale.com) on the computer and on the phone, signed in to the same account.
+
+1. Scan the code with the phone. It opens a web page, no app needed. "Add to Home screen" in the phone's browser makes it look like one.
+2. Both show the same number. Choose **Allow** on the computer. You only do this once per phone.
+
+The page shows which agents need you, and all your workspaces. Open a terminal to read along, tap one of the offered numbers, use the row of keys, or write a message.
+
+- **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
+- **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.
+- **Stay awake while agents work** keeps the computer from sleeping until 30 minutes after the last agent finished. On Linux that includes a closed lid, so switch it off before you pack the laptop. A Mac always sleeps when its lid is closed.
+- **Who can open it:** only devices signed in to your own Tailscale account, and only those you allowed. Tailscale encrypts the connection. The phone's browser may still say "not secure", because it cannot know that.
+- On a Mac, the firewall may ask whether `tabmuxd` may accept connections. Allow it.
+
+After updating from a version without the phone page, close the window once and open tabmux again. **Restart** alone keeps the old background program running.
 
 ## Browser tabs
 

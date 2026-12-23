@@ -1,7 +1,7 @@
 import { ageText, reasonText, type Mark } from "../attention";
 import { AGENTS } from "../tabIcons";
 import { choices } from "./choices";
-import { h, icon } from "./dom";
+import { h, icon } from "../dom";
 import { Link, type FromLaptop, type PhoneTab, type PhoneWorkspace, type Status } from "./link";
 import { Outbox } from "./outbox";
 import { Screen } from "./screen";

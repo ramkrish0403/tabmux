@@ -78,6 +78,13 @@ pub struct TermSize {
     pub rows: u16,
 }
 
+/// The size a terminal had from a place in its output on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizeChange {
+    pub at: usize,
+    pub size: TermSize,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabDto {
     pub id: String,
@@ -309,7 +316,13 @@ pub enum ResponsePayload {
     State { state: StateSnapshot },
     WorkspaceCreated { workspace: WorkspaceDto },
     TabCreated { workspace_id: String, tab: TabDto },
-    TabSnapshot { tab_id: String, data: Vec<u8> },
+    TabSnapshot {
+        tab_id: String,
+        data: Vec<u8>,
+        /// The size each part of the data was printed for, in order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sizes: Vec<SizeChange>,
+    },
     Error { message: String },
 }
 

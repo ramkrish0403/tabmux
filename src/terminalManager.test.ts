@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { TerminalManager } from "./terminalManager";
 import { backend } from "./backend";
+import type { TabDto, TabSnapshot, TermSize } from "./types";
 
 const terminal = vi.hoisted(() => ({
   cols: 100, rows: 30, unicode: {},
@@ -8,6 +9,7 @@ const terminal = vi.hoisted(() => ({
   loadAddon: vi.fn(), open: vi.fn(), registerLinkProvider: vi.fn(),
   attachCustomKeyEventHandler: vi.fn(), onData: vi.fn(), onBinary: vi.fn(),
   reset: vi.fn(), write: vi.fn(), scrollToBottom: vi.fn(), focus: vi.fn(),
+  resize: vi.fn((cols: number, rows: number): void => void Object.assign(terminal, { cols, rows })),
   input: vi.fn(), onWriteParsed: vi.fn(), scrollToTop: vi.fn(),
   modes: { mouseTrackingMode: "any", applicationCursorKeysMode: false },
 }));
@@ -16,17 +18,40 @@ const created = vi.hoisted(() => vi.fn());
 vi.mock("@xterm/xterm", () => ({
   Terminal: class { constructor(options: object) { created(options); return terminal; } },
 }));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit() { terminal.resize(100, 30); }
+    proposeDimensions() { return { cols: 100, rows: 30 }; }
+  },
+}));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 vi.mock("./backend", () => ({
-  backend: { resizeTab: vi.fn(), attachTab: vi.fn(async () => [65]), writeInput: vi.fn() },
+  backend: {
+    resizeTab: vi.fn(), writeInput: vi.fn(), useTabHere: vi.fn(async () => {}),
+    attachTab: vi.fn(async (): Promise<TabSnapshot> => ({ data: [65], sizes: [] })),
+  },
 }));
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  Object.assign(terminal, { cols: 100, rows: 30 });
 });
+
+/** What xterm.js does with everything written so far, in order. */
+function parse(): (string | [number, number])[] {
+  const done: (string | [number, number])[] = [];
+  terminal.resize.mockImplementation((cols, rows) => {
+    Object.assign(terminal, { cols, rows });
+    done.push([cols, rows]);
+  });
+  for (let call; (call = terminal.write.mock.calls.shift()); ) {
+    if (call[0].length > 0) done.push(typeof call[0] === "string" ? call[0] : new TextDecoder().decode(call[0]));
+    call[1]?.();
+  }
+  return done;
+}
 
 function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn()): TerminalManager {
   vi.stubGlobal("ResizeObserver", class { observe() {} });
@@ -92,13 +117,12 @@ it("attaches once across overlapping state updates and scrolls after xterm parse
   await Promise.all([manager.showTab("one"), manager.showTab("one")]);
   expect(backend.resizeTab).toHaveBeenCalledBefore(vi.mocked(backend.attachTab));
   expect(backend.attachTab).toHaveBeenCalledTimes(1);
-  expect(terminal.write).toHaveBeenCalledTimes(1);
   terminal.scrollToBottom.mockClear();
-  const onParsed = terminal.write.mock.calls[0][1];
-  onParsed();
-  expect(terminal.scrollToBottom).toHaveBeenCalledTimes(1);
+  expect(parse()).toEqual(["A", [100, 30]]);
+  expect(terminal.scrollToBottom).toHaveBeenCalled();
+  terminal.scrollToBottom.mockClear();
   await manager.showTab("one");
-  expect(terminal.scrollToBottom).toHaveBeenCalledTimes(1);
+  expect(terminal.scrollToBottom).not.toHaveBeenCalled();
 });
 
 it("jumps in the scrollback, and asks full-screen programs to jump themselves", async () => {
@@ -112,4 +136,48 @@ it("jumps in the scrollback, and asks full-screen programs to jump themselves", 
   manager.jump("one", "bottom");
   terminal.buffer.active.type = "normal";
   expect(backend.writeInput).toHaveBeenCalledWith("one", new TextEncoder().encode("\x1b[1;5F"));
+});
+
+const WIDE = { cols: 100, rows: 30 };
+const PHONE = { cols: 50, rows: 28 };
+const tab = (size: TermSize, on_phone = false): TabDto => ({ id: "one", name: "one", cwd: "/", size, on_phone });
+
+it("replays every part of the history in the size it was printed for", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const data = [..."widephone"].map((c) => c.charCodeAt(0));
+  vi.mocked(backend.attachTab).mockResolvedValueOnce({ data, sizes: [{ at: 0, size: WIDE }, { at: 4, size: PHONE }] });
+  const manager = newManager();
+  manager.setSizes([tab(PHONE, true)]);
+  await manager.showTab("one");
+  expect(parse()).toEqual([[100, 30], "wide", [50, 28], "phone"]);
+});
+
+it("follows the size of a phone, and takes it back once it is used here", async () => {
+  vi.stubGlobal("requestAnimationFrame", (draw: () => void) => draw());
+  const manager = newManager();
+  manager.setSizes([tab(WIDE)]);
+  await manager.showTab("one");
+  parse();
+  const onKey = terminal.attachCustomKeyEventHandler.mock.calls[0][0];
+  const press = (key: string, held = {}) => onKey({ type: "keydown", key, code: key, preventDefault: vi.fn(), ...held });
+  press("a");
+  expect(backend.useTabHere).not.toHaveBeenCalled();
+
+  // Between the output for the size before and the output for the new one.
+  manager.writeOutput("one", new Uint8Array([66]));
+  manager.setSizes([tab(PHONE, true)]);
+  manager.writeOutput("one", new Uint8Array([67]));
+  expect(parse()).toEqual(["B", [50, 28], "C"]);
+  // The window's own size goes to the daemon, which keeps it for later.
+  vi.mocked(backend.resizeTab).mockClear();
+  await manager.showTab("one");
+  expect(terminal.resize).toHaveBeenLastCalledWith(50, 28);
+
+  press("Shift");
+  press("T", { ctrlKey: true, shiftKey: true });
+  expect(backend.useTabHere).not.toHaveBeenCalled();
+  press("a");
+  expect(backend.useTabHere).toHaveBeenCalledWith("one");
+  manager.setSizes([tab(WIDE)]);
+  expect(parse()).toContainEqual([100, 30]);
 });

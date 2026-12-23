@@ -47,6 +47,7 @@ jobs:
 
       - name: Build and stage tabmuxd sidecar (${{ matrix.target }})
         run: |
+          npm run build:phone
           cargo build --release -p tabmuxd --target ${{ matrix.target }}
           mkdir -p src-tauri/binaries
           cp "target/${{ matrix.target }}/release/tabmuxd" "src-tauri/binaries/tabmuxd-${{ matrix.target }}"

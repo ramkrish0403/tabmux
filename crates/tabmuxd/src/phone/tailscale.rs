@@ -59,12 +59,7 @@ pub struct Peer {
 
 impl Tailscale {
     pub fn find() -> Self {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let program = std::env::split_paths(&path)
-            .map(|dir| dir.join("tailscale"))
-            .chain(PLACES.iter().map(PathBuf::from))
-            .find(|p| p.is_file());
-        Self { program }
+        Self { program: None }
     }
 
     pub fn at(program: PathBuf) -> Self {
@@ -74,10 +69,9 @@ impl Tailscale {
     }
 
     async fn ask(&self, args: &[&str]) -> Result<Value, String> {
-        let program = self
-            .program
-            .as_ref()
-            .ok_or("Install Tailscale on this computer first.")?;
+        // It may be installed at any time.
+        let program = self.program.clone().or_else(installed);
+        let program = program.ok_or("Install Tailscale on this computer first.")?;
         let running = tokio::process::Command::new(program)
             .args(args)
             // The macOS app would otherwise open its window.
@@ -102,14 +96,31 @@ impl Tailscale {
     }
 }
 
+fn installed() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .map(|dir| dir.join("tailscale"))
+        .chain(PLACES.iter().map(PathBuf::from))
+        .find(|p| p.is_file())
+}
+
+/// How to switch it on, or to sign in.
+const START: &str = if cfg!(target_os = "macos") {
+    "Open the Tailscale app"
+} else {
+    "Run “sudo tailscale up” in a terminal"
+};
+
 fn read_me(status: &Value) -> Result<Me, String> {
     match status["BackendState"].as_str() {
         Some("Running") => {}
-        Some("NeedsLogin" | "NoState") => return Err("Sign in to Tailscale first.".into()),
+        Some("NeedsLogin" | "NoState") => {
+            return Err(format!("Tailscale is not signed in. {START}."));
+        }
         Some("NeedsMachineAuth") => {
             return Err("This computer still has to be approved in your Tailscale network.".into())
         }
-        _ => return Err("Tailscale is switched off.".into()),
+        _ => return Err(format!("Tailscale is switched off. {START}.")),
     }
     let this = &status["Self"];
     // Tagged computers belong to nobody, so every other tagged one would seem to be mine.
@@ -194,7 +205,7 @@ mod tests {
     fn says_what_is_missing() {
         let mut signed_out = status();
         signed_out["BackendState"] = json!("NeedsLogin");
-        assert!(read_me(&signed_out).unwrap_err().contains("Sign in"));
+        assert!(read_me(&signed_out).unwrap_err().contains("not signed in"));
         let mut off = status();
         off["BackendState"] = json!("Stopped");
         assert!(read_me(&off).unwrap_err().contains("switched off"));

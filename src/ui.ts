@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { AttentionCard, attentionItems, strongestMark, type Mark } from "./attention";
 import { backend } from "./backend";
 import { BrowserManager, globeIcon, setProfileColor } from "./browserManager";
@@ -13,6 +14,7 @@ import {
   isMacPlatform,
   linkTarget,
 } from "./state";
+import { PhonePanel } from "./phonePanel";
 import { PreviewManager } from "./previewManager";
 import { keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import { TerminalManager } from "./terminalManager";
@@ -38,6 +40,7 @@ export class TabmuxApp {
   private readonly browser: BrowserManager;
   private readonly icons = new TabIcons(() => this.drawLists());
   private readonly attention: AttentionCard;
+  private readonly phone: PhonePanel;
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -49,6 +52,11 @@ export class TabmuxApp {
               <img class="brand-icon" src="/icon.png" alt="tabmux" width="18" height="18" />
               <span class="brand-name">tabmux</span>
             </div>
+            <button class="icon-btn phone-btn-open" id="btn-phone" title="Phone" aria-label="Phone" hidden>
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+                <rect x="4" y="1.5" width="8" height="13" rx="1.8"/><path d="M7.2 12h1.6"/>
+              </svg>
+            </button>
             <button class="icon-btn" id="btn-collapse" title="Toggle Sidebar (${this.isMac ? "⌘B" : "Ctrl+Shift+B"})" aria-label="Toggle Sidebar">
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
                 <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.4"/>
@@ -98,7 +106,13 @@ export class TabmuxApp {
       },
       icon: (tab) => this.tabIcon(tab, "card"),
       open: (workspaceId, tabId) => void backend.selectTab(workspaceId, tabId),
+      mayOpen: () => !this.phone.isOpen,
       placed: (card) => this.browser.makeRoom(card),
+    });
+    this.phone = new PhonePanel(this.root, this.root.querySelector("#btn-phone")!, {
+      placed: (panel) => this.browser.makeRoom(panel),
+      opened: () => this.attention.close(),
+      closed: () => { if (!this.isRenaming()) this.focusContent(); },
     });
     this.previews = new PreviewManager(this.terminalHostEl);
     this.browser = new BrowserManager(this.terminalHostEl, {
@@ -137,6 +151,7 @@ export class TabmuxApp {
     try {
       const initial = await backend.connectStream((event) => this.handleEvent(event));
       this.applyState(initial);
+      if (initial.phone) await this.reportFocus();
       // Also loads the profile colours and site icons that tabs and workspaces show.
       if (initial.supports_browser_tabs) await this.browser.problem();
     } catch (err) {
@@ -169,6 +184,8 @@ export class TabmuxApp {
     this.previews.pruneRemovedTabs(liveIds);
     this.browser.pruneRemovedTabs(liveIds);
     this.icons.prune(liveIds);
+    this.phone.update(next.phone ?? null);
+    this.terminals.setSizes(next.workspaces.flatMap((ws) => ws.tabs));
     const activeWs = getActiveWorkspace(this.state);
     // Stop renaming what is gone or no longer listed.
     if (!activeWs?.tabs.some((t) => t.id === this.editingTabId)) this.editingTabId = null;
@@ -191,6 +208,13 @@ export class TabmuxApp {
         void this.terminals.showTab(activeTab.id);
       }
     }
+  }
+
+  /** Marks of finished agents only go once the user can have seen them. */
+  private async reportFocus(): Promise<void> {
+    const appWindow = getCurrentWindow();
+    await appWindow.onFocusChanged(({ payload }) => void backend.setWindowFocus(payload));
+    await backend.setWindowFocus(await appWindow.isFocused());
   }
 
   private isRenaming(): boolean {
@@ -630,6 +654,7 @@ export class TabmuxApp {
     this.sidebarCollapsed = !this.sidebarCollapsed;
     this.sidebarEl.classList.toggle("collapsed", this.sidebarCollapsed);
     this.attention.close();
+    this.phone.place();
     this.root
       .querySelector("#btn-expand")
       ?.classList.toggle("visible", this.sidebarCollapsed);

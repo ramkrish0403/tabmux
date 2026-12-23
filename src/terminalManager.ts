@@ -8,7 +8,7 @@ import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isMacPlatform } from "./state";
 import { BottomKeeper, jumpKeys, type JumpTarget } from "./terminalScroll";
 import { THEME } from "./terminalTheme";
-import type { ResolvedPreview } from "./types";
+import type { ResolvedPreview, TabDto, TabSnapshot, TermSize } from "./types";
 
 export interface TerminalManagerHooks {
   getTabContext: (tabId: string) => TerminalTabContext | null;
@@ -21,6 +21,7 @@ export interface TerminalManagerHooks {
 const DEFAULT_FONT_SIZE = 13.5;
 const MIN_FONT_SIZE = 9;
 const MAX_FONT_SIZE = 24;
+const MODIFIERS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
 
 interface ManagedTerminal {
   term: Terminal;
@@ -29,6 +30,8 @@ interface ManagedTerminal {
   keeper: BottomKeeper;
   attached: boolean;
   attaching: boolean;
+  /** Its history is still being drawn, in the sizes it was printed for. */
+  replaying: boolean;
   exited: boolean;
   lastCols: number;
   lastRows: number;
@@ -38,6 +41,8 @@ export class TerminalManager {
   private readonly host: HTMLElement;
   private readonly hooks: TerminalManagerHooks;
   private readonly terminals = new Map<string, ManagedTerminal>();
+  /** The size terminals have in the daemon, by tab. A phone may decide it. */
+  private sizes = new Map<string, { size: TermSize; onPhone: boolean }>();
   private readonly encoder = new TextEncoder();
   private readonly isMac = isMacPlatform();
   private activeTabId: string | null = null;
@@ -91,12 +96,7 @@ export class TerminalManager {
         const snapshot = await backend.attachTab(tabId);
         if (this.terminals.get(tabId) !== entry) return;
         entry.term.reset();
-        if (snapshot.length > 0) {
-          // xterm parses writes asynchronously. Anchor only the initial replay.
-          entry.term.write(new Uint8Array(snapshot), () => {
-            if (this.terminals.get(tabId) === entry) entry.term.scrollToBottom();
-          });
-        }
+        this.replay(tabId, entry, snapshot);
       } catch (err) {
         if (this.terminals.get(tabId) !== entry) return;
         entry.term.writeln(`\r\n\x1b[31m[tabmux] attach error: ${String(err)}\x1b[0m`);
@@ -111,6 +111,61 @@ export class TerminalManager {
       void this.fitTabAndSync(tabId, false);
       if (this.hooks.mayTakeFocus()) entry.term.focus();
     });
+  }
+
+  /** Draws the history. Programs move the cursor for the width they know, so each
+   * part needs the size it was printed for. xterm.js parses asynchronously, and an
+   * empty write marks a place in its queue. */
+  private replay(tabId: string, entry: ManagedTerminal, { data, sizes }: TabSnapshot): void {
+    const bytes = new Uint8Array(data);
+    const { term } = entry;
+    entry.replaying = true;
+    // Daemons from before the phone page do not know the sizes.
+    if (sizes.length === 0 && bytes.length > 0) term.write(bytes);
+    sizes.forEach(({ at, size }, i) => {
+      term.write("", () => term.resize(size.cols, size.rows));
+      const part = bytes.subarray(at, sizes[i + 1]?.at);
+      if (part.length > 0) term.write(part);
+    });
+    term.write("", () => {
+      entry.replaying = false;
+      if (this.terminals.get(tabId) !== entry) return;
+      this.takeSize(tabId, entry);
+      term.scrollToBottom();
+    });
+  }
+
+  /** Call with every new state, before showing a tab. */
+  public setSizes(tabs: TabDto[]): void {
+    const before = this.sizes;
+    this.sizes = new Map(
+      tabs.flatMap((t) => (t.size ? [[t.id, { size: t.size, onPhone: t.on_phone === true }]] : [])),
+    );
+    for (const [id, entry] of this.terminals) {
+      const [was, is] = [before.get(id), this.sizes.get(id)];
+      // The size of the window is followed right here.
+      if (!was?.onPhone && !is?.onPhone) continue;
+      if (JSON.stringify(was) === JSON.stringify(is)) continue;
+      // After the output for the size before, and ahead of what is drawn for this one.
+      entry.term.write("", () => {
+        if (this.terminals.get(id) === entry && !entry.replaying) this.takeSize(id, entry);
+      });
+    }
+  }
+
+  private takeSize(tabId: string, entry: ManagedTerminal): void {
+    const now = this.sizes.get(tabId);
+    entry.container.classList.toggle("on-phone", now?.onPhone === true);
+    const { cols, rows } = entry.term;
+    if (now?.onPhone && (now.size.cols !== cols || now.size.rows !== rows)) {
+      this.keepingPlace(entry, () => entry.term.resize(now.size.cols, now.size.rows));
+    }
+    void this.fitTabAndSync(tabId, false);
+  }
+
+  /** The user works in this terminal here, so a phone no longer decides its size. */
+  private usedHere(tabId: string): void {
+    if (this.sizes.get(tabId)?.onPhone) void backend.useTabHere(tabId).catch(() => {});
   }
 
   public writeOutput(tabId: string, bytes: Uint8Array): void {
@@ -199,30 +254,13 @@ export class TerminalManager {
     const entry = this.terminals.get(tabId);
     if (!entry || !entry.container.classList.contains("active")) return;
     if (entry.container.clientWidth === 0 || entry.container.clientHeight === 0) return;
+    if (entry.replaying) return;
 
     try {
-      const buf = entry.term.buffer.active;
-      const isNormalBuffer = buf.type === "normal";
-      const prevViewportY = buf.viewportY;
-      const prevBaseY = buf.baseY;
-
-      entry.fit.fit();
-
-      if (isNormalBuffer) {
-        const nextBaseY = entry.term.buffer.active.baseY;
-        const preservedLine = computePreservedScrollLine(
-          prevViewportY,
-          prevBaseY,
-          nextBaseY,
-        );
-        if (preservedLine === null || entry.keeper.follows) {
-          entry.term.scrollToBottom();
-        } else {
-          entry.term.scrollToLine(preservedLine);
-        }
-      }
-
-      const { cols, rows } = entry.term;
+      const onPhone = this.sizes.get(tabId)?.onPhone;
+      if (!onPhone) this.keepingPlace(entry, () => entry.fit.fit());
+      // The daemon keeps the size of this window for when the phone is done.
+      const { cols, rows } = (onPhone && entry.fit.proposeDimensions()) || entry.term;
       if (
         cols >= 10 &&
         rows >= 4 &&
@@ -234,6 +272,19 @@ export class TerminalManager {
       }
     } catch {
       // Ignore transient layout measurements while hidden
+    }
+  }
+
+  /** Resizing breaks lines anew, so the same lines are elsewhere afterwards. */
+  private keepingPlace(entry: ManagedTerminal, resize: () => void): void {
+    const { type, viewportY, baseY } = entry.term.buffer.active;
+    resize();
+    if (type !== "normal") return;
+    const line = computePreservedScrollLine(viewportY, baseY, entry.term.buffer.active.baseY);
+    if (line === null || entry.keeper.follows) {
+      entry.term.scrollToBottom();
+    } else {
+      entry.term.scrollToLine(line);
     }
   }
 
@@ -278,7 +329,11 @@ export class TerminalManager {
     term.open(container);
     const keeper = new BottomKeeper(term);
     this.watchScrolling(container, term, keeper);
-    container.append(this.jumpButton(tabId, "top"), this.jumpButton(tabId, "bottom"));
+    const hint = document.createElement("div");
+    hint.className = "term-on-phone";
+    hint.textContent = "Phone size. Click or type to use it here";
+    container.append(this.jumpButton(tabId, "top"), this.jumpButton(tabId, "bottom"), hint);
+    container.addEventListener("pointerdown", () => this.usedHere(tabId), true);
 
     registerPreviewLinkProvider(
       term,
@@ -293,6 +348,7 @@ export class TerminalManager {
       keeper,
       attached: false,
       attaching: false,
+      replaying: false,
       exited: false,
       lastCols: 0,
       lastRows: 0,
@@ -319,6 +375,7 @@ export class TerminalManager {
       // duplicate native paste, and term.paste() preserves bracketed paste).
       if (mod && key === "v") {
         ev.preventDefault();
+        this.usedHere(tabId);
         void backend
           .readClipboard()
           .then((text) => {
@@ -341,12 +398,15 @@ export class TerminalManager {
       // read a line feed as a new line, and shells read it as Enter.
       if (ev.key === "Enter" && ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
         ev.preventDefault();
+        this.usedHere(tabId);
         term.input("\n");
         return false;
       }
 
       // Let global app shortcuts bubble to window keydown listener
-      return matchShortcut(keyPress(ev), this.isMac) === null;
+      if (matchShortcut(keyPress(ev), this.isMac) !== null) return false;
+      if (!MODIFIERS.has(ev.key)) this.usedHere(tabId);
+      return true;
     });
 
     term.onData((data) => {

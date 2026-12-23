@@ -112,7 +112,7 @@ fn restore_only_runs_distinct_exact_sessions_across_workspaces() {
         (&other.tabs[0], "Select a session manually"),
     ] {
         let bytes = restored.attach_tab(&tab.id).unwrap();
-        let output = String::from_utf8_lossy(&bytes);
+        let output = String::from_utf8_lossy(&bytes.data);
         assert!(output.contains(expected), "{output}");
         assert!(!output.contains("echo latest"));
         if expected.starts_with("Select") {

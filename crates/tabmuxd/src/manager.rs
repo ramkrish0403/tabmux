@@ -3,7 +3,7 @@ use crate::persistence::{
     backup_before_browser_tabs, load_session, save_session_atomic, PersistedSession, PersistedTab,
     PersistedWorkspace,
 };
-use crate::pty::PtySession;
+use crate::pty::{PtySession, Snapshot};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -791,7 +791,7 @@ impl SessionManager {
         self.apply_size(tab_id)
     }
 
-    pub fn attach_tab(&mut self, tab_id: &str) -> Result<Vec<u8>, String> {
+    pub fn attach_tab(&mut self, tab_id: &str) -> Result<Snapshot, String> {
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;

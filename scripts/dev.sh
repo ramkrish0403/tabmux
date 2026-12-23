@@ -4,7 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "Building tabmuxd daemon (release)..."
+echo "Building the phone page and the tabmuxd daemon (release)..."
+npm run build:phone
 cargo build --release -p tabmuxd
 
 TARGET_TRIPLE="$(rustc -vV | awk '/host:/ { print $2 }')"

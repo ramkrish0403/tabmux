@@ -59,6 +59,8 @@ interface CardHooks {
   items: (workspaceId: string) => AttentionItem[];
   icon: (tab: TabDto) => HTMLElement | null;
   open: (workspaceId: string, tabId: string) => void;
+  /** False while something else is open in its place. */
+  mayOpen: () => boolean;
   /** Where the card is now, or null once it closed. Web pages make room for it. */
   placed: (card: DOMRect | null) => void;
 }
@@ -188,7 +190,7 @@ export class AttentionCard {
     const row = [...this.list.querySelectorAll<HTMLElement>(".ws-marks")]
       .find((marks) => marks.dataset.workspace === workspaceId)
       ?.closest<HTMLElement>(".ws-item");
-    if (items.length === 0 || !row) {
+    if (items.length === 0 || !row || !this.hooks.mayOpen()) {
       this.close();
       return;
     }

@@ -16,6 +16,7 @@ Core UI scope is intentionally minimal:
 - `crates/tabmux-protocol/` — Shared Unix-socket wire protocol (4-byte big-endian length-prefixed JSON frames) and cross-platform socket/config/data path helpers. Pure Rust, zero UI/PTY dependencies.
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
 - `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
+- `src/phone/` — The page for the user's phone, built separately (`npm run build:phone`) into `crates/tabmuxd/dist` and served by `tabmuxd` (`crates/tabmuxd/src/phone/`).
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
 - `docs/superpowers/specs/` — Architecture & design specs.
 - `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri.
@@ -32,6 +33,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 # Frontend unit tests, TypeScript check, and Vite production build
 npm test
 npm run build
+
+# The phone's page. A release build of tabmuxd fails without it, a debug build shows a note instead
+npm run build:phone
 ```
 
 When running or bundling Tauri, `tabmuxd` must be staged at `src-tauri/binaries/tabmuxd-<target-triple>` (configured via `bundle.externalBin` in `src-tauri/tauri.conf.json`; gitignored). Use `./scripts/dev.sh` or `./scripts/build-release.sh`.
@@ -89,6 +93,15 @@ Preserve these behaviors when modifying the codebase:
    - Reports are untrusted text. Keep the limits, and show messages only as text. `tabmuxd` never repeats anything from a report back to a program, and never saves one.
    - `tabmuxd` decides what is seen: finished and failed marks go when their tab is on screen, requests only when the program takes them back or ends. The interface just hides the mark of the tab on screen.
    - The card with details opens beside the sidebar, where pages would cover it. `BrowserManager.makeRoom` keeps it visible: on Linux pages leave a hole for it, both when they paint and for the mouse, and on macOS they step aside. Check this with a page on screen and look at the picture, because the mouse can reach a card that nobody sees.
+
+10. **Phone page (`crates/tabmuxd/src/phone/`, `src/phone/`, `src/phonePanel.ts`):**
+   - Off by default. Served only on this computer's Tailscale addresses, only to devices of the same Tailscale user, and of those only to the ones allowed here by comparing a number. Keep the `Host` and `Origin` checks and the strict content security policy. Never store a token, only its hash.
+   - A program draws for one width, so a terminal has one size: that of the screen used last. `manager/phone.rs` decides it. Everyone must hear about a new size before the output drawn for it, and output is only ever replayed in the size it was printed for (`history.rs`, `SizeChange`).
+   - While a phone has a terminal, `resizeTab` only tells `tabmuxd` the size of the window. Only real keys, clicks and pastes take the terminal back (`useTabHere`), never what xterm.js answers by itself.
+   - A message has an ID and is typed once. After an unclear result the page says so. It must never send again on its own what may have arrived.
+   - `tabmuxd` types one message at a time, and never holds the manager's lock while it waits for a phone or for Tailscale.
+   - Send phone requests only to daemons that report `phone` in their state.
+   - What a phone shows never changes what is selected here. Agent results count as seen only while the window has the focus or a phone shows the tab.
 
 ## Release & Versioning Checklist
 

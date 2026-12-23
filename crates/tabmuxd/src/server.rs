@@ -1,5 +1,6 @@
 use crate::manager::SessionManager;
 use crate::phone::{Phone, Tailscale};
+use crate::pty::Snapshot;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tabmux_protocol::{
@@ -210,7 +211,11 @@ async fn handle_client(
                         state: mgr.snapshot(),
                     },
                     ClientRequest::AttachTab { tab_id } => match mgr.attach_tab(&tab_id) {
-                        Ok(data) => ResponsePayload::TabSnapshot { tab_id, data },
+                        Ok(Snapshot { data, sizes }) => ResponsePayload::TabSnapshot {
+                            tab_id,
+                            data,
+                            sizes,
+                        },
                         Err(message) => ResponsePayload::Error { message },
                     },
                     ClientRequest::CreateWorkspace { name, cwd } => {

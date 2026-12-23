@@ -87,7 +87,7 @@ fn opens_beside_source_without_a_pty() {
     assert_eq!(order, [&ws.tabs[0].id, &first.id, &page.id, &last.id]);
     assert_eq!(now.active_tab_id.as_deref(), Some(page.id.as_str()));
     assert_eq!(now.tabs[2].browser, page.browser);
-    assert_eq!(mgr.attach_tab(&page.id), Ok(vec![]));
+    assert!(mgr.attach_tab(&page.id).unwrap().data.is_empty());
 
     // A shell opened from a page starts where the page's own source tab was.
     assert_eq!(mgr.create_tab(&ws.id, None, None).unwrap().cwd, folder);

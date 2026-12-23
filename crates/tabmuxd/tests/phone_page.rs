@@ -381,7 +381,8 @@ async fn says_what_is_wrong_with_tailscale() {
     laptop.tailscale("status", json!({"BackendState": "NeedsLogin"}));
     laptop.ask(json!({"set_phone": {"enabled": true}}));
     let phone = laptop.until("a problem", |p| p["problem"].is_string());
-    assert_eq!(phone["problem"], "Sign in to Tailscale first.");
+    let problem = phone["problem"].as_str().unwrap();
+    assert!(problem.starts_with("Tailscale is not signed in."), "{problem}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

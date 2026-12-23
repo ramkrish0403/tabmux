@@ -1,7 +1,7 @@
 //! What a terminal has printed, with the size it had at the time. Programs move the
 //! cursor for the width they know, so the same output needs the same size again.
 use std::collections::VecDeque;
-use tabmux_protocol::TermSize;
+use tabmux_protocol::{SizeChange, TermSize};
 
 pub const CAP: usize = 256 * 1024;
 
@@ -61,6 +61,28 @@ impl History {
 
     pub fn as_slices(&self) -> (&[u8], &[u8]) {
         self.bytes.as_slices()
+    }
+
+    /// The sizes in order, for output that is sent after `before` other bytes.
+    pub fn sizes(&self, before: usize) -> Vec<SizeChange> {
+        let place = |from: u64| match from.saturating_sub(self.dropped) as usize {
+            0 => 0,
+            at => before + at,
+        };
+        let sizes = self.sizes.iter();
+        sizes
+            .map(|(from, size)| SizeChange {
+                at: place(*from),
+                size: *size,
+            })
+            .collect()
+    }
+
+    /// Whether what is kept was printed in several widths.
+    pub fn changed_width(&self) -> bool {
+        let mut widths = self.sizes.iter().map(|(_, size)| size.cols);
+        let first = widths.next();
+        widths.any(|cols| Some(cols) != first)
     }
 
     /// The last `limit` bytes or less, from the start of a line. The final part has

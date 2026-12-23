@@ -6,7 +6,8 @@ cd "$ROOT_DIR"
 
 TARGET_TRIPLE="$(rustc -vV | awk '/host:/ { print $2 }')"
 
-echo "1/3 Building tabmuxd release binary..."
+echo "1/3 Building the phone page and the tabmuxd release binary..."
+npm run build:phone
 cargo build --release -p tabmuxd
 
 echo "2/3 Staging tabmuxd sidecar for $TARGET_TRIPLE..."

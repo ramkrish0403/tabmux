@@ -11,7 +11,8 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use tabmux_protocol::{
-    ClientRequest, ResponsePayload, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
+    ClientRequest, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto, TabKind,
+    WorkspaceDto,
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -61,15 +62,21 @@ async fn connect_stream(
     }
 }
 
+#[derive(serde::Serialize)]
+struct TabSnapshot {
+    data: Vec<u8>,
+    sizes: Vec<SizeChange>,
+}
+
 #[tauri::command]
 async fn attach_tab(
     app: AppHandle,
     state: State<'_, AppState>,
     tab_id: String,
-) -> Result<Vec<u8>, String> {
+) -> Result<TabSnapshot, String> {
     let client = state.client(&app).await?;
     match client.request(ClientRequest::AttachTab { tab_id }).await? {
-        ResponsePayload::TabSnapshot { data, .. } => Ok(data),
+        ResponsePayload::TabSnapshot { data, sizes, .. } => Ok(TabSnapshot { data, sizes }),
         ResponsePayload::Error { message } => Err(message),
         _ => Err("unexpected daemon response".into()),
     }
@@ -444,6 +451,80 @@ async fn resize_tab(
     )
 }
 
+// The next ones need a daemon that knows about phones. An older one drops the connection.
+
+/// Takes a terminal's size back from a phone.
+#[tauri::command]
+async fn use_tab_here(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    expect_ok(client.request(ClientRequest::UseTabHere { tab_id }).await?)
+}
+
+#[tauri::command]
+async fn set_window_focus(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    focused: bool,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    expect_ok(
+        client
+            .request(ClientRequest::SetWindowFocus { focused })
+            .await?,
+    )
+}
+
+#[tauri::command]
+async fn set_phone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: Option<bool>,
+    keep_awake: Option<bool>,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    expect_ok(
+        client
+            .request(ClientRequest::SetPhone {
+                enabled,
+                keep_awake,
+            })
+            .await?,
+    )
+}
+
+#[tauri::command]
+async fn answer_phone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    request_id: String,
+    allow: bool,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    expect_ok(
+        client
+            .request(ClientRequest::AnswerPhone { request_id, allow })
+            .await?,
+    )
+}
+
+#[tauri::command]
+async fn forget_phone(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    device_id: String,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    expect_ok(
+        client
+            .request(ClientRequest::ForgetPhone { device_id })
+            .await?,
+    )
+}
+
 /// Read plain text from the OS clipboard natively (avoids WebKitGTK navigator.clipboard blocks).
 #[tauri::command]
 async fn read_clipboard(app: AppHandle) -> Result<String, String> {
@@ -652,6 +733,11 @@ pub fn run() {
             restart_tab,
             write_input,
             resize_tab,
+            use_tab_here,
+            set_window_focus,
+            set_phone,
+            answer_phone,
+            forget_phone,
             read_clipboard,
             write_clipboard,
             restart_ui,

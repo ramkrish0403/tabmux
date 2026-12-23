@@ -1,5 +1,6 @@
 pub mod config;
 pub mod history;
+pub mod lines;
 pub mod manager;
 pub mod persistence;
 pub mod phone;

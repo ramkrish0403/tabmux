@@ -26,6 +26,35 @@ export interface Attention {
   since_ms: number;
 }
 
+export interface TermSize {
+  cols: number;
+  rows: number;
+}
+
+/** A terminal's output so far, with the size each part was printed for. */
+export interface TabSnapshot {
+  data: number[];
+  sizes: { at: number; size: TermSize }[];
+}
+
+/** The page for the user's phone. */
+export interface PhoneState {
+  enabled: boolean;
+  keep_awake: boolean;
+  awake: boolean;
+  addresses: string[];
+  problem?: string | null;
+  devices: { id: string; name: string; connected: boolean }[];
+  requests: PhoneRequest[];
+}
+
+/** A phone that asks to be let in. It shows the same number. */
+export interface PhoneRequest {
+  id: string;
+  name: string;
+  code: string;
+}
+
 export interface TabDto {
   id: string;
   name: string;
@@ -36,6 +65,9 @@ export interface TabDto {
   agent?: DetectedAgent | null;
   browser?: BrowserTab | null;
   attention?: Attention | null;
+  size?: TermSize | null;
+  /** A phone decides the size at the moment. */
+  on_phone?: boolean;
 }
 
 export interface ResolvedPreview {
@@ -69,6 +101,8 @@ export interface StateSnapshot {
   supports_workspace_folders?: boolean;
   supports_session_binding?: boolean;
   supports_browser_tabs?: boolean;
+  /** Missing with a daemon from before the phone page. */
+  phone?: PhoneState | null;
   active_workspace_id?: string | null;
   workspaces: WorkspaceDto[];
 }
