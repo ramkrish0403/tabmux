@@ -2,8 +2,9 @@
 //! GUI shows them. Profile IDs are opaque here.
 
 use super::{SessionManager, TabEntry};
-use tabmux_protocol::{BrowserTab, TabDto, TabKind, DEFAULT_BROWSER_PROFILE_ID, MAX_BROWSER_URL_LEN};
-use uuid::Uuid;
+use tabmux_protocol::{
+    BrowserTab, TabDto, TabKind, DEFAULT_BROWSER_PROFILE_ID, MAX_BROWSER_URL_LEN,
+};
 
 const BLANK: &str = "about:blank";
 const MAX_TITLE_CHARS: usize = 200;
@@ -98,25 +99,18 @@ impl SessionManager {
             None => {
                 let anchor = source_tab_id.as_deref().or(ws.active_tab_id.as_deref());
                 let anchor = anchor.and_then(|id| ws.tabs.iter().position(|t| t.id == id));
-                let tab = TabEntry {
-                    id: Uuid::new_v4().to_string(),
-                    name: untitled(&url),
-                    // Shells opened from this tab start where its source tab was.
-                    cwd: anchor
-                        .map(|idx| ws.tabs[idx].cwd.clone())
-                        .or_else(|| ws.folder.clone())
-                        .unwrap_or_else(Self::default_home_dir),
-                    kind: TabKind::Browser,
-                    file_path: None,
-                    agent: None,
-                    browser: Some(BrowserTab {
-                        requested_url: url.clone(),
-                        url,
-                        profile_id,
-                        renamed: false,
-                    }),
-                    pty: None,
-                };
+                // Shells opened from this tab start where its source tab was.
+                let cwd = anchor
+                    .map(|idx| ws.tabs[idx].cwd.clone())
+                    .or_else(|| ws.folder.clone())
+                    .unwrap_or_else(Self::default_home_dir);
+                let mut tab = TabEntry::new(TabKind::Browser, untitled(&url), cwd);
+                tab.browser = Some(BrowserTab {
+                    requested_url: url.clone(),
+                    url,
+                    profile_id,
+                    renamed: false,
+                });
                 let dto = tab.dto(None);
                 ws.tabs
                     .insert(anchor.map_or(ws.tabs.len(), |idx| idx + 1), tab);

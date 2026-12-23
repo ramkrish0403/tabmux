@@ -1,17 +1,19 @@
 use crate::config::AgentResumeRule;
+use crate::history::{History, Part};
 use crate::process::{inspect_pty_foreground, ProcessInfo};
 use crate::status::{self, StatusTracker};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use std::collections::VecDeque;
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::os::fd::{BorrowedFd, RawFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tabmux_protocol::{Attention, ServerEvent};
+use tabmux_protocol::{Attention, ServerEvent, TermSize};
 use tokio::sync::{broadcast, Notify};
 
-const RAW_HISTORY_CAP: usize = 256 * 1024; // 256 KiB per tab
+/// How much of the history phones get. Theirs is a slower connection.
+const PICTURE_HISTORY: usize = 96 * 1024;
 
 const ALT_ENTER_SEQS: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
 const ALT_EXIT_SEQS: &[&[u8]] = &[b"\x1b[?1049l", b"\x1b[?1047l", b"\x1b[?47l"];
@@ -50,10 +52,14 @@ fn find_last_seq_end(haystack: &[u8], needles: &[&[u8]]) -> Option<usize> {
 pub struct TerminalState {
     parser: vt100::Parser,
     /// Pure normal-screen output history (never polluted with alternate-screen TUI frames).
-    normal_history: VecDeque<u8>,
+    normal_history: History,
     restored_prefix: Vec<u8>,
     cols: u16,
     rows: u16,
+}
+
+fn at_least_one(n: u16) -> NonZeroU16 {
+    NonZeroU16::new(n).unwrap_or(NonZeroU16::MIN)
 }
 
 impl TerminalState {
@@ -63,14 +69,13 @@ impl TerminalState {
             let trimmed = sb.trim_end_matches(['\r', '\n']);
             if !trimmed.is_empty() {
                 restored_prefix.extend_from_slice(trimmed.as_bytes());
-                restored_prefix.extend_from_slice(
-                    b"\r\n\x1b[2m--- restored session ---\x1b[0m\r\n",
-                );
+                restored_prefix
+                    .extend_from_slice(b"\r\n\x1b[2m--- restored session ---\x1b[0m\r\n");
             }
         }
         Self {
-            parser: vt100::Parser::new(rows, cols, 2000),
-            normal_history: VecDeque::with_capacity(4096),
+            parser: vt100::Parser::new(at_least_one(rows), at_least_one(cols), 2000),
+            normal_history: History::new(TermSize { cols, rows }),
             restored_prefix,
             cols,
             rows,
@@ -82,25 +87,6 @@ impl TerminalState {
         self.restored_prefix.extend_from_slice(formatted.as_bytes());
     }
 
-    fn append_normal_history(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            return;
-        }
-        if self.normal_history.len() + bytes.len() > RAW_HISTORY_CAP {
-            let overflow =
-                (self.normal_history.len() + bytes.len()).saturating_sub(RAW_HISTORY_CAP);
-            let drop_count = overflow.min(self.normal_history.len());
-            self.normal_history.drain(..drop_count);
-        }
-        if bytes.len() >= RAW_HISTORY_CAP {
-            self.normal_history.clear();
-            self.normal_history
-                .extend(&bytes[bytes.len() - RAW_HISTORY_CAP..]);
-        } else {
-            self.normal_history.extend(bytes);
-        }
-    }
-
     pub fn process_output(&mut self, bytes: &[u8]) {
         let was_alt = self.parser.screen().alternate_screen();
         self.parser.process(bytes);
@@ -110,20 +96,20 @@ impl TerminalState {
             (false, false) => {
                 // If a single chunk entered and exited alt-screen, strip the alt-screen slice.
                 if let Some((enter_pos, _)) = find_first_seq(bytes, ALT_ENTER_SEQS) {
-                    self.append_normal_history(&bytes[..enter_pos]);
+                    self.normal_history.push(&bytes[..enter_pos]);
                     if let Some(exit_end) = find_last_seq_end(bytes, ALT_EXIT_SEQS) {
                         if exit_end > enter_pos {
-                            self.append_normal_history(&bytes[exit_end..]);
+                            self.normal_history.push(&bytes[exit_end..]);
                         }
                     }
                 } else {
-                    self.append_normal_history(bytes);
+                    self.normal_history.push(bytes);
                 }
             }
             (false, true) => {
                 // Save any normal-screen prefix that arrived right before entering alt-screen.
                 if let Some((enter_pos, _)) = find_first_seq(bytes, ALT_ENTER_SEQS) {
-                    self.append_normal_history(&bytes[..enter_pos]);
+                    self.normal_history.push(&bytes[..enter_pos]);
                 }
             }
             (true, true) => {
@@ -132,9 +118,9 @@ impl TerminalState {
             (true, false) => {
                 // Save only the normal-screen output emitted after leaving alt-screen.
                 if let Some(exit_end) = find_last_seq_end(bytes, ALT_EXIT_SEQS) {
-                    self.append_normal_history(&bytes[exit_end..]);
+                    self.normal_history.push(&bytes[exit_end..]);
                 } else {
-                    self.append_normal_history(bytes);
+                    self.normal_history.push(bytes);
                 }
             }
         }
@@ -143,7 +129,25 @@ impl TerminalState {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.cols = cols;
         self.rows = rows;
-        self.parser.set_size(rows, cols);
+        self.parser.set_size(at_least_one(rows), at_least_one(cols));
+        self.normal_history.resize(TermSize { cols, rows });
+    }
+
+    /// The end of the history and the current screen, in the sizes they were drawn for.
+    pub fn picture(&self) -> Vec<Part> {
+        let mut parts = self.normal_history.parts(PICTURE_HISTORY);
+        if self.normal_history.len() <= PICTURE_HISTORY {
+            parts[0]
+                .bytes
+                .splice(..0, self.restored_prefix.iter().copied());
+        }
+        let screen = self.parser.screen();
+        if let Some(last) = parts.last_mut().filter(|_| screen.alternate_screen()) {
+            last.bytes.extend_from_slice(b"\x1b[?1049h");
+            last.bytes
+                .extend_from_slice(screen.state_formatted().as_bytes());
+        }
+        parts
     }
 
     pub fn snapshot_for_attach(&self) -> Vec<u8> {
@@ -158,7 +162,7 @@ impl TerminalState {
             // Switch the client terminal into alternate screen BEFORE drawing the TUI
             // state so exiting the TUI (\x1b[?1049l) cleanly restores the normal screen.
             out.extend_from_slice(b"\x1b[?1049h");
-            out.extend_from_slice(&screen.state_formatted());
+            out.extend_from_slice(screen.state_formatted().as_bytes());
         }
 
         out
@@ -178,14 +182,14 @@ impl TerminalState {
         }
 
         // Walk vt100 scrollback + visible rows.
-        self.parser.set_scrollback(usize::MAX);
+        self.parser.screen_mut().set_scrollback(usize::MAX);
         let total_scrollback = self.parser.screen().scrollback();
         let rows = self.rows as usize;
 
         if total_scrollback > 0 {
             let mut offset = total_scrollback;
             while offset > 0 {
-                self.parser.set_scrollback(offset);
+                self.parser.screen_mut().set_scrollback(offset);
                 let step = offset.min(rows);
                 for r in 0..step {
                     lines.push(extract_row_text(self.parser.screen(), r as u16, self.cols));
@@ -194,7 +198,7 @@ impl TerminalState {
             }
         }
 
-        self.parser.set_scrollback(0);
+        self.parser.screen_mut().set_scrollback(0);
         for r in 0..rows {
             lines.push(extract_row_text(self.parser.screen(), r as u16, self.cols));
         }
@@ -222,7 +226,7 @@ fn extract_row_text(screen: &vt100::Screen, row: u16, cols: u16) -> String {
                 if contents.is_empty() {
                     s.push(' ');
                 } else {
-                    s.push_str(&contents);
+                    s.push_str(contents);
                 }
             }
         }
@@ -246,19 +250,19 @@ impl PtySession {
     pub fn spawn(
         tab_id: String,
         cwd: &str,
-        cols: u16,
-        rows: u16,
+        size: TermSize,
         restored_scrollback: Option<&str>,
         notice: Option<&str>,
         resume_cmd: Option<String>,
         events: broadcast::Sender<ServerEvent>,
         attention_changed: Arc<Notify>,
     ) -> Result<Self, String> {
+        let (cols, rows) = (size.cols.max(10), size.rows.max(4));
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
-                rows: rows.max(4),
-                cols: cols.max(10),
+                rows,
+                cols,
                 pixel_width: 0,
                 pixel_height: 0,
             })
@@ -295,7 +299,7 @@ impl PtySession {
             .take_writer()
             .map_err(|e| format!("take writer failed: {e}"))?;
 
-        let mut term_state = TerminalState::new(cols.max(10), rows.max(4), restored_scrollback);
+        let mut term_state = TerminalState::new(cols, rows, restored_scrollback);
         if let Some(n) = notice {
             term_state.push_notice(n);
         }
@@ -332,17 +336,20 @@ impl PtySession {
                         Ok(0) => break,
                         Ok(n) => {
                             let chunk = buf[..n].to_vec();
-                            if let Ok(mut guard) = reader_state.lock() {
-                                guard.process_output(&chunk);
-                            }
                             if let Ok(mut status) = reader_status.lock() {
                                 let fed = status.feed(&chunk, now_ms());
                                 if let Some(out) = answers.as_mut().filter(|_| fed.asked > 0) {
                                     answer(out, fed.asked);
                                 }
-                                if fed.attention_changed {
+                                if fed.attention_changed || fed.working_changed {
                                     attention_changed.notify_one();
                                 }
+                            }
+                            // Announced under the lock, so that a picture taken in between
+                            // neither misses this output nor gets it twice.
+                            let mut state = reader_state.lock();
+                            if let Ok(state) = &mut state {
+                                state.process_output(&chunk);
                             }
                             let _ = events.send(ServerEvent::TabOutput {
                                 tab_id: reader_tab_id.clone(),
@@ -424,6 +431,21 @@ impl PtySession {
         bytes
     }
 
+    /// The current picture, and all events from right after it.
+    pub fn follow(
+        &self,
+        events: &broadcast::Sender<ServerEvent>,
+    ) -> (Vec<Part>, broadcast::Receiver<ServerEvent>) {
+        let state = self.state.lock();
+        let picture = state.as_ref().map(|s| s.picture());
+        (picture.unwrap_or_default(), events.subscribe())
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        let state = self.state.lock();
+        state.is_ok_and(|s| s.parser.screen().bracketed_paste())
+    }
+
     pub fn send_sigwinch(&self) {
         if let Some(fd) = self.master_fd {
             let pgrp = unsafe { libc::tcgetpgrp(fd) };
@@ -488,6 +510,10 @@ impl PtySession {
 
     pub fn attention(&self) -> Option<Attention> {
         self.status.lock().ok()?.attention()
+    }
+
+    pub fn working(&self) -> bool {
+        self.status.lock().is_ok_and(|s| s.working())
     }
 
     pub fn mark_seen(&self) {
@@ -627,11 +653,13 @@ mod tests {
         state.process_output(b"panda@pop-os:~$ claude\r\n");
 
         // 2. Claude enters alternate screen and draws its TUI
-        state.process_output(b"\x1b[?1049h\x1b[HClaude Code v2.1.332\r\n> hello\r\n\x1b[10;1HStatus bar");
+        state.process_output(
+            b"\x1b[?1049h\x1b[HClaude Code v2.1.332\r\n> hello\r\n\x1b[10;1HStatus bar",
+        );
 
         // 3. Client reattaches while Claude is active
         let snap = state.snapshot_for_attach();
-        let mut client = vt100::Parser::new(24, 80, 100);
+        let mut client = vt100::Parser::new(at_least_one(24), at_least_one(80), 100);
         client.process(&snap);
 
         assert!(
@@ -641,7 +669,8 @@ mod tests {
         assert!(client.screen().contents().contains("Claude Code v2.1.332"));
 
         // 4. User runs /exit -> Claude leaves alternate screen and prints resume command
-        let exit_seq = b"\x1b[?1049lResume this session with:\r\nclaude --resume abc-123\r\npanda@pop-os:~$ ";
+        let exit_seq =
+            b"\x1b[?1049lResume this session with:\r\nclaude --resume abc-123\r\npanda@pop-os:~$ ";
         state.process_output(exit_seq);
         client.process(exit_seq);
 
@@ -660,7 +689,7 @@ mod tests {
 
         // 5. Reattaching *after* Claude exited should also stay completely clean
         let post_exit_snap = state.snapshot_for_attach();
-        let mut client2 = vt100::Parser::new(24, 80, 100);
+        let mut client2 = vt100::Parser::new(at_least_one(24), at_least_one(80), 100);
         client2.process(&post_exit_snap);
         let contents2 = client2.screen().contents();
         assert!(!client2.screen().alternate_screen());

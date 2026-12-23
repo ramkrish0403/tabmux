@@ -1,0 +1,633 @@
+//! The phone page from the outside: a real `tabmuxd`, a stand-in for the `tailscale`
+//! program, and clients that talk like the page does.
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+
+const PATIENCE: Duration = Duration::from_secs(12);
+
+/// Answers from two files, so that tests can change what it says.
+const TAILSCALE: &str = r#"#!/bin/sh
+case "$1" in
+  status) cat "$(dirname "$0")/status.json" ;;
+  whois) cat "$(dirname "$0")/whois.json" ;;
+esac
+"#;
+
+struct Laptop {
+    dir: tempfile::TempDir,
+    daemon: Child,
+    window: UnixStream,
+    port: u16,
+    tab: String,
+}
+
+impl Laptop {
+    /// A laptop where the phone page is still switched off.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = port.local_addr().unwrap().port();
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("tailscale"), TAILSCALE).unwrap();
+        let executable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(bin.join("tailscale"), executable).unwrap();
+        std::fs::write(
+            dir.path().join("phone.json"),
+            json!({"port": port}).to_string(),
+        )
+        .unwrap();
+        let socket = dir.path().join("sock");
+        let daemon = Command::new(env!("CARGO_BIN_EXE_tabmuxd"))
+            .env_clear()
+            .env("SHELL", "/bin/sh")
+            .env("PS1", "$ ")
+            .env("HOME", dir.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .env("TABMUX_SOCKET", &socket)
+            .env("TABMUX_DATA_DIR", dir.path())
+            .env("TABMUX_CONFIG_DIR", dir.path())
+            .spawn()
+            .unwrap();
+        let window = connect(&socket);
+        let mut laptop = Self {
+            dir,
+            daemon,
+            window,
+            port,
+            tab: String::new(),
+        };
+        laptop.tailscale("status", json!({
+            "BackendState": "Running",
+            "CurrentTailnet": {"MagicDNSEnabled": true},
+            "Self": {"UserID": 7, "DNSName": "laptop.example.ts.net.", "TailscaleIPs": ["127.0.0.1"]}
+        }));
+        laptop.whois(7, "n1", "my-phone");
+        let tab = laptop.tabs().remove(0);
+        laptop.tab = tab["id"].as_str().unwrap().into();
+        laptop.ask(json!({"resize_tab": {"tab_id": laptop.tab, "cols": 120, "rows": 40}}));
+        laptop
+    }
+
+    fn switched_on() -> Self {
+        let mut laptop = Self::new();
+        laptop.ask(json!({"set_phone": {"enabled": true}}));
+        laptop.until("the page is up", |phone| phone["addresses"][0].is_string());
+        laptop
+    }
+
+    fn tailscale(&self, what: &str, says: Value) {
+        let bin = self.dir.path().join("bin");
+        std::fs::write(bin.join("new"), says.to_string()).unwrap();
+        std::fs::rename(bin.join("new"), bin.join(format!("{what}.json"))).unwrap();
+    }
+
+    fn whois(&self, user: u64, node: &str, name: &str) {
+        self.tailscale(
+            "whois",
+            json!({
+                "Node": {"StableID": node, "Name": format!("{name}.example.ts.net.")},
+                "UserProfile": {"ID": user}
+            }),
+        );
+    }
+
+    fn ask(&mut self, request: Value) -> Value {
+        ask(&mut self.window, request)
+    }
+
+    fn state(&mut self) -> Value {
+        self.ask(json!("get_state"))["state"].clone()
+    }
+
+    fn tabs(&mut self) -> Vec<Value> {
+        self.state()["workspaces"][0]["tabs"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn until(&mut self, what: &str, ready: impl Fn(&Value) -> bool) -> Value {
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let phone = self.state()["phone"].clone();
+            if ready(&phone) {
+                return phone;
+            }
+            assert!(Instant::now() < end, "timed out: {what}: {phone}");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    /// The columns of the first tab, and whether a phone decided them.
+    fn width(&mut self) -> (u64, bool) {
+        let tab = self.tabs().remove(0);
+        (
+            tab["size"]["cols"].as_u64().unwrap(),
+            tab["on_phone"] == true,
+        )
+    }
+
+    fn until_width(&mut self, cols: u64, on_phone: bool) {
+        let end = Instant::now() + PATIENCE;
+        while self.width() != (cols, on_phone) {
+            assert!(Instant::now() < end, "{cols}: {:?}", self.width());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+
+    fn saved(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    async fn get(&self, path: &str, host: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    async fn dial(&self, origin: &str) -> Option<Page> {
+        let stream = TcpStream::connect(("127.0.0.1", self.port)).await.ok()?;
+        let request = tokio_tungstenite::tungstenite::http::Request::builder()
+            .uri("/ws")
+            .header("Host", format!("laptop:{}", self.port))
+            .header("Origin", origin)
+            .header("Connection", "Upgrade")
+            .header("Upgrade", "websocket")
+            .header("Sec-WebSocket-Version", "13")
+            .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+            .uri(format!("ws://laptop:{}/ws", self.port))
+            .body(())
+            .unwrap();
+        let (socket, _) = tokio_tungstenite::client_async(request, stream)
+            .await
+            .ok()?;
+        Some(Page {
+            socket,
+            screen: Vec::new(),
+        })
+    }
+
+    async fn page(&self) -> Page {
+        let origin = format!("http://laptop:{}", self.port);
+        self.dial(&origin).await.expect("a connection")
+    }
+
+    /// A phone that was allowed, with its token.
+    async fn allowed(&mut self) -> (Page, String) {
+        let mut page = self.page().await;
+        page.say(json!({"type": "hello"})).await;
+        page.hears("compare").await;
+        let phone = self.until("a request", |p| p["requests"][0].is_object());
+        let id = &phone["requests"][0]["id"];
+        self.ask(json!({"answer_phone": {"request_id": id, "allow": true}}));
+        let token = page.hears("allowed").await["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        page.hears("state").await;
+        (page, token)
+    }
+
+    async fn back(&self, token: &str) -> Page {
+        let mut page = self.page().await;
+        page.say(json!({"type": "hello", "token": token})).await;
+        page.hears("state").await;
+        page
+    }
+}
+
+impl Drop for Laptop {
+    fn drop(&mut self) {
+        let _ = self.daemon.kill();
+        let _ = self.daemon.wait();
+    }
+}
+
+struct Page {
+    socket: WebSocketStream<TcpStream>,
+    screen: Vec<u8>,
+}
+
+impl Page {
+    async fn say(&mut self, message: Value) {
+        let text = Message::text(message.to_string());
+        self.socket.send(text).await.unwrap();
+    }
+
+    /// The next message, or nothing once the connection has ended.
+    async fn next(&mut self) -> Option<Value> {
+        loop {
+            match self.socket.next().await?.ok()? {
+                Message::Text(text) => {
+                    let message: Value = serde_json::from_str(text.as_str()).unwrap();
+                    if message["type"] == "tick" {
+                        self.say(json!({"type": "tick"})).await;
+                    }
+                    return Some(message);
+                }
+                Message::Binary(bytes) => {
+                    self.screen.extend_from_slice(&bytes);
+                    return Some(json!({"type": "output"}));
+                }
+                Message::Close(_) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    async fn hears(&mut self, what: &str) -> Value {
+        self.hears_that(what, |_| true).await
+    }
+
+    async fn hears_that(&mut self, what: &str, fits: impl Fn(&Value) -> bool) -> Value {
+        let listen = async {
+            loop {
+                let message = self
+                    .next()
+                    .await
+                    .unwrap_or_else(|| panic!("ended before {what}"));
+                if message["type"] == what && fits(&message) {
+                    return message;
+                }
+            }
+        };
+        let heard = timeout(PATIENCE, listen).await;
+        heard.unwrap_or_else(|_| panic!("timed out: {what}"))
+    }
+
+    async fn ends(&mut self) {
+        let listen = async { while self.next().await.is_some() {} };
+        timeout(PATIENCE, listen)
+            .await
+            .expect("the connection to end");
+    }
+
+    async fn sees(&mut self, text: &str) {
+        let listen = async {
+            while !String::from_utf8_lossy(&self.screen).contains(text) {
+                assert!(self.next().await.is_some(), "ended before {text}");
+            }
+        };
+        let seen = timeout(PATIENCE, listen).await;
+        assert!(
+            seen.is_ok(),
+            "{text} in {:?}",
+            String::from_utf8_lossy(&self.screen)
+        );
+    }
+
+    async fn open(&mut self, tab: &str) {
+        self.screen.clear();
+        self.say(json!({"type": "open", "tab_id": tab})).await;
+        self.hears("ready").await;
+    }
+}
+
+/// The size of a phone.
+fn narrow() -> Value {
+    json!({"type": "hold", "cols": 50, "rows": 30})
+}
+
+fn connect(socket: &Path) -> UnixStream {
+    let end = Instant::now() + PATIENCE;
+    loop {
+        if let Ok(stream) = UnixStream::connect(socket) {
+            stream.set_read_timeout(Some(PATIENCE)).unwrap();
+            return stream;
+        }
+        assert!(Instant::now() < end, "tabmuxd did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `request` is a name, or a name with what belongs to it.
+fn ask(window: &mut UnixStream, request: Value) -> Value {
+    let request = match request.as_object().and_then(|r| r.iter().next()) {
+        Some((name, rest)) => {
+            let mut request = rest.clone();
+            request["type"] = json!(name);
+            request
+        }
+        None => json!({"type": request}),
+    };
+    let request = json!({"id": 1, "request": request}).to_string();
+    window
+        .write_all(&(request.len() as u32).to_be_bytes())
+        .unwrap();
+    window.write_all(request.as_bytes()).unwrap();
+    loop {
+        let mut len = [0; 4];
+        window.read_exact(&mut len).unwrap();
+        let mut data = vec![0; u32::from_be_bytes(len) as usize];
+        window.read_exact(&mut data).unwrap();
+        let message: Value = serde_json::from_slice(&data).unwrap();
+        if message["kind"] == "response" {
+            return message["payload"].clone();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_is_off_until_it_is_switched_on() {
+    let mut laptop = Laptop::new();
+    let phone = laptop.state()["phone"].clone();
+    assert_eq!(
+        (&phone["enabled"], &phone["addresses"]),
+        (&json!(false), &json!([]))
+    );
+    assert!(TcpStream::connect(("127.0.0.1", laptop.port))
+        .await
+        .is_err());
+
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    let phone = laptop.until("the page is up", |p| p["addresses"][0].is_string());
+    let port = laptop.port;
+    let addresses = json!([
+        format!("http://laptop:{port}"),
+        format!("http://127.0.0.1:{port}")
+    ]);
+    assert_eq!(phone["addresses"], addresses);
+    let page = laptop.get("/", &format!("laptop:{port}")).await;
+    assert!(
+        page.starts_with("HTTP/1.1 200") && page.contains("Content-Security-Policy"),
+        "{page}"
+    );
+
+    let mut open = laptop.page().await;
+    laptop.ask(json!({"set_phone": {"enabled": false}}));
+    open.ends().await;
+    laptop.until("the page is gone", |p| p["addresses"] == json!([]));
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn says_what_is_wrong_with_tailscale() {
+    let mut laptop = Laptop::new();
+    laptop.tailscale("status", json!({"BackendState": "NeedsLogin"}));
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    let phone = laptop.until("a problem", |p| p["problem"].is_string());
+    assert_eq!(phone["problem"], "Sign in to Tailscale first.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_and_other_websites_stay_out() {
+    let mut laptop = Laptop::switched_on();
+    let port = laptop.port;
+    // A website whose name was pointed at this address.
+    let answer = laptop.get("/", &format!("evil.example:{port}")).await;
+    assert!(answer.starts_with("HTTP/1.1 421"), "{answer}");
+    assert!(laptop.dial("http://evil.example").await.is_none());
+
+    laptop.whois(8, "n8", "colleague");
+    laptop.ask(json!({"set_phone": {"enabled": false}}));
+    laptop.until("off", |p| p["addresses"] == json!([]));
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    laptop.until("on", |p| p["addresses"][0].is_string());
+    let answer = laptop.get("/", &format!("laptop:{port}")).await;
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    let origin = format!("http://laptop:{port}");
+    assert!(laptop.dial(&origin).await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_phone_is_allowed_by_comparing_a_number() {
+    let mut laptop = Laptop::switched_on();
+    let mut page = laptop.page().await;
+    // Nothing works before that, not even with a made-up token.
+    page.say(json!({"type": "hello", "token": "made up"})).await;
+    let compare = page.hears("compare").await;
+    assert_eq!(compare["laptop"], "laptop");
+    let phone = laptop.until("a request", |p| p["requests"][0].is_object());
+    assert_eq!(phone["requests"][0]["name"], "my-phone");
+    assert_eq!(phone["requests"][0]["code"], compare["code"]);
+    page.say(json!({"type": "keys", "tab_id": laptop.tab, "data": "touch early\r"}))
+        .await;
+
+    let id = phone["requests"][0]["id"].clone();
+    laptop.ask(json!({"answer_phone": {"request_id": id, "allow": false}}));
+    page.hears("refused").await;
+    assert_eq!(laptop.state()["phone"]["devices"], json!([]));
+
+    let (mut page, token) = laptop.allowed().await;
+    let phone = laptop.until("connected", |p| p["devices"][0]["connected"] == true);
+    assert_eq!(phone["requests"], json!([]));
+    let settings = std::fs::read_to_string(laptop.saved("phone.json")).unwrap();
+    assert!(
+        settings.contains("my-phone") && !settings.contains(&token),
+        "{settings}"
+    );
+    let mode = std::fs::metadata(laptop.saved("phone.json"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // It comes back without asking.
+    laptop.back(&token).await;
+
+    let id = phone["devices"][0]["id"].clone();
+    laptop.ask(json!({"forget_phone": {"device_id": id}}));
+    page.ends().await;
+    let mut page = laptop.page().await;
+    page.say(json!({"type": "hello", "token": token})).await;
+    page.hears("compare").await;
+    assert!(!laptop.saved("early").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_works_from_its_own_device_only() {
+    let mut laptop = Laptop::switched_on();
+    let (_page, token) = laptop.allowed().await;
+    laptop.whois(7, "n2", "my-tablet");
+    // Who an address belongs to is remembered for a short while.
+    laptop.ask(json!({"set_phone": {"enabled": false}}));
+    laptop.until("off", |p| p["addresses"] == json!([]));
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    laptop.until("on", |p| p["addresses"][0].is_string());
+    let mut page = laptop.page().await;
+    page.say(json!({"type": "hello", "token": token})).await;
+    page.hears("compare").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shows_a_tab_and_types_into_it() {
+    let mut laptop = Laptop::switched_on();
+    let tab = laptop.tab.clone();
+    let ws = laptop.state()["workspaces"][0]["id"].clone();
+    laptop.ask(json!({"create_tab": {"workspace_id": ws}}));
+    let selected = laptop.state()["workspaces"][0]["active_tab_id"].clone();
+    let type_here = |text: &str| json!({"write_input": {"tab_id": tab, "data": text.as_bytes()}});
+    laptop.ask(type_here("echo from-the-$((40+2))-laptop\r"));
+
+    let (mut page, _) = laptop.allowed().await;
+    page.open(&tab).await;
+    page.sees("from-the-42-laptop").await;
+    page.say(
+        json!({"type": "message", "id": "m1", "tab_id": tab, "text": "echo by-$((6*7))-phone"}),
+    )
+    .await;
+    page.hears_that("sent", |m| m["id"] == "m1").await;
+    page.sees("by-42-phone").await;
+    page.say(json!({"type": "keys", "id": "k1", "tab_id": tab, "data": "echo a-$((1+1))-key\r"}))
+        .await;
+    page.hears_that("sent", |m| m["id"] == "k1").await;
+    page.sees("a-2-key").await;
+    laptop.ask(type_here("echo then-$((40+2))-live\r"));
+    page.sees("then-42-live").await;
+
+    assert_eq!(laptop.state()["workspaces"][0]["active_tab_id"], selected);
+    laptop.ask(json!({"close_tab": {"tab_id": tab}}));
+    page.say(json!({"type": "message", "id": "m2", "tab_id": tab, "text": "too late"}))
+        .await;
+    let failed = page.hears_that("failed", |m| m["id"] == "m2").await;
+    assert_eq!(failed["reason"], "This tab was closed on the laptop.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_is_sent_again_is_typed_once() {
+    let mut laptop = Laptop::switched_on();
+    let tab = laptop.tab.clone();
+    let (mut page, token) = laptop.allowed().await;
+    let message =
+        json!({"type": "message", "id": "once", "tab_id": tab, "text": "echo x >> count"});
+    page.say(message.clone()).await;
+    // The connection breaks before the answer arrives.
+    drop(page);
+    let mut page = laptop.back(&token).await;
+    page.say(message.clone()).await;
+    page.hears_that("sent", |m| m["id"] == "once").await;
+    page.say(message).await;
+    page.hears_that("sent", |m| m["id"] == "once").await;
+    // The same goes for one that could not be typed.
+    let lost = json!({"type": "message", "id": "lost", "tab_id": "gone", "text": "x"});
+    for _ in 0..2 {
+        page.say(lost.clone()).await;
+        page.hears_that("failed", |m| m["id"] == "lost").await;
+    }
+    for (id, answer) in [("once", "sent"), ("lost", "failed"), ("never", "unknown")] {
+        page.say(json!({"type": "check", "id": id})).await;
+        page.hears_that(answer, |m| m["id"] == id).await;
+    }
+    let last = json!({"type": "message", "id": "last", "tab_id": tab, "text": "echo done > last"});
+    page.say(last).await;
+    page.hears_that("sent", |m| m["id"] == "last").await;
+    let end = Instant::now() + PATIENCE;
+    while !laptop.saved("last").exists() {
+        assert!(Instant::now() < end, "timed out");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(
+        std::fs::read_to_string(laptop.saved("count")).unwrap(),
+        "x\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_laptop_gets_its_width_back() {
+    let mut laptop = Laptop::switched_on();
+    let tab = laptop.tab.clone();
+    let (mut page, token) = laptop.allowed().await;
+    page.open(&tab).await;
+    page.say(narrow()).await;
+    page.hears_that("size", |m| m["cols"] == 50).await;
+    laptop.until_width(50, true);
+
+    // The laptop is used, then the phone again.
+    laptop.ask(json!({"use_tab_here": {"tab_id": tab}}));
+    page.hears_that("size", |m| m["cols"] == 120).await;
+    page.say(narrow()).await;
+    page.hears_that("size", |m| m["cols"] == 50).await;
+
+    // Back to the list: at once. A dark screen or a lost connection: after a moment.
+    page.say(json!({"type": "leave"})).await;
+    laptop.until_width(120, false);
+    for lost in [false, true] {
+        page.open(&tab).await;
+        page.say(narrow()).await;
+        page.hears_that("size", |m| m["cols"] == 50).await;
+        if lost {
+            drop(page);
+            page = laptop.back(&token).await;
+        } else {
+            page.say(json!({"type": "away"})).await;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(laptop.width(), (50, true), "still waiting");
+        laptop.until_width(120, false);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_that_comes_back_in_time_keeps_its_width() {
+    let mut laptop = Laptop::switched_on();
+    let tab = laptop.tab.clone();
+    let (mut page, token) = laptop.allowed().await;
+    page.open(&tab).await;
+    page.say(narrow()).await;
+    page.hears_that("size", |m| m["cols"] == 50).await;
+    drop(page);
+    let mut page = laptop.back(&token).await;
+    page.open(&tab).await;
+    page.say(narrow()).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert_eq!(laptop.width(), (50, true));
+}
+
+/// Nobody reads for a while, as on a bad connection. What arrives afterwards must end
+/// with the current screen, without everything in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_phone_gets_the_current_screen() {
+    let mut laptop = Laptop::switched_on();
+    let tab = laptop.tab.clone();
+    let (mut page, _) = laptop.allowed().await;
+    page.open(&tab).await;
+    let flood = "i=0; while [ $i -lt 60000 ]; do echo \"$i ----------------------------------------------------------------------------------------------------------------\"; i=$((i+1)); done; echo the-$((40+2))-end\r";
+    laptop.ask(json!({"write_input": {"tab_id": tab, "data": flood.as_bytes()}}));
+    std::thread::sleep(Duration::from_secs(5));
+    page.hears("picture").await;
+    page.screen.clear();
+    page.sees("the-42-end").await;
+    assert!(page.screen.len() < 2_000_000, "{}", page.screen.len());
+}
+
+/// The real program would keep the computer that runs the tests awake.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn stays_awake_while_agents_work() {
+    let mut laptop = Laptop::new();
+    let helper = laptop.dir.path().join("bin/systemd-inhibit");
+    let script = "#!/bin/sh\necho \"$@\" > \"$HOME/awake\"; cat; echo over > \"$HOME/awake\"\n";
+    std::fs::write(&helper, script).unwrap();
+    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let report = "printf '\\033]7501;state=working\\007'; sleep 60\r";
+    let tab = laptop.tab.clone();
+    laptop.ask(json!({"write_input": {"tab_id": tab, "data": report.as_bytes()}}));
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(!laptop.saved("awake").exists(), "switched off");
+
+    laptop.ask(json!({"set_phone": {"keep_awake": true}}));
+    laptop.until("awake", |p| p["awake"] == true);
+    let said = std::fs::read_to_string(laptop.saved("awake")).unwrap();
+    assert!(said.contains("handle-lid-switch"), "{said}");
+    // It ends with `tabmuxd`, even if that crashes.
+    laptop.daemon.kill().unwrap();
+    let end = Instant::now() + PATIENCE;
+    while std::fs::read_to_string(laptop.saved("awake")).unwrap() != "over\n" {
+        assert!(Instant::now() < end, "still awake");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}

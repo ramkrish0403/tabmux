@@ -8,12 +8,21 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tabmux_protocol::{
-    BrowserTab, DetectedAgent, ServerEvent, StateSnapshot, TabDto, TabKind, WorkspaceDto,
+    BrowserTab, DetectedAgent, PhoneState, ServerEvent, StateSnapshot, TabDto, TabKind, TermSize,
+    WorkspaceDto,
 };
 use tokio::sync::{broadcast, Notify};
 use uuid::Uuid;
 
 mod browser;
+mod phone;
+
+pub use phone::OpenedTab;
+
+const DEFAULT_SIZE: TermSize = TermSize {
+    cols: 120,
+    rows: 34,
+};
 
 struct TabEntry {
     id: String,
@@ -24,9 +33,31 @@ struct TabEntry {
     agent: Option<DetectedAgent>,
     browser: Option<BrowserTab>,
     pty: Option<PtySession>,
+    /// The size on this computer, whatever a phone does.
+    size_here: TermSize,
+    phones: phone::Phones,
 }
 
 impl TabEntry {
+    fn new(kind: TabKind, name: String, cwd: String) -> Self {
+        Self {
+            id: Uuid::new_v4().to_string(),
+            name,
+            cwd,
+            kind,
+            file_path: None,
+            agent: None,
+            browser: None,
+            pty: None,
+            size_here: DEFAULT_SIZE,
+            phones: Default::default(),
+        }
+    }
+
+    fn size(&self) -> TermSize {
+        self.phones.size().unwrap_or(self.size_here)
+    }
+
     fn dto(&self, exited_code: Option<i32>) -> TabDto {
         TabDto {
             id: self.id.clone(),
@@ -38,6 +69,9 @@ impl TabEntry {
             agent: self.agent.clone(),
             browser: self.browser.clone(),
             attention: self.pty.as_ref().and_then(|p| p.attention()),
+            working: self.pty.as_ref().is_some_and(|p| p.working()),
+            size: self.pty.as_ref().map(|_| self.size()),
+            on_phone: self.phones.size().is_some(),
         }
     }
 }
@@ -60,8 +94,10 @@ pub struct SessionManager {
     data_dir: PathBuf,
     workspace_counter: usize,
     tab_counter: usize,
-    last_cols: u16,
-    last_rows: u16,
+    /// The size new terminals start with.
+    last_size: TermSize,
+    focus: phone::Focus,
+    phone: PhoneState,
 }
 
 impl SessionManager {
@@ -80,8 +116,9 @@ impl SessionManager {
             data_dir,
             workspace_counter: 0,
             tab_counter: 0,
-            last_cols: 120,
-            last_rows: 34,
+            last_size: DEFAULT_SIZE,
+            focus: phone::Focus::Unknown,
+            phone: PhoneState::default(),
         };
 
         if let Err(e) = backup_before_browser_tabs(&mgr.data_dir) {
@@ -141,13 +178,8 @@ impl SessionManager {
                     }
                     tabs.push(TabEntry {
                         id: ptab.id,
-                        name: ptab.name,
-                        cwd: ptab.cwd,
-                        kind: ptab.kind,
-                        file_path: None,
-                        agent: None,
                         browser: ptab.browser,
-                        pty: None,
+                        ..TabEntry::new(ptab.kind, ptab.name, ptab.cwd)
                     });
                     continue;
                 }
@@ -160,13 +192,8 @@ impl SessionManager {
                             .unwrap_or_else(|| ptab.cwd.clone());
                         tabs.push(TabEntry {
                             id: ptab.id,
-                            name: ptab.name,
-                            cwd,
-                            kind: ptab.kind,
                             file_path: ptab.file_path,
-                            agent: None,
-                            browser: None,
-                            pty: None,
+                            ..TabEntry::new(ptab.kind, ptab.name, cwd)
                         });
                     }
                     continue;
@@ -200,8 +227,7 @@ impl SessionManager {
                 match PtySession::spawn(
                     ptab.id.clone(),
                     &cwd,
-                    self.last_cols,
-                    self.last_rows,
+                    self.last_size,
                     Some(&ptab.scrollback),
                     notice.as_deref(),
                     resume_cmd.clone(),
@@ -215,13 +241,9 @@ impl SessionManager {
                         });
                         tabs.push(TabEntry {
                             id: ptab.id,
-                            name: ptab.name,
-                            cwd,
-                            kind: TabKind::Terminal,
-                            file_path: None,
                             agent,
-                            browser: None,
                             pty: Some(pty),
+                            ..TabEntry::new(TabKind::Terminal, ptab.name, cwd)
                         });
                     }
                     Err(e) => {
@@ -275,11 +297,12 @@ impl SessionManager {
 
     pub fn snapshot(&mut self) -> StateSnapshot {
         self.refresh_metadata(false);
-        self.mark_viewed_tab_seen();
+        self.mark_viewed_tabs_seen();
         StateSnapshot {
             supports_workspace_folders: true,
             supports_session_binding: true,
             supports_browser_tabs: true,
+            phone: Some(self.phone.clone()),
             active_workspace_id: self.active_workspace_id.clone(),
             workspaces: self
                 .workspaces
@@ -313,17 +336,18 @@ impl SessionManager {
         Arc::clone(&self.attention_changed)
     }
 
-    fn mark_viewed_tab_seen(&self) {
-        let ws = self
-            .workspaces
-            .iter()
-            .find(|ws| Some(&ws.id) == self.active_workspace_id.as_ref());
-        let tab = ws.and_then(|ws| {
-            let mut tabs = ws.tabs.iter();
-            tabs.find(|t| Some(&t.id) == ws.active_tab_id.as_ref())
-        });
-        if let Some(pty) = tab.and_then(|t| t.pty.as_ref()) {
-            pty.mark_seen();
+    /// Results count as seen in tabs that a phone shows, and in the selected tab
+    /// while its window has the focus.
+    fn mark_viewed_tabs_seen(&self) {
+        for ws in &self.workspaces {
+            let selected = self.focus != phone::Focus::Off
+                && Some(&ws.id) == self.active_workspace_id.as_ref();
+            for tab in &ws.tabs {
+                let here = selected && Some(&tab.id) == ws.active_tab_id.as_ref();
+                if let Some(pty) = tab.pty.as_ref().filter(|_| here || tab.phones.any()) {
+                    pty.mark_seen();
+                }
+            }
         }
     }
 
@@ -352,48 +376,27 @@ impl SessionManager {
         let ws_id = Uuid::new_v4().to_string();
 
         self.tab_counter += 1;
-        let tab_id = Uuid::new_v4().to_string();
         let (resolved_cwd, notice) = Self::resolve_cwd_with_notice(cwd.as_deref());
-        let pty = PtySession::spawn(
-            tab_id.clone(),
-            &resolved_cwd,
-            self.last_cols,
-            self.last_rows,
+        let mut tab = TabEntry::new(TabKind::Terminal, "shell".into(), resolved_cwd);
+        tab.size_here = self.last_size;
+        tab.pty = Some(PtySession::spawn(
+            tab.id.clone(),
+            &tab.cwd,
+            self.last_size,
             None,
             notice.as_deref(),
             None,
             self.events.clone(),
             Arc::clone(&self.attention_changed),
-        )?;
-
-        let tab = TabEntry {
-            id: tab_id.clone(),
-            name: "shell".into(),
-            cwd: resolved_cwd.clone(),
-            kind: TabKind::Terminal,
-            file_path: None,
-            agent: None,
-            browser: None,
-            pty: Some(pty),
-        };
+        )?);
 
         let dto = WorkspaceDto {
             id: ws_id.clone(),
             name: ws_name.clone(),
             folder: cwd.clone(),
             browser_profile_id: None,
-            active_tab_id: Some(tab_id.clone()),
-            tabs: vec![TabDto {
-                id: tab_id.clone(),
-                name: tab.name.clone(),
-                cwd: resolved_cwd,
-                kind: TabKind::Terminal,
-                file_path: None,
-                exited_code: None,
-                agent: None,
-                browser: None,
-                attention: None,
-            }],
+            active_tab_id: Some(tab.id.clone()),
+            tabs: vec![tab.dto(None)],
         };
 
         self.workspaces.push(WorkspaceEntry {
@@ -401,7 +404,7 @@ impl SessionManager {
             name: ws_name,
             folder: cwd,
             browser_profile_id: None,
-            active_tab_id: Some(tab_id),
+            active_tab_id: Some(tab.id.clone()),
             tabs: vec![tab],
         });
         self.active_workspace_id = Some(ws_id);
@@ -509,44 +512,23 @@ impl SessionManager {
                     .find(|name| ws.tabs.iter().all(|t| t.name != *name))
                     .unwrap()
             });
-        let tab_id = Uuid::new_v4().to_string();
-
-        let pty = PtySession::spawn(
-            tab_id.clone(),
-            &resolved_cwd,
-            self.last_cols,
-            self.last_rows,
+        let mut tab = TabEntry::new(TabKind::Terminal, tab_name, resolved_cwd);
+        tab.size_here = self.last_size;
+        tab.pty = Some(PtySession::spawn(
+            tab.id.clone(),
+            &tab.cwd,
+            self.last_size,
             None,
             notice.as_deref(),
             None,
             self.events.clone(),
             Arc::clone(&self.attention_changed),
-        )?;
-
-        let dto = TabDto {
-            id: tab_id.clone(),
-            name: tab_name.clone(),
-            cwd: resolved_cwd.clone(),
-            kind: TabKind::Terminal,
-            file_path: None,
-            exited_code: None,
-            agent: None,
-            browser: None,
-            attention: None,
-        };
+        )?);
+        let dto = tab.dto(None);
 
         let ws = &mut self.workspaces[ws_idx];
-        ws.tabs.push(TabEntry {
-            id: tab_id.clone(),
-            name: tab_name,
-            cwd: resolved_cwd,
-            kind: TabKind::Terminal,
-            file_path: None,
-            agent: None,
-            browser: None,
-            pty: Some(pty),
-        });
-        ws.active_tab_id = Some(tab_id);
+        ws.active_tab_id = Some(tab.id.clone());
+        ws.tabs.push(tab);
         self.active_workspace_id = Some(workspace_id.to_string());
         self.emit_state();
         Ok(dto)
@@ -619,18 +601,9 @@ impl SessionManager {
             .unwrap_or_else(Self::default_home_dir);
 
         self.tab_counter += 1;
-        let tab_id = Uuid::new_v4().to_string();
-        let dto = TabDto {
-            id: tab_id.clone(),
-            name: tab_name.clone(),
-            cwd: cwd.clone(),
-            kind,
-            file_path: Some(file_path.clone()),
-            exited_code: None,
-            agent: None,
-            browser: None,
-            attention: None,
-        };
+        let mut tab = TabEntry::new(kind, tab_name, cwd);
+        tab.file_path = Some(file_path);
+        let dto = tab.dto(None);
 
         let ws = &mut self.workspaces[ws_idx];
         let ws_id = ws.id.clone();
@@ -642,20 +615,8 @@ impl SessionManager {
             .map(|idx| (idx + 1).min(ws.tabs.len()))
             .unwrap_or(ws.tabs.len());
 
-        ws.tabs.insert(
-            insert_idx,
-            TabEntry {
-                id: tab_id.clone(),
-                name: tab_name,
-                cwd,
-                kind,
-                file_path: Some(file_path),
-                agent: None,
-                browser: None,
-                pty: None,
-            },
-        );
-        ws.active_tab_id = Some(tab_id);
+        ws.active_tab_id = Some(tab.id.clone());
+        ws.tabs.insert(insert_idx, tab);
         self.active_workspace_id = Some(ws_id.clone());
         self.emit_state();
         Ok((ws_id, dto))
@@ -773,8 +734,6 @@ impl SessionManager {
     pub fn restart_tab(&mut self, tab_id: &str) -> Result<(), String> {
         let events = self.events.clone();
         let attention_changed = Arc::clone(&self.attention_changed);
-        let cols = self.last_cols;
-        let rows = self.last_rows;
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
@@ -788,8 +747,7 @@ impl SessionManager {
         tab.pty = Some(PtySession::spawn(
             tab.id.clone(),
             &cwd,
-            cols,
-            rows,
+            tab.size(),
             None,
             notice.as_deref(),
             None,
@@ -812,16 +770,25 @@ impl SessionManager {
         }
     }
 
+    /// The terminal changed its size on this computer.
     pub fn resize_tab(&mut self, tab_id: &str, cols: u16, rows: u16) -> Result<(), String> {
-        self.last_cols = cols.max(10);
-        self.last_rows = rows.max(4);
+        let size = TermSize {
+            cols: cols.max(10),
+            rows: rows.max(4),
+        };
+        self.last_size = size;
         let tab = self
             .find_tab_mut(tab_id)
             .ok_or_else(|| format!("tab not found: {tab_id}"))?;
-        match &mut tab.pty {
-            Some(pty) => pty.resize(cols, rows),
-            None => Ok(()),
+        tab.size_here = size;
+        if tab.phones.size().is_some() {
+            return Ok(());
         }
+        let watched = tab.phones.any();
+        if watched {
+            self.emit_state();
+        }
+        self.apply_size(tab_id)
     }
 
     pub fn attach_tab(&mut self, tab_id: &str) -> Result<Vec<u8>, String> {

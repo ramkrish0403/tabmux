@@ -53,6 +53,7 @@ pub struct Fed {
     /// How many times the program asked for `REPLY`.
     pub asked: usize,
     pub attention_changed: bool,
+    pub working_changed: bool,
 }
 
 /// The reports of the programs in one terminal. A program can report for its helpers
@@ -69,6 +70,7 @@ pub struct StatusTracker {
 impl StatusTracker {
     pub fn feed(&mut self, bytes: &[u8], now_ms: u64) -> Fed {
         let before = self.attention();
+        let was_working = self.working();
         let mut asked = 0;
         let mut at = 0;
         while let Some(&byte) = bytes.get(at) {
@@ -126,6 +128,7 @@ impl StatusTracker {
         Fed {
             asked,
             attention_changed: self.attention() != before,
+            working_changed: self.working() != was_working,
         }
     }
 
@@ -187,10 +190,7 @@ impl StatusTracker {
             })
         };
         // A finished helper is no news while its agent still works.
-        let busy = own.map_or_else(
-            || self.records.values().any(|r| r.state == State::Working),
-            |r| r.state == State::Working,
-        );
+        let busy = self.working();
         let record = pick(&[State::Blocked]).or_else(|| {
             (!busy)
                 .then(|| pick(&[State::Done, State::Error]))
@@ -201,6 +201,16 @@ impl StatusTracker {
             message: record.message.clone(),
             since_ms: record.since_ms,
         })
+    }
+
+    /// Whether the agent, or a helper without one, is at work and waits for nobody.
+    pub fn working(&self) -> bool {
+        let at_work = |r: &Record| r.state == State::Working;
+        let busy = self
+            .records
+            .get("")
+            .map_or_else(|| self.records.values().any(at_work), at_work);
+        busy && self.records.values().all(|r| r.state != State::Blocked)
     }
 
     /// The user looked at the tab. Requests stay until the program takes them back.

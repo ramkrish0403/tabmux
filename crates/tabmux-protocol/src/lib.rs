@@ -72,7 +72,13 @@ pub struct Attention {
     pub since_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabDto {
     pub id: String,
     pub name: String,
@@ -89,6 +95,15 @@ pub struct TabDto {
     pub browser: Option<BrowserTab>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
+    /// A program in the tab reported that it is working.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working: bool,
+    /// Missing for tabs without a terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<TermSize>,
+    /// A phone decides the size at the moment.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub on_phone: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,9 +127,43 @@ pub struct StateSnapshot {
     pub supports_session_binding: bool,
     #[serde(default)]
     pub supports_browser_tabs: bool,
+    /// Missing from a daemon that cannot serve the phone page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<PhoneState>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_workspace_id: Option<String>,
     pub workspaces: Vec<WorkspaceDto>,
+}
+
+/// The phone page as the interface shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneState {
+    pub enabled: bool,
+    pub keep_awake: bool,
+    /// This computer is being kept awake right now.
+    pub awake: bool,
+    /// Where the page can be opened, the best address first. Empty while it cannot.
+    pub addresses: Vec<String>,
+    /// Why it cannot be opened although it is switched on.
+    pub problem: Option<String>,
+    pub devices: Vec<PhoneDevice>,
+    pub requests: Vec<PhoneRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneDevice {
+    pub id: String,
+    pub name: String,
+    pub connected: bool,
+}
+
+/// A device that waits to be allowed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhoneRequest {
+    pub id: String,
+    pub name: String,
+    /// The number the device shows too.
+    pub code: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,6 +268,27 @@ pub enum ClientRequest {
         tab_id: String,
         cols: u16,
         rows: u16,
+    },
+    /// Gives a terminal its size on this computer back.
+    UseTabHere {
+        tab_id: String,
+    },
+    /// Results in the selected tab count as seen only while the window has the focus.
+    SetWindowFocus {
+        focused: bool,
+    },
+    SetPhone {
+        #[serde(default)]
+        enabled: Option<bool>,
+        #[serde(default)]
+        keep_awake: Option<bool>,
+    },
+    AnswerPhone {
+        request_id: String,
+        allow: bool,
+    },
+    ForgetPhone {
+        device_id: String,
     },
     SaveSession,
     Shutdown,
@@ -435,5 +505,6 @@ mod tests {
         assert_eq!(state.workspaces[0].browser_profile_id, None);
         assert_eq!(state.workspaces[0].tabs[0].browser, None);
         assert_eq!(state.workspaces[0].tabs[0].attention, None);
+        assert_eq!(state.phone, None);
     }
 }

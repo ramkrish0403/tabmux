@@ -1,4 +1,5 @@
 use crate::manager::SessionManager;
+use crate::phone::{Phone, Tailscale};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tabmux_protocol::{
@@ -39,20 +40,21 @@ pub async fn run_daemon(
 
     let (events_tx, _) = broadcast::channel::<ServerEvent>(1024);
     let manager = Arc::new(Mutex::new(SessionManager::new(
-        data_dir,
+        data_dir.clone(),
         config_dir,
         events_tx.clone(),
     )));
     let autosave_secs = manager.lock().await.autosave_interval_secs();
     let shutdown_notify = Arc::new(Notify::new());
+    let phone = Phone::start(Arc::clone(&manager), data_dir, Tailscale::find());
+    let mut windows = 0;
 
     // Periodic autosave task for crash/reboot resilience
     {
         let mgr = Arc::clone(&manager);
         let notify = Arc::clone(&shutdown_notify);
         tokio::spawn(async move {
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(autosave_secs));
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(autosave_secs));
             interval.tick().await;
             loop {
                 tokio::select! {
@@ -96,8 +98,13 @@ pub async fn run_daemon(
                         let mgr = Arc::clone(&manager);
                         let tx = events_tx.clone();
                         let notify = Arc::clone(&shutdown_notify);
+                        let phone = Arc::clone(&phone);
+                        windows += 1;
+                        let window = windows;
                         tokio::spawn(async move {
-                            handle_client(stream, mgr, tx, notify).await;
+                            handle_client(stream, window, Arc::clone(&mgr), phone, tx, notify).await;
+                            // Nobody looks at a window that is gone.
+                            mgr.lock().await.close_window(window);
                         });
                     }
                     Err(e) => {
@@ -115,13 +122,22 @@ pub async fn run_daemon(
     Ok(())
 }
 
+fn done(result: Result<(), String>) -> ResponsePayload {
+    match result {
+        Ok(()) => ResponsePayload::Ok,
+        Err(message) => ResponsePayload::Error { message },
+    }
+}
+
 fn cleanup_socket(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
 async fn handle_client(
     stream: UnixStream,
+    window: u64,
     manager: Arc<Mutex<SessionManager>>,
+    phone: Arc<Phone>,
     events_tx: broadcast::Sender<ServerEvent>,
     shutdown_notify: Arc<Notify>,
 ) {
@@ -177,182 +193,215 @@ async fn handle_client(
     // Request reader loop
     while let Ok(Some(envelope)) = read_frame::<_, RequestEnvelope>(&mut reader).await {
         let mut trigger_shutdown = false;
-        let payload = {
-            let mut mgr = manager.lock().await;
-            match envelope.request {
-                ClientRequest::Ping => ResponsePayload::Pong,
-                ClientRequest::GetState => ResponsePayload::State {
-                    state: mgr.snapshot(),
-                },
-                ClientRequest::AttachTab { tab_id } => match mgr.attach_tab(&tab_id) {
-                    Ok(data) => ResponsePayload::TabSnapshot { tab_id, data },
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::CreateWorkspace { name, cwd } => {
-                    match mgr.create_workspace(name, cwd) {
-                        Ok(workspace) => {
+        let payload = match envelope.request {
+            ClientRequest::SetPhone {
+                enabled,
+                keep_awake,
+            } => done(phone.set(enabled, keep_awake).await),
+            ClientRequest::AnswerPhone { request_id, allow } => {
+                done(phone.answer(&request_id, allow).await)
+            }
+            ClientRequest::ForgetPhone { device_id } => done(phone.forget(&device_id).await),
+            request => {
+                let mut mgr = manager.lock().await;
+                match request {
+                    ClientRequest::Ping => ResponsePayload::Pong,
+                    ClientRequest::GetState => ResponsePayload::State {
+                        state: mgr.snapshot(),
+                    },
+                    ClientRequest::AttachTab { tab_id } => match mgr.attach_tab(&tab_id) {
+                        Ok(data) => ResponsePayload::TabSnapshot { tab_id, data },
+                        Err(message) => ResponsePayload::Error { message },
+                    },
+                    ClientRequest::CreateWorkspace { name, cwd } => {
+                        match mgr.create_workspace(name, cwd) {
+                            Ok(workspace) => {
+                                let _ = mgr.save_session();
+                                ResponsePayload::WorkspaceCreated { workspace }
+                            }
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::SetWorkspaceFolder {
+                        workspace_id,
+                        folder,
+                    } => {
+                        match mgr
+                            .set_workspace_folder(&workspace_id, folder)
+                            .and_then(|_| mgr.save_session())
+                        {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::RenameWorkspace { workspace_id, name } => {
+                        match mgr.rename_workspace(&workspace_id, name) {
+                            Ok(()) => {
+                                let _ = mgr.save_session();
+                                ResponsePayload::Ok
+                            }
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::CloseWorkspace { workspace_id } => {
+                        match mgr.close_workspace(&workspace_id) {
+                            Ok(()) => {
+                                let _ = mgr.save_session();
+                                ResponsePayload::Ok
+                            }
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::SelectWorkspace { workspace_id } => {
+                        match mgr.select_workspace(&workspace_id) {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::CreateTab {
+                        workspace_id,
+                        name,
+                        cwd,
+                    } => match mgr.create_tab(&workspace_id, name, cwd) {
+                        Ok(tab) => {
                             let _ = mgr.save_session();
-                            ResponsePayload::WorkspaceCreated { workspace }
+                            ResponsePayload::TabCreated { workspace_id, tab }
                         }
                         Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::SetWorkspaceFolder {
-                    workspace_id,
-                    folder,
-                } => {
-                    match mgr
-                        .set_workspace_folder(&workspace_id, folder)
-                        .and_then(|_| mgr.save_session())
-                    {
-                        Ok(()) => ResponsePayload::Ok,
+                    },
+                    ClientRequest::OpenPreviewTab {
+                        workspace_id,
+                        source_tab_id,
+                        file_path,
+                        kind,
+                        name,
+                    } => match mgr.open_preview_tab(
+                        workspace_id,
+                        source_tab_id,
+                        file_path,
+                        kind,
+                        name,
+                    ) {
+                        Ok((workspace_id, tab)) => {
+                            let _ = mgr.save_session();
+                            ResponsePayload::TabCreated { workspace_id, tab }
+                        }
                         Err(message) => ResponsePayload::Error { message },
+                    },
+                    ClientRequest::OpenBrowserTab {
+                        workspace_id,
+                        source_tab_id,
+                        url,
+                        profile_id,
+                        reuse,
+                    } => match mgr.open_browser_tab(
+                        workspace_id,
+                        source_tab_id,
+                        url,
+                        profile_id,
+                        reuse,
+                    ) {
+                        Ok((workspace_id, tab)) => {
+                            let _ = mgr.save_session();
+                            ResponsePayload::TabCreated { workspace_id, tab }
+                        }
+                        Err(message) => ResponsePayload::Error { message },
+                    },
+                    // Pages can update often, so these are saved with the next autosave or quit.
+                    ClientRequest::UpdateBrowserTab { tab_id, url, title } => {
+                        match mgr.update_browser_tab(&tab_id, url, title) {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
                     }
-                }
-                ClientRequest::RenameWorkspace { workspace_id, name } => {
-                    match mgr.rename_workspace(&workspace_id, name) {
+                    ClientRequest::SetWorkspaceBrowserProfile {
+                        workspace_id,
+                        profile_id,
+                    } => match mgr.set_workspace_browser_profile(&workspace_id, profile_id) {
                         Ok(()) => {
                             let _ = mgr.save_session();
                             ResponsePayload::Ok
                         }
                         Err(message) => ResponsePayload::Error { message },
+                    },
+                    ClientRequest::ReportSession {
+                        tab_id,
+                        tool,
+                        session_id,
+                    } => {
+                        let result = peer_pid
+                            .ok_or_else(|| "Missing hook process ID".to_string())
+                            .and_then(|pid| mgr.report_session(&tab_id, &session_id, &tool, pid));
+                        match result {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
                     }
-                }
-                ClientRequest::CloseWorkspace { workspace_id } => {
-                    match mgr.close_workspace(&workspace_id) {
+                    ClientRequest::BindSession { tab_id, session_id } => {
+                        match mgr.bind_session(&tab_id, &session_id) {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::RenameTab { tab_id, name } => {
+                        match mgr.rename_tab(&tab_id, name) {
+                            Ok(()) => {
+                                let _ = mgr.save_session();
+                                ResponsePayload::Ok
+                            }
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::CloseTab { tab_id } => match mgr.close_tab(&tab_id) {
                         Ok(()) => {
                             let _ = mgr.save_session();
                             ResponsePayload::Ok
                         }
                         Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::SelectWorkspace { workspace_id } => {
-                    match mgr.select_workspace(&workspace_id) {
+                    },
+                    ClientRequest::SelectTab {
+                        workspace_id,
+                        tab_id,
+                    } => match mgr.select_tab(&workspace_id, &tab_id) {
                         Ok(()) => ResponsePayload::Ok,
                         Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::CreateTab {
-                    workspace_id,
-                    name,
-                    cwd,
-                } => match mgr.create_tab(&workspace_id, name, cwd) {
-                    Ok(tab) => {
-                        let _ = mgr.save_session();
-                        ResponsePayload::TabCreated { workspace_id, tab }
-                    }
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::OpenPreviewTab {
-                    workspace_id,
-                    source_tab_id,
-                    file_path,
-                    kind,
-                    name,
-                } => match mgr.open_preview_tab(workspace_id, source_tab_id, file_path, kind, name)
-                {
-                    Ok((workspace_id, tab)) => {
-                        let _ = mgr.save_session();
-                        ResponsePayload::TabCreated { workspace_id, tab }
-                    }
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::OpenBrowserTab {
-                    workspace_id,
-                    source_tab_id,
-                    url,
-                    profile_id,
-                    reuse,
-                } => match mgr.open_browser_tab(workspace_id, source_tab_id, url, profile_id, reuse)
-                {
-                    Ok((workspace_id, tab)) => {
-                        let _ = mgr.save_session();
-                        ResponsePayload::TabCreated { workspace_id, tab }
-                    }
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                // Pages can update often, so these are saved with the next autosave or quit.
-                ClientRequest::UpdateBrowserTab { tab_id, url, title } => {
-                    match mgr.update_browser_tab(&tab_id, url, title) {
+                    },
+                    ClientRequest::RestartTab { tab_id } => match mgr.restart_tab(&tab_id) {
                         Ok(()) => ResponsePayload::Ok,
                         Err(message) => ResponsePayload::Error { message },
+                    },
+                    ClientRequest::WriteInput { tab_id, data } => {
+                        match mgr.write_input(&tab_id, &data) {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
                     }
-                }
-                ClientRequest::SetWorkspaceBrowserProfile {
-                    workspace_id,
-                    profile_id,
-                } => match mgr.set_workspace_browser_profile(&workspace_id, profile_id) {
-                    Ok(()) => {
-                        let _ = mgr.save_session();
+                    ClientRequest::ResizeTab { tab_id, cols, rows } => {
+                        match mgr.resize_tab(&tab_id, cols, rows) {
+                            Ok(()) => ResponsePayload::Ok,
+                            Err(message) => ResponsePayload::Error { message },
+                        }
+                    }
+                    ClientRequest::UseTabHere { tab_id } => match mgr.use_tab_here(&tab_id) {
+                        Ok(()) => ResponsePayload::Ok,
+                        Err(message) => ResponsePayload::Error { message },
+                    },
+                    ClientRequest::SetWindowFocus { focused } => {
+                        mgr.set_window_focus(window, focused);
                         ResponsePayload::Ok
                     }
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::ReportSession {
-                    tab_id,
-                    tool,
-                    session_id,
-                } => {
-                    let result = peer_pid
-                        .ok_or_else(|| "Missing hook process ID".to_string())
-                        .and_then(|pid| mgr.report_session(&tab_id, &session_id, &tool, pid));
-                    match result {
+                    ClientRequest::SetPhone { .. }
+                    | ClientRequest::AnswerPhone { .. }
+                    | ClientRequest::ForgetPhone { .. } => unreachable!("answered above"),
+                    ClientRequest::SaveSession => match mgr.save_session() {
                         Ok(()) => ResponsePayload::Ok,
                         Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::BindSession { tab_id, session_id } => {
-                    match mgr.bind_session(&tab_id, &session_id) {
-                        Ok(()) => ResponsePayload::Ok,
-                        Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::RenameTab { tab_id, name } => match mgr.rename_tab(&tab_id, name) {
-                    Ok(()) => {
-                        let _ = mgr.save_session();
+                    },
+                    ClientRequest::Shutdown => {
+                        mgr.shutdown_all();
+                        trigger_shutdown = true;
                         ResponsePayload::Ok
                     }
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::CloseTab { tab_id } => match mgr.close_tab(&tab_id) {
-                    Ok(()) => {
-                        let _ = mgr.save_session();
-                        ResponsePayload::Ok
-                    }
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::SelectTab {
-                    workspace_id,
-                    tab_id,
-                } => match mgr.select_tab(&workspace_id, &tab_id) {
-                    Ok(()) => ResponsePayload::Ok,
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::RestartTab { tab_id } => match mgr.restart_tab(&tab_id) {
-                    Ok(()) => ResponsePayload::Ok,
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::WriteInput { tab_id, data } => {
-                    match mgr.write_input(&tab_id, &data) {
-                        Ok(()) => ResponsePayload::Ok,
-                        Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::ResizeTab { tab_id, cols, rows } => {
-                    match mgr.resize_tab(&tab_id, cols, rows) {
-                        Ok(()) => ResponsePayload::Ok,
-                        Err(message) => ResponsePayload::Error { message },
-                    }
-                }
-                ClientRequest::SaveSession => match mgr.save_session() {
-                    Ok(()) => ResponsePayload::Ok,
-                    Err(message) => ResponsePayload::Error { message },
-                },
-                ClientRequest::Shutdown => {
-                    mgr.shutdown_all();
-                    trigger_shutdown = true;
-                    ResponsePayload::Ok
                 }
             }
         };

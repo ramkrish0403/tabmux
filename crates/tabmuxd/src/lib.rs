@@ -1,6 +1,8 @@
 pub mod config;
+pub mod history;
 pub mod manager;
 pub mod persistence;
+pub mod phone;
 pub mod process;
 pub mod pty;
 pub mod server;

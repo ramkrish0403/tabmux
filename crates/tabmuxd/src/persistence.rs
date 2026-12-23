@@ -47,14 +47,17 @@ pub fn session_file_path(data_dir: &Path) -> PathBuf {
 }
 
 pub fn save_session_atomic(data_dir: &Path, session: &PersistedSession) -> std::io::Result<()> {
+    save_private(data_dir, "session.json", session)
+}
+
+/// Replaces a file in one step. Only the user can read it.
+pub fn save_private(data_dir: &Path, name: &str, content: &impl Serialize) -> std::io::Result<()> {
     std::fs::create_dir_all(data_dir)?;
-    let target = session_file_path(data_dir);
-    let tmp = data_dir.join("session.json.tmp");
-    let json = serde_json::to_vec_pretty(session)
+    let tmp = data_dir.join(format!("{name}.tmp"));
+    let json = serde_json::to_vec_pretty(content)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     write_private(&tmp, &json)?;
-    std::fs::rename(&tmp, &target)?;
-    Ok(())
+    std::fs::rename(&tmp, data_dir.join(name))
 }
 
 /// Writes a file only the user can read, also when it already exists.
