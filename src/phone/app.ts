@@ -10,6 +10,7 @@ import type { FromLaptop, ListedFile, PhoneTab, PhoneWorkspace, SharedFile } fro
 import { FileNames } from "./names";
 import { NewTab } from "./newTab";
 import { newId } from "./outbox";
+import { Rename } from "./rename";
 import { Screen } from "./screen";
 import { swipedTo } from "./swipe";
 
@@ -74,7 +75,10 @@ export class PhoneApp {
   /** Opens below the bar at the top: other tabs, or what is rarely needed. */
   private readonly menu = h("div", { class: "menu scroll" });
   private readonly shade = h("div", { class: "shade" });
-  private menuShows: "tabs" | "more" | "close" | null = null;
+  private menuShows: "tabs" | "more" | "close" | "rename" | null = null;
+  private readonly renaming = new Rename();
+  /** The last request for another name. */
+  private renameId = "";
   private menuSince = 0;
   /** This page asked to close the open tab. After a lost connection only the list
    * tells whether that arrived. */
@@ -224,7 +228,8 @@ export class PhoneApp {
         laptop.outbox.answered(message);
         return;
       case "failed":
-        if (!this.newTab.answered(laptop, message)) laptop.outbox.answered(message);
+        if (message.id === this.renameId) this.say(message.reason);
+        else if (!this.newTab.answered(laptop, message)) laptop.outbox.answered(message);
         return;
     }
     // The rest is about the terminal on the screen.
@@ -490,6 +495,20 @@ export class PhoneApp {
     this.draw();
   }
 
+  private rename(what: "tab" | "workspace"): void {
+    const { laptop, tab, ws } = this.place()!;
+    const [name, target] = what === "tab" ? [tab.name, { tab_id: tab.id }] : [ws.name, { workspace_id: ws.id }];
+    this.renaming.open(what, name, (next) => {
+      const id = newId();
+      // The list tells the new name. If the connection breaks now, it tells whether that arrived.
+      if (next !== null && !laptop.link.send({ type: "rename", id, name: next, ...target })) return;
+      this.renameId = id;
+      this.openMenu(null);
+    });
+    this.openMenu("rename");
+    this.renaming.focus();
+  }
+
   private seeIfClosed(): void {
     if (this.closing !== "asked" && this.closing !== "unsure") return;
     if (!this.place()) {
@@ -552,6 +571,7 @@ export class PhoneApp {
       this.newTab.settle();
       return;
     }
+    if (this.menuShows === "rename") return;
     const before = this.screen.fits();
     this.screen.layOut(document.activeElement === this.box);
     const after = this.screen.fits();
@@ -953,9 +973,16 @@ export class PhoneApp {
     if (!place) this.menuShows = null;
     this.menu.hidden = this.shade.hidden = this.menuShows === null;
     this.title.setAttribute("aria-expanded", String(this.menuShows === "tabs"));
-    this.more.setAttribute("aria-expanded", String(this.menuShows === "more" || this.menuShows === "close"));
+    this.more.setAttribute("aria-expanded", String(this.menuShows !== null && this.menuShows !== "tabs"));
     if (!place || !this.menuShows) {
       delete this.menu.dataset.shows;
+      return;
+    }
+    if (this.menuShows === "rename") {
+      this.renaming.connected(place.laptop.isOpen);
+      // Drawing it again would close the keyboard.
+      if (this.menu.dataset.shows !== "rename") this.menu.replaceChildren(this.renaming.element);
+      this.menu.dataset.shows = "rename";
       return;
     }
     const laptops = this.laptops.all.map((l) => [l.name, l.isOpen, l.workspaces]);
@@ -965,7 +992,7 @@ export class PhoneApp {
     const { scrollTop } = this.menu;
     this.menu.replaceChildren(
       ...(this.menuShows === "tabs" ? this.allTabs()
-        : this.menuShows === "more" ? this.rareActions(place.tab)
+        : this.menuShows === "more" ? this.rareActions(place)
           : [this.closeQuestion(place)]),
     );
     this.menu.scrollTop = scrollTop;
@@ -1005,7 +1032,7 @@ export class PhoneApp {
     return [h("h2", {}, "Files ", h("small", {}, "newest first")), h("div", { class: "tabs" }, ...rows)];
   }
 
-  private rareActions(tab: PhoneTab): HTMLElement[] {
+  private rareActions({ laptop, tab, ws }: Place): HTMLElement[] {
     const action = (name: string, about: string, run: () => void) => {
       const button = h("button", { class: "action" }, h("b", {}, name), about && h("span", {}, about));
       button.addEventListener("click", () => {
@@ -1021,6 +1048,11 @@ export class PhoneApp {
       return [action(name!, about!, () => this.view.toggleSource()), terminal];
     }
     const actions = [action("Jump to the top", "", () => this.screen.jump("top"))];
+    // Versions that show files know this too.
+    if (laptop.showsFiles) {
+      actions.push(action("Rename tab", tab.name, () => this.rename("tab")));
+      actions.push(action("Rename workspace", ws.name, () => this.rename("workspace")));
+    }
     if (tab.agent === "claude") {
       const about = "Shows Claude’s list of chats. This one keeps running, and Enter opens it again.";
       actions.push(action("Move to the background", about, () => this.press(this.screen.arrow("D"))));
