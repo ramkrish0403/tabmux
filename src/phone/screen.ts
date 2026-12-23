@@ -1,8 +1,9 @@
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
-import { BottomKeeper, jumpKeys } from "../terminalScroll";
+import { BottomKeeper, jumpKeys, type JumpTarget } from "../terminalScroll";
 import { THEME } from "../terminalTheme";
+import { isSideways } from "./swipe";
 import { Follower } from "./movement";
 
 export interface Size {
@@ -15,6 +16,8 @@ interface ScreenHooks {
   onKeys: (keys: string) => void;
   /** Tapped, but not on a link. */
   onTap: () => void;
+  /** A finger moves to the side, by this many pixels so far and this fast. */
+  onSwipe: (moved: number, speed: number, done: boolean) => void;
   /** Something about the view changed: its size, or how far it is scrolled. */
   onChanged: () => void;
 }
@@ -124,13 +127,15 @@ export class Screen {
     return type === "alternate" ? !this.scrolledInside : viewportY >= baseY;
   }
 
-  public toBottom(): void {
+  public jump(to: JumpTarget): void {
     if (!this.shown) return;
-    const { term } = this.shown;
+    const { term, keeper } = this.shown;
     this.momentum = 0;
-    if (term.buffer.active.type === "alternate") this.hooks.onKeys(jumpKeys("bottom", term.modes));
+    keeper.userActed(performance.now());
+    if (term.buffer.active.type === "alternate") this.hooks.onKeys(jumpKeys(to, term.modes));
+    else if (to === "top") term.scrollToTop();
     else term.scrollToBottom();
-    this.scrolledInside = false;
+    this.scrolledInside = to === "top";
     this.hooks.onChanged();
   }
 
@@ -225,39 +230,52 @@ export class Screen {
 
   private bindTouches(layer: HTMLElement): void {
     let start: { x: number; y: number; at: number } | null = null;
-    let last = { y: 0, at: 0 };
+    let last = { along: 0, at: 0 };
     let speed = 0;
-    let dragging = false;
+    let dragging: "up or down" | "sideways" | null = null;
+    const along = (ev: PointerEvent) => (dragging === "sideways" ? ev.clientX : ev.clientY);
     layer.addEventListener("pointerdown", (ev) => {
       if (!ev.isPrimary) return;
       this.momentum = 0;
       start = { x: ev.clientX, y: ev.clientY, at: ev.timeStamp };
-      last = { y: ev.clientY, at: ev.timeStamp };
       speed = 0;
-      dragging = false;
+      dragging = null;
       layer.setPointerCapture(ev.pointerId);
     });
     layer.addEventListener("pointermove", (ev) => {
       if (!start || !ev.isPrimary) return;
-      dragging ||= Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > TAP_DISTANCE;
-      if (!dragging) return;
-      const moved = ev.clientY - last.y;
+      if (!dragging) {
+        const x = ev.clientX - start.x;
+        const y = ev.clientY - start.y;
+        if (Math.hypot(x, y) <= TAP_DISTANCE) return;
+        dragging = isSideways(x, y) ? "sideways" : "up or down";
+        last = { along: dragging === "sideways" ? start.x : start.y, at: start.at };
+      }
+      const moved = along(ev) - last.along;
       const took = Math.max(1, ev.timeStamp - last.at);
       speed = speed * 0.6 + (moved / took) * 0.4;
-      last = { y: ev.clientY, at: ev.timeStamp };
-      this.drag(moved);
+      last = { along: along(ev), at: ev.timeStamp };
+      if (dragging === "sideways") this.hooks.onSwipe(ev.clientX - start.x, speed, false);
+      else this.drag(moved);
     });
     layer.addEventListener("pointerup", (ev) => {
       if (!start || !ev.isPrimary) return;
       const quick = ev.timeStamp - start.at < TAP_MS;
+      const moved = ev.clientX - start.x;
+      const paused = ev.timeStamp - last.at >= 60;
       start = null;
       if (!dragging) {
         if (quick) this.tap(ev.clientX, ev.clientY);
-      } else if (ev.timeStamp - last.at < 60 && Math.abs(speed) > 0.2) {
+      } else if (dragging === "sideways") {
+        this.hooks.onSwipe(moved, paused ? 0 : speed, true);
+      } else if (!paused && Math.abs(speed) > 0.2) {
         this.glide(speed);
       }
     });
-    layer.addEventListener("pointercancel", () => { start = null; });
+    layer.addEventListener("pointercancel", () => {
+      if (start && dragging === "sideways") this.hooks.onSwipe(0, 0, true);
+      start = null;
+    });
     // For phones with a mouse, and for computers.
     layer.addEventListener("wheel", (ev) => this.drag(-ev.deltaY), { passive: true });
   }

@@ -5,11 +5,14 @@ import { h, icon } from "../dom";
 import { Link, type FromLaptop, type PhoneTab, type PhoneWorkspace, type Status } from "./link";
 import { Outbox } from "./outbox";
 import { Screen } from "./screen";
+import { swipedTo } from "./swipe";
 
 /** Shorter interruptions are not worth a word. */
 const MENTION_LOSS_MS = 1_500;
 const PROBABLY_ASLEEP_MS = 12_000;
 const CLOSED_KEY = "closed-workspaces";
+const LEFT = "←";
+const RIGHT = "→";
 
 interface Place {
   ws: PhoneWorkspace;
@@ -43,15 +46,27 @@ export class PhoneApp {
   private readonly home = h("section", { class: "home scroll" });
   private readonly gate = h("section", { class: "gate scroll" });
   private readonly banner = h("div", { class: "banner", role: "status", hidden: true });
-  private readonly title = h("div", { class: "title" });
+  private readonly title = h("button", { class: "title", "aria-haspopup": "true" });
+  private readonly more = h("button", { class: "more", "aria-label": "More", "aria-haspopup": "true" }, icon("more", 3.4));
+  /** Opens below the bar at the top: other tabs, or what is rarely needed. */
+  private readonly menu = h("div", { class: "menu scroll" });
+  private readonly shade = h("div", { class: "shade" });
+  private menuShows: "tabs" | "more" | null = null;
+  /** The workspace whose tabs are listed there. */
+  private menuWorkspace: string | null = null;
   private readonly others = h("i", { class: "n needs" });
   private readonly terminal = h("div", { class: "terminals" });
   private readonly touch = h("div", { class: "touch" });
   private readonly small = h("div", { class: "pill small" }, "Laptop size. Tap to fit your phone");
   private readonly down = h("button", { class: "down", "aria-label": "Jump to the bottom" }, icon("down"));
   private readonly over = h("div", { class: "over" });
+  /** The workspace that a swipe leads to. */
+  private readonly ahead = h("div", { class: "ahead", hidden: true });
+  /** The tab that was open last, for each workspace. */
+  private readonly lastTabs = new Map<string, string>();
   private readonly keys = h("div", { class: "keys" });
   private readonly picks = h("span", { class: "picks" });
+  private readonly sideways: HTMLElement[] = [];
   private readonly note = h("div", { class: "note", role: "status" });
   private readonly box = h("textarea", { rows: "1", "aria-label": "Message", autocapitalize: "sentences" });
   private readonly sendButton = h("button", { class: "send", type: "submit", "aria-label": "Send" }, icon("send", 2.4));
@@ -62,10 +77,12 @@ export class PhoneApp {
     this.tabView = h(
       "section",
       { class: "tab" },
-      h("header", { class: "head" }, h("button", { class: "back", "aria-label": "Back" }, icon("back"), this.others), this.title),
-      h("div", { class: "stage" }, this.terminal, this.touch, this.small, this.down, this.over, this.note),
+      h("header", { class: "head" }, h("button", { class: "back", "aria-label": "Back" }, icon("back"), this.others), this.title, this.more),
+      h("div", { class: "stage" }, this.terminal, this.touch, this.small, this.down, this.over, this.ahead, this.note),
       this.keys,
       this.form,
+      this.shade,
+      this.menu,
     );
     root.append(this.banner, this.home, this.tabView, this.gate);
     this.link = new Link({
@@ -98,6 +115,7 @@ export class PhoneApp {
         if (this.screen.isSmall) this.hold();
         else this.box.blur();
       },
+      onSwipe: (moved, speed, done) => this.swipe(moved, speed, done),
       onChanged: () => this.drawStage(),
     });
     this.buildKeys();
@@ -165,15 +183,21 @@ export class PhoneApp {
       this.draw();
     });
     // An item that is redrawn while it is pressed would miss the tap.
-    this.home.addEventListener("pointerdown", () => { this.pressed = true; });
+    for (const list of [this.home, this.menu]) {
+      list.addEventListener("pointerdown", () => { this.pressed = true; });
+    }
     for (const end of ["pointerup", "pointercancel"]) {
       window.addEventListener(end, () => window.setTimeout(() => {
         this.pressed = false;
         if (this.homeOutdated) this.drawHome();
+        this.drawMenu();
       }, 50));
     }
     this.root.addEventListener("click", (ev) => this.clicked(ev.target as Element));
-    this.down.addEventListener("click", () => this.screen.toBottom());
+    this.down.addEventListener("click", () => this.screen.jump("bottom"));
+    this.title.addEventListener("click", () => this.openMenu("tabs"));
+    this.more.addEventListener("click", () => this.openMenu("more"));
+    this.shade.addEventListener("click", () => this.openMenu(null));
     this.form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       this.submit();
@@ -206,11 +230,27 @@ export class PhoneApp {
   private clicked(target: Element): void {
     const button = target.closest<HTMLElement>("button");
     if (!button) return;
-    const { tab, ws } = button.dataset;
-    if (tab) location.hash = `tab=${tab}`;
+    const { tab, ws, chip } = button.dataset;
+    if (tab) this.goTo(tab);
     else if (ws) this.toggleWorkspace(ws);
+    else if (chip) {
+      this.menuWorkspace = chip;
+      this.pressed = false;
+      this.drawMenu();
+    }
     else if (button.classList.contains("back")) this.goBack();
     else if (button.classList.contains("again")) this.link.askAgain();
+  }
+
+  private goTo(tabId: string): void {
+    this.openMenu(null);
+    if (this.openId === null) {
+      location.hash = `tab=${tabId}`;
+      return;
+    }
+    // From one tab to another, "Back" still leads to the overview.
+    history.replaceState(history.state, "", `#tab=${tabId}`);
+    this.route();
   }
 
   private goBack(): void {
@@ -224,6 +264,7 @@ export class PhoneApp {
     if (tabId !== this.openId) {
       if (this.openId === null && !first) history.replaceState("from home", "");
       this.openId = tabId;
+      this.menuShows = null;
       this.closedReason = null;
       this.screen.clear();
       this.box.blur();
@@ -240,6 +281,22 @@ export class PhoneApp {
     }
     this.draw();
     if (tabId) this.fitBox();
+  }
+
+  /** To the workspace beside this one, in the order of the overview. */
+  private swipe(moved: number, speed: number, done: boolean): void {
+    const all = (this.workspaces ?? []).filter((ws) => ws.tabs.length > 0);
+    const at = all.findIndex((ws) => ws.tabs.some((tab) => tab.id === this.openId));
+    const next = at < 0 ? undefined : all[at + (moved < 0 ? 1 : -1)];
+    const goes = next !== undefined && swipedTo(moved, speed) !== 0;
+    this.terminal.classList.toggle("swiping", !done);
+    this.terminal.style.transform = done ? "" : `translateX(${next ? moved : moved / 4}px)`;
+    this.ahead.hidden = done;
+    this.ahead.className = `ahead ${moved < 0 ? "right" : "left"}${goes ? " enough" : ""}`;
+    this.ahead.textContent = next?.name ?? "No more workspaces";
+    if (!done || !goes) return;
+    const last = this.lastTabs.get(next.id);
+    this.goTo((next.tabs.find((tab) => tab.id === last) ?? next.tabs[0]!).id);
   }
 
   private ask(tabId: string): void {
@@ -300,8 +357,8 @@ export class PhoneApp {
       ["Enter", () => "\r"],
       ["Tab", () => "\t"],
       ["⇧Tab", () => "\x1b[Z"],
-      ["←", () => this.screen.arrow("D")],
-      ["→", () => this.screen.arrow("C")],
+      [LEFT, () => this.screen.arrow("D")],
+      [RIGHT, () => this.screen.arrow("C")],
       ["/", () => "/"],
       ["Ctrl+C", () => "\x03"],
     ];
@@ -310,6 +367,7 @@ export class PhoneApp {
       const button = h("button", { type: "button" }, label);
       button.addEventListener("click", () => this.press(data()));
       this.keys.append(button);
+      if (label === LEFT || label === RIGHT) this.sideways.push(button);
     }
   }
 
@@ -328,7 +386,7 @@ export class PhoneApp {
       this.saveDraft(this.openId, "");
       this.loadDraft();
       this.hold();
-      this.screen.toBottom();
+      this.screen.jump("bottom");
     }
     this.drawForm();
   }
@@ -467,29 +525,34 @@ export class PhoneApp {
   }
 
   private workspace(ws: PhoneWorkspace, open: boolean): HTMLElement {
-    const number = (mark: Mark) => {
-      const n = ws.tabs.filter((t) => markOf(t) === mark).length;
-      return n > 0 && h("i", { class: `n ${mark}` }, String(n));
-    };
     const head = h(
       "button",
       { class: open ? "ws open" : "ws", "data-ws": ws.id, "aria-expanded": String(open) },
       icon("chevron", 3),
       h("b", {}, ws.name),
       h("span", {}, open ? "" : ws.tabs.length === 1 ? "1 tab" : `${ws.tabs.length} tabs`),
-      number("needs"),
-      number("done"),
+      ...this.numbers(ws),
     );
-    if (!open) return h("div", { class: "group" }, head);
+    return h("div", { class: "group" }, head, open && this.tabs(ws));
+  }
+
+  private tabs(ws: PhoneWorkspace): HTMLElement {
     const rows = ws.tabs.map((tab) =>
       h(
         "button",
-        { class: "row", "data-tab": tab.id },
+        { class: "row", "data-tab": tab.id, "aria-current": tab.id === this.openId && "true" },
         h("span", { class: "r" }, this.logo(tab), h("b", {}, tab.name), this.state(tab)),
       ),
     );
-    const tabs = rows.length > 0 ? rows : [h("p", { class: "empty" }, "No terminals here")];
-    return h("div", { class: "group" }, head, h("div", { class: "tabs" }, ...tabs));
+    const empty = rows.length === 0 && h("p", { class: "empty" }, "No terminals here");
+    return h("div", { class: "tabs" }, ...rows, empty);
+  }
+
+  private numbers(ws: PhoneWorkspace): (HTMLElement | false)[] {
+    return (["needs", "done"] as const).map((mark) => {
+      const n = ws.tabs.filter((t) => markOf(t) === mark).length;
+      return n > 0 && h("i", { class: `n ${mark}` }, String(n));
+    });
   }
 
   private state(tab: PhoneTab): HTMLElement | null {
@@ -525,12 +588,16 @@ export class PhoneApp {
     const gone = this.workspaces !== null && !place;
     if (place) {
       const { tab, ws } = place;
-      const name = h("div", {}, h("b", {}, tab.name), h("span", {}, [this.laptop, ws.name].filter(Boolean).join(" · ")));
+      this.lastTabs.set(ws.id, tab.id);
+      const name = h("span", { class: "names" }, h("b", {}, tab.name), h("span", {}, [this.laptop, ws.name].filter(Boolean).join(" · ")));
       const key = JSON.stringify([tab.name, tab.agent, tab.working, tab.ended, tab.attention, ws.name, this.laptop]);
       if (this.title.dataset.shows !== key) {
         this.title.dataset.shows = key;
-        this.title.replaceChildren(this.logo(tab), name, this.state(tab) ?? "");
+        this.title.replaceChildren(this.logo(tab), name, this.state(tab) ?? "", icon("chevron", 3));
       }
+      // Claude Code moves the chat to the background with the left one, which is too
+      // easily pressed. That is in the menu instead.
+      for (const key of this.sideways) key.hidden = tab.agent === "claude";
       const agent = tab.agent ? AGENTS[tab.agent]?.name : undefined;
       this.box.placeholder = agent ? `Message ${agent}` : "Type a command";
       this.box.enterKeyHint = agent ? "enter" : "send";
@@ -543,8 +610,71 @@ export class PhoneApp {
       this.over.dataset.shows = over;
       this.over.replaceChildren(over === "loading" ? h("i", { class: "busy" }) : over && h("p", {}, over));
     }
+    this.title.disabled = this.more.disabled = !place;
     this.drawStage();
     this.drawForm();
+    this.drawMenu();
+  }
+
+  private openMenu(menu: "tabs" | "more" | null): void {
+    this.menuShows = menu === this.menuShows ? null : menu;
+    this.menuWorkspace = null;
+    this.pressed = false;
+    if (this.menuShows) this.box.blur();
+    this.drawMenu();
+    this.menu.querySelector(".chip.on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  }
+
+  private drawMenu(): void {
+    const place = this.place();
+    if (!place) this.menuShows = null;
+    this.menu.hidden = this.shade.hidden = this.menuShows === null;
+    this.title.setAttribute("aria-expanded", String(this.menuShows === "tabs"));
+    this.more.setAttribute("aria-expanded", String(this.menuShows === "more"));
+    if (!place || !this.menuShows) {
+      delete this.menu.dataset.shows;
+      return;
+    }
+    const chosen = this.workspaces!.find((ws) => ws.id === this.menuWorkspace) ?? place.ws;
+    const key = JSON.stringify([this.menuShows, this.openId, chosen.id, this.workspaces]);
+    if (this.menu.dataset.shows === key || this.pressed) return;
+    this.menu.dataset.shows = key;
+    const scrolled = this.menu.querySelector(".chips")?.scrollLeft ?? 0;
+    this.menu.replaceChildren(
+      ...(this.menuShows === "tabs" ? this.otherTabs(chosen) : this.rareActions(place.tab)),
+    );
+    const chips = this.menu.querySelector(".chips");
+    if (chips) chips.scrollLeft = scrolled;
+  }
+
+  private otherTabs(chosen: PhoneWorkspace): HTMLElement[] {
+    const chips = this.workspaces!.map((ws) =>
+      h(
+        "button",
+        { class: ws === chosen ? "chip on" : "chip", "data-chip": ws.id, "aria-pressed": String(ws === chosen) },
+        h("span", {}, ws.name),
+        ...this.numbers(ws),
+      ),
+    );
+    const list = this.tabs(chosen);
+    return chips.length > 1 ? [h("div", { class: "chips" }, ...chips), list] : [list];
+  }
+
+  private rareActions(tab: PhoneTab): HTMLElement[] {
+    const action = (name: string, about: string, run: () => void) => {
+      const button = h("button", { class: "action" }, h("b", {}, name), about && h("span", {}, about));
+      button.addEventListener("click", () => {
+        this.openMenu(null);
+        run();
+      });
+      return button;
+    };
+    const actions = [action("Jump to the top", "", () => this.screen.jump("top"))];
+    if (tab.agent === "claude") {
+      const about = "Shows Claude’s list of chats. This one keeps running, and Enter opens it again.";
+      actions.push(action("Move to the background", about, () => this.press(this.screen.arrow("D"))));
+    }
+    return actions;
   }
 
   private drawStage(): void {
