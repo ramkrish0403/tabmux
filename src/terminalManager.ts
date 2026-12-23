@@ -155,9 +155,13 @@ export class TerminalManager {
 
   private takeSize(tabId: string, entry: ManagedTerminal): void {
     const now = this.sizes.get(tabId);
+    const wasOnPhone = entry.container.classList.contains("on-phone");
     entry.container.classList.toggle("on-phone", now?.onPhone === true);
     const { cols, rows } = entry.term;
-    if (now?.onPhone && (now.size.cols !== cols || now.size.rows !== rows)) {
+    // Also when the phone leaves a tab in the back. Its program draws for the size
+    // of the window at once, long before the tab is shown and fitted again.
+    const phoneDecides = now?.onPhone || wasOnPhone;
+    if (now && phoneDecides && (now.size.cols !== cols || now.size.rows !== rows)) {
       this.keepingPlace(entry, () => entry.term.resize(now.size.cols, now.size.rows));
     }
     void this.fitTabAndSync(tabId, false);

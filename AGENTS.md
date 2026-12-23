@@ -97,7 +97,7 @@ Preserve these behaviors when modifying the codebase:
 
 10. **Phone page (`crates/tabmuxd/src/phone/`, `src/phone/`, `src/phonePanel.ts`):**
    - Off by default. Served only on this computer's Tailscale addresses, only to devices of the same Tailscale user, and of those only to the ones allowed here by comparing a number. Keep the `Host` and `Origin` checks and the strict content security policy. Never store a token, only its hash.
-   - A program draws for one width, so a terminal has one size: that of the screen used last. `manager/phone.rs` decides it. Everyone must hear about a new size before the output drawn for it, and output is only ever replayed in the size it was printed for (`history.rs`, `SizeChange`).
+   - A program draws for one width, so a terminal has one size: that of the screen used last. `manager/phone.rs` decides it. Everyone must hear about a new size before the output drawn for it, tabs in the back included, and output is only ever replayed in the size it was printed for (`history.rs`, `SizeChange`).
    - While a phone has a terminal, `resizeTab` only tells `tabmuxd` the size of the window. Only real keys, clicks and pastes take the terminal back (`useTabHere`), never what xterm.js answers by itself.
    - A message has an ID and is typed once. After an unclear result the page says so. It must never send again on its own what may have arrived.
    - `tabmuxd` types one message at a time, and never holds the manager's lock while it waits for a phone or for Tailscale.

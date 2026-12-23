@@ -53,12 +53,21 @@ function parse(): (string | [number, number])[] {
   return done;
 }
 
+function classList() {
+  const names = new Set<string>();
+  return {
+    toggle: (name: string, on: boolean) => void (on ? names.add(name) : names.delete(name)),
+    remove: (name: string) => names.delete(name),
+    contains: (name: string) => names.has(name),
+  };
+}
+
 function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn()): TerminalManager {
   vi.stubGlobal("ResizeObserver", class { observe() {} });
   vi.stubGlobal("window", { addEventListener: vi.fn() });
   vi.stubGlobal("document", {
     createElement: () => ({
-      classList: { toggle: vi.fn(), contains: () => true },
+      classList: classList(),
       clientWidth: 900, clientHeight: 600,
       append: vi.fn(), addEventListener: vi.fn(), setAttribute: vi.fn(),
       querySelector: () => null,
@@ -180,4 +189,18 @@ it("follows the size of a phone, and takes it back once it is used here", async 
   expect(backend.useTabHere).toHaveBeenCalledWith("one");
   manager.setSizes([tab(WIDE)]);
   expect(parse()).toContainEqual([100, 30]);
+});
+
+it("gives a tab in the back its size again before more output when a phone leaves it", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const manager = newManager();
+  manager.setSizes([tab(WIDE)]);
+  await manager.showTab("one");
+  manager.hideAll();
+  manager.setSizes([tab(PHONE, true)]);
+  parse();
+  expect(terminal).toMatchObject(PHONE);
+  manager.setSizes([tab(WIDE)]);
+  manager.writeOutput("one", new Uint8Array([68]));
+  expect(parse()).toEqual([[100, 30], "D"]);
 });
