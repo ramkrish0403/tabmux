@@ -56,7 +56,7 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action
 /* Floats, so that nothing jumps when it comes and goes. */
 .banner {
   position: absolute;
-  z-index: 5;
+  z-index: 9;
   top: calc(66px + env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
@@ -78,6 +78,10 @@ button { cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action
 .top small { margin-left: auto; font-size: 14px; font-weight: 400; color: var(--ink2); display: flex; align-items: center; gap: 7px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ink3); flex: none; }
 .dot.up { background: var(--accent); }
+.home { padding-bottom: calc(104px + env(safe-area-inset-bottom)); }
+.plus { position: absolute; z-index: 2; right: 18px; bottom: calc(20px + env(safe-area-inset-bottom)); display: flex; align-items: center; gap: 9px; height: 54px; padding: 0 22px 0 18px; border-radius: 27px; background: var(--accent); color: #06262a; font-weight: 650; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); }
+.plus:active { background: #8be6ec; }
+.plus svg { width: 19px; height: 19px; }
 .home.stale > :not(.top) { opacity: .55; }
 h2 { font-size: 14px; font-weight: 600; color: var(--ink2); padding: 14px 18px 7px; }
 
@@ -143,7 +147,9 @@ em.done { color: var(--done); }
 .menu h2 { padding: 13px 18px 4px; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menu .tabs { padding: 0; }
 .menu .tabs + h2 { margin-top: 7px; border-top: 1px solid var(--line); }
-.menu .tabs:last-child { padding-bottom: 9px; }
+.add { position: sticky; bottom: 0; display: flex; align-items: center; gap: 11px; width: 100%; min-height: 50px; margin-top: 7px; padding: 0 18px; background: var(--bar); border-top: 1px solid var(--line); color: var(--accent); }
+.add:active { background: var(--hover); }
+.add svg { width: 18px; height: 18px; }
 .menu .tabs .row { padding-left: 18px; }
 .menu .row[aria-current] { background: var(--on); }
 .menu .row[aria-current] b { font-weight: 650; }
@@ -192,6 +198,42 @@ textarea:focus-visible { outline: none; border-color: var(--accent); }
 .send { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--accent); color: #06262a; display: grid; place-items: center; }
 .send:disabled { background: var(--on); color: var(--ink3); cursor: default; }
 .send svg { width: 19px; height: 19px; }
+
+/* ---- A new tab ---- */
+
+.new { position: absolute; inset: 0; z-index: 6; display: flex; flex-direction: column; justify-content: flex-end; }
+.veil { position: absolute; inset: 0; background: rgba(5, 6, 9, .62); }
+.sheet { position: relative; max-height: 94%; display: flex; flex-direction: column; background: #171923; border-radius: 24px 24px 0 0; border-top: 1px solid #30354a; animation: up .2s ease; }
+@keyframes up { from { transform: translateY(40px); opacity: 0; } }
+.sheet header { display: flex; align-items: center; justify-content: space-between; padding: 10px 8px 0 18px; font-weight: 650; font-size: 18px; }
+.close { width: 44px; height: 44px; display: grid; place-items: center; color: var(--ink2); }
+.close svg { width: 20px; height: 20px; }
+.sheet .scroll { min-height: 0; padding-bottom: 4px; }
+.sheet h2 { padding: 10px 18px 7px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 18px 6px; }
+.chip { display: flex; align-items: center; gap: 7px; max-width: 100%; min-height: 42px; padding: 0 15px; border-radius: 21px; border: 1px solid var(--line); font-size: 15px; color: var(--ink2); }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip svg { flex: none; width: 14px; height: 14px; }
+.sheet [aria-pressed=true] { background: #22303b; border-color: var(--accent); color: var(--ink); }
+.browser { margin: 6px 18px; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.path, .folders button { display: flex; align-items: center; gap: 11px; width: 100%; min-height: 44px; padding: 8px 14px; font-size: 15px; line-height: 1.35; overflow-wrap: anywhere; }
+.path { background: var(--on); font-weight: 600; }
+.path svg, .folders svg { flex: none; width: 17px; height: 17px; color: var(--ink3); }
+.path:active, .folders button:active { background: #292d40; }
+/* Always as high, so that nothing jumps on the way through the folders. */
+.folders { height: 206px; overflow-y: auto; overscroll-behavior: contain; }
+.folders p { padding: 11px 14px; font-size: 14px; color: var(--ink3); }
+.tools { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 0 18px 6px; }
+.tools button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; height: 74px; border-radius: 14px; border: 1px solid var(--line); font-size: 13px; color: var(--ink2); }
+.tools img, .tools svg { width: 23px; height: 23px; }
+.sheet textarea { display: block; width: calc(100% - 36px); margin: 0 18px 4px; min-height: 68px; border-radius: 16px; }
+.sheet .problem { color: var(--needs); }
+.sheet > .problem { padding: 8px 18px 0; font-size: 14px; line-height: 1.4; }
+.sheet > .problem:empty { display: none; }
+.sheet .go { flex: none; margin: 12px 18px calc(18px + env(safe-area-inset-bottom)); padding: 0 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sheet:has(textarea:focus) .go { margin-bottom: 12px; }
+.go:active { background: #8be6ec; }
+.go:disabled { background: var(--on); color: var(--ink3); cursor: default; }
 
 /* ---- The first connection ---- */
 

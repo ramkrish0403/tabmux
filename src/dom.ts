@@ -22,6 +22,9 @@ const PATHS = {
   down: "M12 4v15M5 12l7 7 7-7",
   more: "M5 12h.01M12 12h.01M19 12h.01",
   shell: "M4 6l6 6-6 6M12 19h8",
+  plus: "M12 5v14M5 12h14",
+  close: "M6 6l12 12M18 6L6 18",
+  folder: "M3 6h6l2.5 3H21v10H3z",
 };
 
 export function icon(name: keyof typeof PATHS, width = 2.2): SVGSVGElement {

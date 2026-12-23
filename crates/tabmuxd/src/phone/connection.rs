@@ -1,6 +1,7 @@
 //! One open page, from its first message to its last.
+use super::new_tab::NewTab;
 use super::tailscale::Peer;
-use super::{Input, Phone};
+use super::{Done, Outcome, Phone, Task};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -54,6 +55,17 @@ enum FromPhone {
         tab_id: String,
         data: String,
     },
+    /// Opens a tab, in a new workspace if none is named.
+    Create {
+        id: String,
+        #[serde(flatten)]
+        new: NewTab,
+    },
+    /// Asks which folders are in one. Without a path the laptop chooses it.
+    Folder {
+        #[serde(default)]
+        path: Option<String>,
+    },
     /// Asks what became of a message, without sending it again.
     Check {
         id: String,
@@ -94,8 +106,21 @@ enum ToPhone<'a> {
     Sent {
         id: &'a str,
     },
+    Created {
+        id: &'a str,
+        tab_id: &'a str,
+    },
     Failed {
         id: &'a str,
+        reason: &'a str,
+    },
+    Folder {
+        path: &'a str,
+        label: &'a str,
+        parent: Option<&'a str>,
+        folders: &'a [String],
+    },
+    NoFolder {
         reason: &'a str,
     },
     /// This message never arrived.
@@ -348,7 +373,7 @@ impl Visit {
     }
 
     async fn answer(&mut self, message: FromPhone) -> Result<(), Ended> {
-        let (id, tab_id, input) = match message {
+        let (id, task) = match message {
             FromPhone::Hold { cols, rows } => {
                 if let Some(tab_id) = &self.open {
                     let size = TermSize { cols, rows };
@@ -358,24 +383,46 @@ impl Visit {
                 }
                 return Ok(());
             }
-            FromPhone::Message { id, tab_id, text } => (Some(id), tab_id, Input::Message(text)),
-            FromPhone::Keys { id, tab_id, data } => (id, tab_id, Input::Keys(data)),
+            FromPhone::Folder { path } => return self.show_folder(path).await,
+            FromPhone::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
+            FromPhone::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
+            FromPhone::Create { id, new } => (Some(id), Task::Open(new)),
             FromPhone::Check { id } => {
-                let result = self.phone.result_of(&id).await;
-                return self.report(&id, result.as_ref()).await;
+                let outcome = self.phone.outcome_of(&id).await;
+                return self.report(&id, outcome.as_ref()).await;
             }
             _ => return Ok(()),
         };
-        let typed = self.phone.type_once(id.clone(), tab_id, input).await;
+        let outcome = self.phone.do_once(id.clone(), task).await;
         match id {
-            Some(id) => self.report(&id, Some(&typed)).await,
+            Some(id) => self.report(&id, Some(&outcome)).await,
             None => Ok(()),
         }
     }
 
-    async fn report(&mut self, id: &str, result: Option<&Result<(), String>>) -> Result<(), Ended> {
-        let answer = match result {
-            Some(Ok(())) => ToPhone::Sent { id },
+    async fn show_folder(&mut self, path: Option<String>) -> Result<(), Ended> {
+        let folder = self.phone.folder(path).await;
+        let answer = match &folder {
+            Ok(folder) => ToPhone::Folder {
+                path: &folder.path,
+                label: &folder.label,
+                parent: folder.parent.as_deref(),
+                folders: &folder.folders,
+            },
+            Err(reason) => ToPhone::NoFolder { reason },
+        };
+        self.socket.send(answer).await
+    }
+
+    async fn report(&mut self, id: &str, outcome: Option<&Outcome>) -> Result<(), Ended> {
+        let answer = match outcome {
+            Some(Ok(Done::Typed)) => ToPhone::Sent { id },
+            Some(Ok(Done::Opened(tab_id))) => {
+                // The page opens it right away, so it has to be on its list.
+                let state = self.phone.manager.lock().await.snapshot();
+                self.list(state, false).await?;
+                ToPhone::Created { id, tab_id }
+            }
             Some(Err(reason)) => ToPhone::Failed { id, reason },
             None => ToPhone::Unknown { id },
         };

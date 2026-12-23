@@ -23,6 +23,12 @@ case "$1" in
 esac
 "#;
 
+/// Stands in for an agent and shows how it was started.
+const AGENT: &str = r#"#!/bin/sh
+printf '%s in %s: [%s]\n' "$(basename "$0")" "$(basename "$PWD")" "$*"
+exec sleep 60
+"#;
+
 struct Laptop {
     dir: tempfile::TempDir,
     daemon: Child,
@@ -39,9 +45,11 @@ impl Laptop {
         let port = port.local_addr().unwrap().port();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        std::fs::write(bin.join("tailscale"), TAILSCALE).unwrap();
-        let executable = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(bin.join("tailscale"), executable).unwrap();
+        for (name, script) in [("tailscale", TAILSCALE), ("claude", AGENT), ("agy", AGENT)] {
+            std::fs::write(bin.join(name), script).unwrap();
+            let executable = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(bin.join(name), executable).unwrap();
+        }
         std::fs::write(
             dir.path().join("phone.json"),
             json!({"port": port}).to_string(),
@@ -382,7 +390,12 @@ async fn says_what_is_wrong_with_tailscale() {
     laptop.ask(json!({"set_phone": {"enabled": true}}));
     let phone = laptop.until("a problem", |p| p["problem"].is_string());
     let problem = phone["problem"].as_str().unwrap();
-    assert!(problem.starts_with("Tailscale is not signed in."), "{problem}");
+    assert!(
+        problem.starts_with("Tailscale is not signed in."),
+        "{problem}"
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(phone["fix"], json!({"run": "sudo tailscale up"}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -631,4 +644,117 @@ async fn stays_awake_while_agents_work() {
         assert!(Instant::now() < end, "still awake");
         std::thread::sleep(Duration::from_millis(30));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opens_a_tab_with_an_agent_and_its_first_message() {
+    let mut laptop = Laptop::switched_on();
+    let before = laptop.state()["workspaces"][0].clone();
+    let (mut page, token) = laptop.allowed().await;
+    let create = |id: &str, agent: &str, text: &str| json!({"type": "create", "id": id, "workspace_id": before["id"], "agent": agent, "text": text});
+    let first = create("c1", "claude", "Don't say \"$HOME\"\nor `date`\u{3}");
+    page.say(first.clone()).await;
+    // The page must know the tab by the time it opens it.
+    let mut listed = Value::Null;
+    let tab = loop {
+        let message = page.next().await.expect("an answer");
+        match message["type"].as_str() {
+            Some("state") => listed = message["workspaces"][0]["tabs"].clone(),
+            Some("created") => break message["tab_id"].as_str().unwrap().to_string(),
+            Some("failed") => panic!("{message}"),
+            _ => {}
+        }
+    };
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == tab.as_str()),
+        "{listed}"
+    );
+    page.open(&tab).await;
+    page.sees("[Don't say \"$HOME\"").await;
+    page.sees("or `date`]").await;
+
+    // Sent again after a broken connection, it is still the same tab.
+    drop(page);
+    let mut page = laptop.back(&token).await;
+    for again in [first, json!({"type": "check", "id": "c1"})] {
+        page.say(again).await;
+        let created = page.hears_that("created", |m| m["id"] == "c1").await;
+        assert_eq!(created["tab_id"], tab.as_str());
+    }
+    let after = laptop.state()["workspaces"][0].clone();
+    assert_eq!(after["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(after["active_tab_id"], before["active_tab_id"]);
+
+    // One word could be a command of the program, such as "claude update".
+    for (id, agent, text, shown) in [
+        ("c2", "claude", "update", "[ update]"),
+        ("c3", "claude", "/status", "[/status]"),
+        ("c4", "claude", "", "[]"),
+        ("c5", "agy", "update", "[-i update]"),
+    ] {
+        page.say(create(id, agent, text)).await;
+        let created = page.hears_that("created", |m| m["id"] == id).await;
+        page.open(created["tab_id"].as_str().unwrap()).await;
+        page.sees(shown).await;
+    }
+    page.say(create("c6", "rm", "")).await;
+    page.hears_that("failed", |m| m["id"] == "c6").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opens_a_workspace_in_a_folder_of_the_laptop() {
+    let mut laptop = Laptop::switched_on();
+    let code = laptop.saved("code");
+    for name in ["beta", "Alpha", ".hidden"] {
+        std::fs::create_dir_all(code.join(name)).unwrap();
+    }
+    std::fs::write(code.join("a file"), "").unwrap();
+    let before = laptop.state();
+    let ws = &before["workspaces"][0]["id"];
+    laptop.ask(json!({"set_workspace_folder": {"workspace_id": ws, "folder": code.join("Alpha")}}));
+    let (mut page, _) = laptop.allowed().await;
+
+    // It starts where the other workspaces are.
+    page.say(json!({"type": "folder"})).await;
+    let shown = page.hears("folder").await;
+    assert_eq!(shown["path"], code.to_str().unwrap());
+    assert_eq!(shown["label"], "~/code");
+    assert_eq!(shown["parent"], laptop.dir.path().to_str().unwrap());
+    assert_eq!(shown["folders"], json!(["Alpha", "beta"]));
+    page.say(json!({"type": "folder", "path": code.join("gone")}))
+        .await;
+    page.hears("no_folder").await;
+
+    let create = |id: &str, folder: &Path| json!({"type": "create", "id": id, "folder": folder, "name": "list", "text": "pwd > here"});
+    page.say(create("w1", &code.join("beta"))).await;
+    let created = page.hears_that("created", |m| m["id"] == "w1").await;
+    let state = laptop.state();
+    let new = &state["workspaces"][1];
+    assert_eq!(
+        (&new["name"], &new["folder"]),
+        (&json!("beta"), &json!(code.join("beta")))
+    );
+    assert_eq!(
+        (&new["tabs"][0]["id"], &new["tabs"][0]["name"]),
+        (&created["tab_id"], &json!("list"))
+    );
+    assert_eq!(state["active_workspace_id"], before["active_workspace_id"]);
+    let end = Instant::now() + PATIENCE;
+    while std::fs::read_to_string(code.join("beta/here"))
+        .unwrap_or_default()
+        .is_empty()
+    {
+        assert!(Instant::now() < end, "the command did not run");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+
+    for (id, folder) in [("w2", code.join("gone")), ("w3", PathBuf::from("code"))] {
+        page.say(create(id, &folder)).await;
+        page.hears_that("failed", |m| m["id"] == id).await;
+    }
+    assert_eq!(laptop.state()["workspaces"].as_array().unwrap().len(), 2);
 }

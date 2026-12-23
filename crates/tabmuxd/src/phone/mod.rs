@@ -4,11 +4,13 @@ mod awake;
 mod connection;
 mod desk;
 mod http;
+mod new_tab;
 mod page;
 mod tailscale;
 
 use crate::manager::SessionManager;
 use desk::Desk;
+use new_tab::NewTab;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -48,7 +50,7 @@ pub struct Phone {
     connections: AtomicU64,
     /// The last messages by ID, newest first, and what became of them. Locked while
     /// typing, so that messages do not mix.
-    typed: Mutex<VecDeque<(String, Result<(), String>)>>,
+    done: Mutex<VecDeque<(String, Outcome)>>,
 }
 
 impl Phone {
@@ -66,7 +68,7 @@ impl Phone {
             peers: Default::default(),
             changed: Notify::new(),
             connections: AtomicU64::new(1),
-            typed: Default::default(),
+            done: Default::default(),
         });
         tokio::spawn(Arc::clone(&phone).stay_reachable());
         tokio::spawn(Arc::clone(&phone).stay_awake());
@@ -304,61 +306,80 @@ impl Phone {
         self.connections.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Types what a phone sent. If it came before, the answer is the same as then.
-    async fn type_once(
-        self: &Arc<Self>,
-        id: Option<String>,
-        tab_id: String,
-        input: Input,
-    ) -> Result<(), String> {
+    /// Does what a phone asked for. If it came before, the answer is the same as then.
+    async fn do_once(self: &Arc<Self>, id: Option<String>, task: Task) -> Outcome {
         let phone = Arc::clone(self);
         // Runs to its end even if the connection breaks, because half a message
         // would stay in the terminal.
-        let typing = tokio::spawn(async move {
-            let mut typed = phone.typed.lock().await;
-            if let Some((_, result)) = typed.iter().find(|(known, _)| Some(known) == id.as_ref()) {
-                return result.clone();
+        let work = tokio::spawn(async move {
+            let mut done = phone.done.lock().await;
+            if let Some((_, outcome)) = done.iter().find(|(known, _)| Some(known) == id.as_ref()) {
+                return outcome.clone();
             }
-            let result = phone.type_now(&tab_id, input).await;
+            let outcome = phone.do_now(task).await;
             if let Some(id) = id {
-                typed.truncate(REMEMBERED_MESSAGES - 1);
-                typed.push_front((id, result.clone()));
+                done.truncate(REMEMBERED_MESSAGES - 1);
+                done.push_front((id, outcome.clone()));
             }
-            result
+            outcome
         });
-        typing.await.map_err(|e| e.to_string())?
+        work.await.map_err(|e| e.to_string())?
     }
 
     /// What became of a message, if it arrived.
-    async fn result_of(&self, id: &str) -> Option<Result<(), String>> {
-        let typed = self.typed.lock().await;
-        let (_, result) = typed.iter().find(|(known, _)| known == id)?;
-        Some(result.clone())
+    async fn outcome_of(&self, id: &str) -> Option<Outcome> {
+        let done = self.done.lock().await;
+        let (_, outcome) = done.iter().find(|(known, _)| known == id)?;
+        Some(outcome.clone())
     }
 
-    async fn type_now(&self, tab_id: &str, input: Input) -> Result<(), String> {
-        let text = match input {
-            Input::Keys(keys) => {
+    async fn do_now(&self, task: Task) -> Outcome {
+        match task {
+            Task::Keys { tab_id, keys } => {
                 let mut manager = self.manager.lock().await;
-                return manager.type_from_phone(tab_id, keys.as_bytes());
+                manager.type_from_phone(&tab_id, keys.as_bytes())?;
+                Ok(Done::Typed)
             }
-            Input::Message(text) => text,
-        };
+            Task::Message { tab_id, text } => {
+                self.type_message(&tab_id, &text).await?;
+                Ok(Done::Typed)
+            }
+            Task::Open(new) => self.open_tab(new).await.map(Done::Opened),
+        }
+    }
+
+    async fn type_message(&self, tab_id: &str, text: &str) -> Result<(), String> {
         {
             let mut manager = self.manager.lock().await;
             let marks = manager.marks_pastes(tab_id);
-            manager.type_from_phone(tab_id, &pasted(&text, marks))?;
+            manager.type_from_phone(tab_id, &pasted(text, marks))?;
         }
         tokio::time::sleep(ENTER_DELAY).await;
         self.manager.lock().await.type_from_phone(tab_id, b"\r")
     }
 }
 
-enum Input {
-    Keys(String),
+enum Task {
+    Keys {
+        tab_id: String,
+        keys: String,
+    },
     /// Text that Enter follows.
-    Message(String),
+    Message {
+        tab_id: String,
+        text: String,
+    },
+    Open(NewTab),
 }
+
+#[derive(Debug, Clone)]
+enum Done {
+    Typed,
+    /// The ID of the new tab.
+    Opened(String),
+}
+
+type Outcome = Result<Done, String>;
 
 /// Text as terminals pass on what was pasted. Nothing in it can work as a key.
 fn pasted(text: &str, marks: bool) -> Vec<u8> {

@@ -77,7 +77,7 @@ After updating from a version without these marks, fully quit and reopen tabmux 
 
 ## On your phone
 
-Click the phone at the top of the sidebar and switch on **Use tabmux on your phone**. You need [Tailscale](https://tailscale.com) on the computer and on the phone, signed in to the same account.
+Click the phone at the top of the sidebar and switch on **Use tabmux on your phone**. You need [Tailscale](https://tailscale.com) on the computer and on the phone, signed in to the same account. If something is missing on the computer, the panel says what to do.
 
 1. Scan the code with the phone. It opens a web page, no app needed. "Add to Home screen" in the phone's browser makes it look like one.
 2. Both show the same number. Choose **Allow** on the computer. You only do this once per phone.
@@ -85,6 +85,7 @@ Click the phone at the top of the sidebar and switch on **Use tabmux on your pho
 The page shows which agents need you, and all your workspaces. Open a terminal to read along, tap one of the offered numbers, use the row of keys, or write a message.
 
 - **Changing tabs:** tap the name at the top for the other tabs and workspaces, or swipe the terminal to the side for the next workspace.
+- **New tab** starts a terminal or an agent, with its first message if you like. Choose a workspace for it, or a folder on the computer that becomes a new one. The computer's screen stays where it is.
 - **⋯** at the top holds what you rarely need.
 - **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
 - **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.

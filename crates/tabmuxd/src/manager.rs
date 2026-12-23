@@ -3,7 +3,7 @@ use crate::persistence::{
     backup_before_browser_tabs, load_session, save_session_atomic, PersistedSession, PersistedTab,
     PersistedWorkspace,
 };
-use crate::pty::{PtySession, Snapshot};
+use crate::pty::{Begin, PtySession, Snapshot};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,12 +17,18 @@ use uuid::Uuid;
 mod browser;
 mod phone;
 
-pub use phone::OpenedTab;
+pub use phone::{OpenedTab, Place};
 
 const DEFAULT_SIZE: TermSize = TermSize {
     cols: 120,
     rows: 34,
 };
+
+/// A name somebody chose.
+fn given(name: Option<String>) -> Option<String> {
+    let name = name?.trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
 
 struct TabEntry {
     id: String,
@@ -228,9 +234,12 @@ impl SessionManager {
                     ptab.id.clone(),
                     &cwd,
                     self.last_size,
-                    Some(&ptab.scrollback),
-                    notice.as_deref(),
-                    resume_cmd.clone(),
+                    Begin {
+                        scrollback: Some(&ptab.scrollback),
+                        notice: notice.as_deref(),
+                        resume: resume_cmd.as_deref(),
+                        message: None,
+                    },
                     self.events.clone(),
                     Arc::clone(&self.attention_changed),
                 ) {
@@ -368,24 +377,39 @@ impl SessionManager {
         name: Option<String>,
         cwd: Option<String>,
     ) -> Result<WorkspaceDto, String> {
+        let dto = self.add_workspace(name, cwd, None, None)?;
+        self.active_workspace_id = Some(dto.id.clone());
+        self.emit_state();
+        Ok(dto)
+    }
+
+    /// Adds a workspace with one terminal, without selecting it.
+    fn add_workspace(
+        &mut self,
+        name: Option<String>,
+        cwd: Option<String>,
+        tab_name: Option<String>,
+        message: Option<&str>,
+    ) -> Result<WorkspaceDto, String> {
         self.workspace_counter += 1;
-        let ws_name = name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| format!("Workspace {}", self.workspace_counter));
+        let ws_name =
+            given(name).unwrap_or_else(|| format!("Workspace {}", self.workspace_counter));
         let ws_id = Uuid::new_v4().to_string();
 
         self.tab_counter += 1;
         let (resolved_cwd, notice) = Self::resolve_cwd_with_notice(cwd.as_deref());
-        let mut tab = TabEntry::new(TabKind::Terminal, "shell".into(), resolved_cwd);
+        let tab_name = given(tab_name).unwrap_or_else(|| "shell".into());
+        let mut tab = TabEntry::new(TabKind::Terminal, tab_name, resolved_cwd);
         tab.size_here = self.last_size;
         tab.pty = Some(PtySession::spawn(
             tab.id.clone(),
             &tab.cwd,
             self.last_size,
-            None,
-            notice.as_deref(),
-            None,
+            Begin {
+                notice: notice.as_deref(),
+                message,
+                ..Begin::default()
+            },
             self.events.clone(),
             Arc::clone(&self.attention_changed),
         )?);
@@ -407,8 +431,6 @@ impl SessionManager {
             active_tab_id: Some(tab.id.clone()),
             tabs: vec![tab],
         });
-        self.active_workspace_id = Some(ws_id);
-        self.emit_state();
         Ok(dto)
     }
 
@@ -484,6 +506,23 @@ impl SessionManager {
         name: Option<String>,
         cwd: Option<String>,
     ) -> Result<TabDto, String> {
+        let dto = self.add_tab(workspace_id, name, cwd, None)?;
+        if let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) {
+            ws.active_tab_id = Some(dto.id.clone());
+        }
+        self.active_workspace_id = Some(workspace_id.to_string());
+        self.emit_state();
+        Ok(dto)
+    }
+
+    /// Adds a terminal without selecting it.
+    fn add_tab(
+        &mut self,
+        workspace_id: &str,
+        name: Option<String>,
+        cwd: Option<String>,
+        message: Option<&str>,
+    ) -> Result<TabDto, String> {
         self.refresh_metadata(false);
         let ws_idx = self
             .workspaces
@@ -503,34 +542,29 @@ impl SessionManager {
 
         let (resolved_cwd, notice) = Self::resolve_cwd_with_notice(inherited_cwd.as_deref());
         self.tab_counter += 1;
-        let tab_name = name
-            .map(|n| n.trim().to_string())
-            .filter(|n| !n.is_empty())
-            .unwrap_or_else(|| {
-                (ws.tabs.len() + 1..)
-                    .map(|n| format!("tab {n}"))
-                    .find(|name| ws.tabs.iter().all(|t| t.name != *name))
-                    .unwrap()
-            });
+        let tab_name = given(name).unwrap_or_else(|| {
+            (ws.tabs.len() + 1..)
+                .map(|n| format!("tab {n}"))
+                .find(|name| ws.tabs.iter().all(|t| t.name != *name))
+                .unwrap()
+        });
         let mut tab = TabEntry::new(TabKind::Terminal, tab_name, resolved_cwd);
         tab.size_here = self.last_size;
         tab.pty = Some(PtySession::spawn(
             tab.id.clone(),
             &tab.cwd,
             self.last_size,
-            None,
-            notice.as_deref(),
-            None,
+            Begin {
+                notice: notice.as_deref(),
+                message,
+                ..Begin::default()
+            },
             self.events.clone(),
             Arc::clone(&self.attention_changed),
         )?);
         let dto = tab.dto(None);
 
-        let ws = &mut self.workspaces[ws_idx];
-        ws.active_tab_id = Some(tab.id.clone());
-        ws.tabs.push(tab);
-        self.active_workspace_id = Some(workspace_id.to_string());
-        self.emit_state();
+        self.workspaces[ws_idx].tabs.push(tab);
         Ok(dto)
     }
 
@@ -748,9 +782,10 @@ impl SessionManager {
             tab.id.clone(),
             &cwd,
             tab.size(),
-            None,
-            notice.as_deref(),
-            None,
+            Begin {
+                notice: notice.as_deref(),
+                ..Begin::default()
+            },
             events,
             attention_changed,
         )?);

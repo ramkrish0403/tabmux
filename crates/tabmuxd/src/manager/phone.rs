@@ -1,6 +1,7 @@
 //! Terminals that are shown on phones too.
 use super::SessionManager;
 use crate::history::Part;
+use std::path::Path;
 use tabmux_protocol::{PhoneState, ServerEvent, TermSize};
 use tokio::sync::broadcast;
 
@@ -34,6 +35,14 @@ impl Phones {
     }
 }
 
+/// Where a phone opens a new tab.
+pub enum Place {
+    /// By its ID.
+    Workspace(String),
+    /// A folder that becomes a new workspace.
+    Folder(String),
+}
+
 /// A terminal as a phone gets it.
 pub struct OpenedTab {
     /// Its output so far. The last part has the size it has now.
@@ -45,6 +54,32 @@ pub struct OpenedTab {
 impl SessionManager {
     pub fn events(&self) -> broadcast::Receiver<ServerEvent> {
         self.events.subscribe()
+    }
+
+    /// The folders of all workspaces that have one.
+    pub fn folders(&self) -> Vec<String> {
+        let folders = self.workspaces.iter().filter_map(|ws| ws.folder.clone());
+        folders.collect()
+    }
+
+    /// Opens a terminal and returns its ID. What is selected here stays selected.
+    pub fn open_for_phone(
+        &mut self,
+        place: Place,
+        name: Option<String>,
+        message: Option<&str>,
+    ) -> Result<String, String> {
+        let tab_id = match place {
+            Place::Workspace(id) => self.add_tab(&id, name, None, message)?.id,
+            Place::Folder(folder) => {
+                let title = Path::new(&folder).file_name().and_then(|n| n.to_str());
+                let title = title.unwrap_or("/").to_string();
+                let ws = self.add_workspace(Some(title), Some(folder), name, message)?;
+                ws.tabs.into_iter().next().map(|tab| tab.id).unwrap()
+            }
+        };
+        self.emit_state();
+        Ok(tab_id)
     }
 
     /// Shows a terminal on a phone, in the size it has.

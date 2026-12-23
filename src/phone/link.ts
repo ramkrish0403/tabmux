@@ -1,4 +1,5 @@
 import type { Attention } from "../types";
+import type { NewTabAnswer } from "./newTab";
 import type { Answer } from "./outbox";
 
 export interface PhoneTab {
@@ -24,6 +25,7 @@ export type FromLaptop =
   | { type: "size"; cols: number; rows: number }
   | { type: "ready" }
   | { type: "closed"; tab_id: string; reason: string }
+  | NewTabAnswer
   | Answer;
 
 type Greeting =

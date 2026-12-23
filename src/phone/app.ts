@@ -3,6 +3,7 @@ import { AGENTS } from "../tabIcons";
 import { choices } from "./choices";
 import { h, icon } from "../dom";
 import { Link, type FromLaptop, type PhoneTab, type PhoneWorkspace, type Status } from "./link";
+import { NewTab } from "./newTab";
 import { Outbox } from "./outbox";
 import { Screen } from "./screen";
 import { swipedTo } from "./swipe";
@@ -70,6 +71,10 @@ export class PhoneApp {
   private readonly sendButton = h("button", { class: "send", type: "submit", "aria-label": "Send" }, icon("send", 2.4));
   private readonly form = h("form", { class: "say" }, this.box, this.sendButton);
   private readonly tabView: HTMLElement;
+  private readonly plus = h("button", { class: "plus" }, icon("plus", 2.6), "New tab");
+  private readonly newTab: NewTab;
+  /** A new tab that opens as soon as its sheet is gone. */
+  private nextId: string | null = null;
 
   constructor(private readonly root: HTMLElement) {
     this.tabView = h(
@@ -82,18 +87,30 @@ export class PhoneApp {
       this.shade,
       this.menu,
     );
-    root.append(this.banner, this.home, this.tabView, this.gate);
+    this.newTab = new NewTab({
+      send: (request) => this.link.send(request),
+      close: () => history.back(),
+      created: (tabId) => {
+        this.nextId = tabId;
+        history.back();
+      },
+    });
+    root.append(this.banner, this.home, this.plus, this.tabView, this.gate, this.newTab.element);
     this.link = new Link({
       onWelcome: (startId, laptop) => {
         this.laptop = laptop;
         this.outbox.connected(startId);
+        this.newTab.connected(startId);
         if (this.openId) this.ask(this.openId);
       },
       onMessage: (message) => this.receive(message),
       onOutput: (bytes) => this.screen.write(bytes),
       onStatus: (status) => {
         this.status = status;
-        if (status.state !== "open") this.outbox.disconnected();
+        if (status.state !== "open") {
+          this.outbox.disconnected();
+          this.newTab.disconnected();
+        }
         this.draw();
       },
     });
@@ -130,6 +147,7 @@ export class PhoneApp {
     switch (message.type) {
       case "state":
         this.workspaces = message.workspaces;
+        this.newTab.update(message.workspaces);
         this.forgetOldDrafts();
         this.draw();
         break;
@@ -158,7 +176,13 @@ export class PhoneApp {
         this.closedReason = message.reason;
         this.draw();
         break;
+      case "created":
+      case "folder":
+      case "no_folder":
+        this.newTab.answered(message);
+        break;
       default:
+        if (message.type === "failed" && this.newTab.answered(message)) break;
         this.outbox.answered(message);
     }
   }
@@ -193,6 +217,7 @@ export class PhoneApp {
     }
     this.root.addEventListener("click", (ev) => this.clicked(ev.target as Element));
     this.down.addEventListener("click", () => this.screen.jump("bottom"));
+    this.plus.addEventListener("click", () => this.askForTab());
     this.title.addEventListener("click", () => this.openMenu("tabs"));
     this.more.addEventListener("click", () => this.openMenu("more"));
     this.shade.addEventListener("click", () => this.openMenu(null));
@@ -237,12 +262,9 @@ export class PhoneApp {
 
   private goTo(tabId: string): void {
     this.openMenu(null);
-    if (this.openId === null) {
-      location.hash = `tab=${tabId}`;
-      return;
-    }
+    if (this.openId === null) history.pushState("from home", "", `#tab=${tabId}`);
     // From one tab to another, "Back" still leads to the overview.
-    history.replaceState(history.state, "", `#tab=${tabId}`);
+    else history.replaceState(history.state, "", `#tab=${tabId}`);
     this.route();
   }
 
@@ -252,8 +274,28 @@ export class PhoneApp {
     else location.hash = "";
   }
 
+  /** Opens the sheet for a new tab. "Back" closes it, so it has an address too. */
+  private askForTab(): void {
+    this.openMenu(null);
+    location.hash = this.openId ? `tab=${this.openId}&new` : "new";
+  }
+
   private route(first = false): void {
-    const tabId = /^#tab=([\w-]+)$/.exec(location.hash)?.[1] ?? null;
+    const [, tabId = null, flag] = /^#(?:tab=([\w-]+))?&?(new)?$/.exec(location.hash) ?? [];
+    // On a page that was loaded again, "Back" would leave it instead of closing the sheet.
+    const isNew = flag !== undefined && !first;
+    if (flag && first) history.replaceState(null, "", tabId ? `#tab=${tabId}` : "#");
+    if (isNew && !this.newTab.isOpen) this.newTab.open(this.place()?.ws.id ?? null);
+    else if (!isNew && this.newTab.isOpen) {
+      this.newTab.hide();
+      this.settle();
+      const next = this.nextId;
+      this.nextId = null;
+      if (next) {
+        this.goTo(next);
+        return;
+      }
+    }
     if (tabId !== this.openId) {
       if (this.openId === null && !first) history.replaceState("from home", "");
       this.openId = tabId;
@@ -328,6 +370,11 @@ export class PhoneApp {
     if (view) {
       this.root.style.height = `${view.height}px`;
       this.root.style.transform = `translateY(${view.offsetTop}px)`;
+    }
+    // The keyboard belongs to the sheet, and the terminal below it stays as it is.
+    if (this.newTab.isOpen) {
+      this.newTab.settle();
+      return;
     }
     const before = this.screen.fits();
     this.screen.layOut(document.activeElement === this.box);
@@ -414,6 +461,7 @@ export class PhoneApp {
     this.gate.hidden = !asking;
     this.home.hidden = asking || this.openId !== null;
     this.tabView.hidden = asking || this.openId === null;
+    this.plus.hidden = this.home.hidden || !this.workspaces;
     this.drawBanner();
     if (asking) this.drawGate();
     else if (this.openId) this.drawTab();
@@ -641,7 +689,9 @@ export class PhoneApp {
 
   private allTabs(): HTMLElement[] {
     const workspaces = this.workspaces!.filter((ws) => ws.tabs.length > 0);
-    return workspaces.flatMap((ws) => [h("h2", {}, ws.name), this.tabs(ws)]);
+    const add = h("button", { class: "add" }, icon("plus", 2.4), "New tab");
+    add.addEventListener("click", () => this.askForTab());
+    return [...workspaces.flatMap((ws) => [h("h2", {}, ws.name), this.tabs(ws)]), add];
   }
 
   private rareActions(tab: PhoneTab): HTMLElement[] {

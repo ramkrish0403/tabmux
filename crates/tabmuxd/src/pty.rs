@@ -222,14 +222,26 @@ pub struct PtySession {
     pub exited_code: Arc<Mutex<Option<i32>>>,
 }
 
+/// Holds the first message for an agent that a new shell starts.
+pub const MESSAGE_VARIABLE: &str = "TABMUX_MESSAGE";
+
+/// What a new shell begins with.
+#[derive(Default)]
+pub struct Begin<'a> {
+    pub scrollback: Option<&'a str>,
+    pub notice: Option<&'a str>,
+    /// The command that brings back an agent's chat.
+    pub resume: Option<&'a str>,
+    /// For `MESSAGE_VARIABLE`.
+    pub message: Option<&'a str>,
+}
+
 impl PtySession {
     pub fn spawn(
         tab_id: String,
         cwd: &str,
         size: TermSize,
-        restored_scrollback: Option<&str>,
-        notice: Option<&str>,
-        resume_cmd: Option<String>,
+        begin: Begin<'_>,
         events: broadcast::Sender<ServerEvent>,
         attention_changed: Arc<Notify>,
     ) -> Result<Self, String> {
@@ -257,6 +269,10 @@ impl PtySession {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TABMUX_TAB_ID", &tab_id);
         cmd.env("TABMUX_SOCKET", tabmux_protocol::default_socket_path());
+        match begin.message {
+            Some(message) => cmd.env(MESSAGE_VARIABLE, message),
+            None => cmd.env_remove(MESSAGE_VARIABLE),
+        }
 
         let child = pair
             .slave
@@ -275,18 +291,18 @@ impl PtySession {
             .take_writer()
             .map_err(|e| format!("take writer failed: {e}"))?;
 
-        let mut term_state = TerminalState::new(cols, rows, restored_scrollback);
-        if let Some(n) = notice {
+        let mut term_state = TerminalState::new(cols, rows, begin.scrollback);
+        if let Some(n) = begin.notice {
             term_state.push_notice(n);
         }
-        if let Some(ref rc) = resume_cmd {
+        if let Some(rc) = begin.resume {
             term_state.push_notice(&format!("resuming session: {rc}"));
         }
         let state = Arc::new(Mutex::new(term_state));
         let exited_code = Arc::new(Mutex::new(None));
 
         // If an agent resume command is requested, write it after a brief shell-init delay.
-        if let Some(rc) = resume_cmd {
+        if let Some(rc) = begin.resume {
             let _ = writer.write_all(format!("{rc}\n").as_bytes());
             let _ = writer.flush();
         }
