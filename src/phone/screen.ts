@@ -213,7 +213,8 @@ export class Screen {
       cursorStyle: "bar",
       cursorInactiveStyle: "bar",
       theme: THEME,
-      linkHandler: { activate: (_ev, address) => this.follow(address) },
+      // Files too.
+      linkHandler: { activate: (_ev, address) => this.follow(address), allowNonHttpProtocols: true },
     });
     term.loadAddon(new Unicode11Addon());
     term.unicode.activeVersion = "11";

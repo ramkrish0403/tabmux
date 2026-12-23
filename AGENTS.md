@@ -67,6 +67,7 @@ Preserve these behaviors when modifying the codebase:
 6. **Read-only preview tab isolation (`src-tauri/src/preview.rs`, `src/previewManager.ts`, `src/markdown.ts`):**
    - Preview tabs (`TabKind::Markdown`, `TabKind::Html`) spawn zero PTYs in `tabmuxd`, deduplicate per workspace, insert right beside the invoking tab, and persist across restarts/quits.
    - `PreviewHttpServer` must start lazily, bind strictly to `127.0.0.1:0`, gate every directory behind a random per-folder token, and reject any canonicalized path outside the registered root directory.
+   - The code for finding, sharing and reading files is in `crates/tabmux-protocol/src/files.rs`, used by the window for own files and by `tabmuxd` for other devices. `src/pageFrame.ts` shows HTML pages in both interfaces. It loads a new version behind the old one, and `place.js`, which the servers add to each page, keeps the place.
    - HTML preview iframes must keep `sandbox="allow-scripts"` **without** `allow-same-origin` so previewed pages never gain access to Tauri IPC, and `renderMarkdown()` must escape all raw HTML and reject `javascript:`/`vbscript:`/`data:` link schemes.
 
 7. **Workspace folders and session restore (`crates/tabmuxd/src/manager.rs`):**
@@ -108,6 +109,8 @@ Preserve these behaviors when modifying the codebase:
    - Closing a tab from the phone needs no answer, because the list tells when it is gone. After a lost connection the page must not ask again on its own: somebody may use the tab by then.
    - Several laptops share one page (`src/phone/laptops.ts`). The page connects to each one directly and has a token for each. A laptop never passes on anything but the names and addresses of the others. The page only asks to be allowed when the user taps **Connect**. Laptops may run different versions: ignore unknown requests, and add new fields as optional ones.
    - Tab IDs alone do not say where a tab is. Answers count only if they come from the laptop that was asked (`openOn` in `src/phone/app.ts`).
+   - Files (`phone/files.rs`) are served at `/file/<token>/`. A token belongs to one file, opens only the folder it is in, and is given only to allowed devices through their connection. Forgetting a device ends all of them. Keep `sandbox` in the `Content-Security-Policy` of that path, and never let a previewed page read other files as text.
+   - Whoever shows a file asks for its version of a file every 2 seconds. Nothing is watched, so nothing has to be cleaned up.
    - What a phone shows or opens never changes what is selected here. Agent results count as seen only while the window has the focus or a phone shows the tab.
 
 11. **Other laptops (`crates/tabmuxd/src/laptops/`, `crates/tabmuxd/src/manager/laptops.rs`, `src/laptopPanel.ts`):**
@@ -116,6 +119,7 @@ Preserve these behaviors when modifying the codebase:
    - Everything there has the ID `laptop/id` (`far_id`). `Errand::from` in `requests.rs` decides what goes there. Requests that wait for an answer must not hold up typing (`Errand::Slow`), and are never sent again after a lost connection. What is typed while a laptop is away is dropped, not kept. Only a terminal that still loads keeps it, for 5 seconds.
    - Terminals there arrive as events: `TabPicture` starts one over, `TabOutput` follows. Everybody hears about a size before the output drawn for it.
    - The screen used last decides the size: selecting, clicking and typing count, a new window size alone does not. Only that screen answers programs' questions (`src/terminalAnswers.ts`), and nobody answers what is replayed. A new kind of question that xterm.js learns to answer has to be added there.
+   - Files there are fetched by the loopback server for previews (`src-tauri/src/preview/server.rs`). The window never loads from another laptop directly. Ask for files only if the laptop reports `shows_files`.
    - The selection is kept here (`manager/laptops.rs`) and never changes the other laptop's. While something there is selected, no own tab is on the screen, so results in own tabs stay unseen.
    - Send requests about laptops only to daemons that report `laptops` in their state. Laptops may run different versions: ignore what is unknown and make new fields optional.
    - `tests/laptops.rs` runs two real daemons, at `127.0.0.1` and `::1`, because macOS has no other loopback addresses.

@@ -377,11 +377,12 @@ impl SessionManager {
         }
     }
 
-    /// Agents that are started or ended by hand do not tell anyone.
+    /// Agents that are started or ended by hand do not tell anyone, and neither does a
+    /// shell that goes to another folder.
     pub fn notice_agents(&mut self) {
-        let before = self.agents();
+        let before = self.agents_and_folders();
         self.refresh_metadata(false);
-        if self.agents() != before {
+        if self.agents_and_folders() != before {
             self.emit_state();
         }
     }
@@ -395,9 +396,9 @@ impl SessionManager {
         }
     }
 
-    fn agents(&self) -> Vec<Option<String>> {
+    fn agents_and_folders(&self) -> Vec<(Option<String>, String)> {
         let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
-        tabs.map(|t| t.agent.as_ref().map(|a| a.tool.clone()))
+        tabs.map(|t| (t.agent.as_ref().map(|a| a.tool.clone()), t.cwd.clone()))
             .collect()
     }
 

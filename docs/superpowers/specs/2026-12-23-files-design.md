@@ -6,8 +6,8 @@ Markdown and HTML files that an agent made, shown where the user talks to it: on
 
 **On the phone**
 
-- A tap on a file name in the terminal opens the file over the whole screen. Going back returns to the terminal.
-- The message box stays below it, with the agent's last answer above, so that a design can be discussed while looking at it.
+- Names of files that exist are underlined in the terminal. A tap on one opens the file over the whole screen. Going back returns to the terminal.
+- The message box stays below it, with the agent's last answer above, so that a design can be discussed while looking at it. Agents that report nothing have just the message box.
 - The menu under the title lists the workspace's files below its tabs, newest first: open previews, and files that were mentioned in its terminals.
 - **Laptop width** shows an HTML page as wide as on a laptop, only smaller. The ⋯ menu shows the source.
 

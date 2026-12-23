@@ -86,6 +86,7 @@ Click the phone at the top of the sidebar and switch on **Use tabmux from your o
 The page shows which agents need you, and all your workspaces. Open a terminal to read along, tap one of the offered numbers, use the row of keys, or write a message.
 
 - **Changing tabs:** tap the name at the top for the other tabs and workspaces, or swipe the terminal to the side for the next workspace.
+- **Designs and documents:** names of Markdown and HTML files in a terminal are underlined. Tap one to see it, and go on writing to the agent below it. It refreshes when the agent changes the file. **Laptop width** shows a page as it looks on a big screen. The name at the top lists the workspace's other files.
 - **New tab** starts a terminal or an agent, with its first message if you like. Choose a workspace for it, or a folder on the computer that becomes a new one. The computer's screen stays where it is.
 - **Several laptops:** switch it on on each of them. They then show up on the same page, as **Connect** and their name. Tap that and choose **Allow** on that laptop. After that the page lists what needs you on all of them, and **New tab** asks for the laptop first. One that sleeps is greyed out, the others go on.
 - **⋯** at the top holds what you rarely need, and **Close tab**. It asks first, because whatever runs in the tab stops.
@@ -109,7 +110,8 @@ Switch on **Use tabmux from your other devices** on each of them, as above. They
 - **New, renamed, closed:** point at the name and click **+** to open one of its folders as a workspace. Right-click a tab or workspace for the rest.
 - **Same terminal, two screens:** it has the size of the screen you used last. Click or type on the other one to use it there.
 - **Asleep or closed:** the laptop is greyed out and comes back by itself. Its agents pause while it sleeps.
-- **Browser and preview tabs** stay on their laptop. Links in its terminals open in your default browser.
+- **Designs and documents:** `Ctrl+Click` (`Cmd+Click` on macOS) a Markdown or HTML file in its terminals, as in your own. The file stays there and you see it here.
+- **Browser tabs** stay on their laptop. Links in its terminals open in your default browser.
 - To end it, right-click the name and choose **Disconnect**.
 
 Both laptops need a version with this feature. After updating, close the window once and open tabmux again.

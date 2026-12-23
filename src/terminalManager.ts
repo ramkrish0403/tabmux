@@ -335,8 +335,10 @@ export class TerminalManager {
       linkHandler: {
         activate: (_ev, uri) => {
           if (/^file:/i.test(uri)) void this.openFile(tabId, uri);
-          else this.hooks.onOpenUrl(tabId, uri);
+          else if (/^https?:/i.test(uri)) this.hooks.onOpenUrl(tabId, uri);
         },
+        // Files too.
+        allowNonHttpProtocols: true,
         // Their text can differ from their address.
         hover: (_ev, uri) => {
           container.title = uri;

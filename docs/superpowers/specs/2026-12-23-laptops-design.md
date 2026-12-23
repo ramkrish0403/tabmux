@@ -9,7 +9,7 @@ The workspaces of the user's other laptops, in the sidebar below the own ones.
 - A click shows its tabs at the top, after a label with the laptop's name, so that nobody types into the wrong computer. The terminal works like any other: typing, pasting, shortcuts, scrolling.
 - Tabs and workspaces there can be opened, renamed and closed from here. **+** beside the name opens a folder of that laptop as a new workspace.
 - A laptop that sleeps is greyed out. What was on the screen stays readable.
-- Browser and preview tabs stay on their laptop, because logins and files are there.
+- Browser tabs stay on their laptop, because the logins are there. Markdown and HTML files can be seen from here, see [the design for files](2026-12-23-files-design.md).
 
 ## Decisions
 

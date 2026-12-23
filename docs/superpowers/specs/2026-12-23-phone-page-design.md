@@ -8,7 +8,7 @@ Steer the agents on a laptop from a phone, over Tailscale, without an app.
 - The page lists what needs the user, what has finished, and the workspaces with their terminal tabs. A tab shows the program's real screen, a row of keys and a message box.
 - **New tab** opens a terminal or an agent, with a first message if wanted, in a workspace or in a folder of the laptop that becomes a new one.
 - **Close tab** is in the ⋯ menu and asks first. The question names what stops, and the workspace if it closes too.
-- Browser and preview tabs stay on the laptop.
+- Browser tabs stay on the laptop. Markdown and HTML files can be read on the phone, see [the design for files](2026-12-23-files-design.md).
 - The user's other laptops appear on the same page: what needs the user first, from all of them, then the workspaces of each. A new tab can start on any of them.
 
 Steps: (1) one laptop: see tabs, open one, answer an agent; (2) new tabs and workspaces; (3) several laptops on one page.

@@ -202,7 +202,7 @@ async fn windows_hear_about_it_without_asking() {
         name: None,
         cwd: None
     });
-    let mut wait_for = async |shown: bool, input: &str| {
+    let mut wait_for = async |input: &str, ready: &dyn Fn(&StateSnapshot) -> bool| {
         ask!(ClientRequest::WriteInput {
             tab_id: tab_id.clone(),
             data: input.as_bytes().to_vec(),
@@ -214,7 +214,7 @@ async fn windows_hear_about_it_without_asking() {
                     event: ServerEvent::StateChanged { state },
                 } = message
                 {
-                    if attention(&state, &tab_id).is_some() == shown {
+                    if ready(&state) {
                         break;
                     }
                 }
@@ -225,9 +225,11 @@ async fn windows_hear_about_it_without_asking() {
             .expect("no state message");
     };
     let line = "sh -c 'printf \"\\033]7501;state=blocked\\007\"; exec sleep 60'\n";
-    wait_for(true, line).await;
+    wait_for(line, &|state| attention(state, &tab_id).is_some()).await;
     // Stopped with Ctrl+C, so it says nothing more itself.
-    wait_for(false, "\x03").await;
+    wait_for("\x03", &|state| attention(state, &tab_id).is_none()).await;
+    // Names of files in the terminal start in its folder.
+    wait_for("cd /\n", &|state| state.workspaces[0].tabs[0].cwd == "/").await;
     ask!(ClientRequest::Shutdown);
     let _ = daemon.await;
 }
