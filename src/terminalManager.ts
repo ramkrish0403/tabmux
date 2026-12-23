@@ -7,6 +7,7 @@ import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLink
 import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isMacPlatform } from "./state";
 import { BottomKeeper, jumpKeys, type JumpTarget } from "./terminalScroll";
+import { THEME } from "./terminalTheme";
 import type { ResolvedPreview } from "./types";
 
 export interface TerminalManagerHooks {
@@ -32,30 +33,6 @@ interface ManagedTerminal {
   lastCols: number;
   lastRows: number;
 }
-
-const THEME = {
-  background: "#14151c",
-  foreground: "#d7dce8",
-  cursor: "#56d4dd",
-  cursorAccent: "#14151c",
-  selectionBackground: "rgba(86, 212, 221, 0.24)",
-  black: "#1b1d26",
-  red: "#f38ba8",
-  green: "#a6e3a1",
-  yellow: "#f9e2af",
-  blue: "#89b4fa",
-  magenta: "#cba6f7",
-  cyan: "#56d4dd",
-  white: "#bac2de",
-  brightBlack: "#585b70",
-  brightRed: "#f38ba8",
-  brightGreen: "#a6e3a1",
-  brightYellow: "#f9e2af",
-  brightBlue: "#89b4fa",
-  brightMagenta: "#cba6f7",
-  brightCyan: "#89dceb",
-  brightWhite: "#f5f7ff",
-};
 
 export class TerminalManager {
   private readonly host: HTMLElement;

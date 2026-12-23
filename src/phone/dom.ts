@@ -1,0 +1,37 @@
+type Child = Node | string | null | undefined | false;
+
+/** Creates an element. Names and messages come from programs, so text is only ever
+ * added as text. */
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  attributes: Record<string, string | boolean>,
+  ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const element = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (value !== false) element.setAttribute(name, value === true ? "" : value);
+  }
+  element.append(...children.filter((c): c is Node | string => !!c));
+  return element;
+}
+
+const PATHS = {
+  back: "M15 5l-7 7 7 7",
+  chevron: "M8 4l8 8-8 8",
+  send: "M12 20V5M5 12l7-7 7 7",
+  down: "M12 4v15M5 12l7 7 7-7",
+  shell: "M4 6l6 6-6 6M12 19h8",
+};
+
+export function icon(name: keyof typeof PATHS, width = 2.2): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  const attributes = {
+    viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": String(width),
+    "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+  };
+  for (const [key, value] of Object.entries(attributes)) svg.setAttribute(key, value);
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", PATHS[name]);
+  svg.append(path);
+  return svg;
+}
