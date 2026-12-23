@@ -10,6 +10,8 @@ const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Request {
     pub method: String,
     pub path: String,
+    /// What follows the question mark.
+    pub query: String,
     headers: Vec<(String, String)>,
 }
 
@@ -62,9 +64,11 @@ impl Request {
                 Some((name.to_ascii_lowercase(), value.trim().to_string()))
             })
             .collect::<Option<Vec<_>>>()?;
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
         Some(Self {
             method: method.into(),
-            path: target.split('?').next()?.into(),
+            path: path.into(),
+            query: query.into(),
             headers,
         })
     }
@@ -143,8 +147,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            (request.method.as_str(), request.path.as_str()),
-            ("GET", "/ws")
+            (
+                request.method.as_str(),
+                request.path.as_str(),
+                request.query.as_str()
+            ),
+            ("GET", "/ws", "x=1")
         );
         assert_eq!(request.host(), Some("laptop"));
         assert!(request.is_from_own_page());

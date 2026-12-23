@@ -1,6 +1,6 @@
 //! One device that uses the terminals, from its first message to its last: an open page
 //! on the phone, or another laptop.
-use super::messages::{listed, FromDevice, Workspace};
+use super::messages::{listed, FromDevice, ListedFile, Reader, SharedFile, Workspace};
 use super::tailscale::Peer;
 use super::{Done, Outcome, Phone, Task};
 use crate::manager::Device;
@@ -8,6 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
+use tabmux_protocol::files::ResolvedPreview;
 use tabmux_protocol::{ServerEvent, StateSnapshot, TermSize};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, Notify};
@@ -43,6 +44,8 @@ enum ToDevice<'a> {
     Welcome {
         start_id: &'a str,
         laptop: &'a str,
+        /// It can be asked for files.
+        files: bool,
     },
     State {
         workspaces: &'a [Workspace],
@@ -92,6 +95,23 @@ enum ToDevice<'a> {
     NoFolder {
         id: Option<&'a str>,
         reason: &'a str,
+    },
+    File {
+        id: &'a str,
+        #[serde(flatten)]
+        file: &'a SharedFile,
+    },
+    NoFile {
+        id: &'a str,
+        reason: &'a str,
+    },
+    Files {
+        id: &'a str,
+        files: &'a [ListedFile],
+    },
+    Found {
+        id: &'a str,
+        files: &'a [ResolvedPreview],
     },
     /// This message never arrived.
     Unknown {
@@ -183,7 +203,12 @@ pub(super) async fn run(
     let device = recognise(&phone, &mut socket, &peer, laptop, is_laptop).await;
     phone.desk().drop_ended_requests();
     phone.publish().await;
-    let Ok((device, quiet)) = device else {
+    let Ok(Recognised {
+        device,
+        quiet,
+        reader,
+    }) = device
+    else {
         socket.close().await;
         return;
     };
@@ -196,6 +221,7 @@ pub(super) async fn run(
         socket,
         peer,
         is_laptop,
+        reader,
         quiet,
         connection,
         open: None,
@@ -225,21 +251,42 @@ pub(super) async fn run(
     socket.close().await;
 }
 
-/// Finds out which allowed device this is, or asks the user to allow it. Also returns
-/// whether it wants no lists.
+struct Recognised {
+    device: String,
+    /// It wants no lists.
+    quiet: bool,
+    reader: Reader,
+}
+
+/// Finds out which allowed device this is, or asks the user to allow it.
 async fn recognise(
     phone: &Phone,
     socket: &mut Socket,
     peer: &Peer,
     laptop: &str,
     is_laptop: bool,
-) -> Result<(String, bool), Ended> {
+) -> Result<Recognised, Ended> {
     let hello = timeout(SILENCE, socket.receive()).await;
-    let Ok(Ok(Received::Message(FromDevice::Hello { token, ask, quiet }))) = hello else {
+    let Ok(Ok(Received::Message(FromDevice::Hello {
+        token,
+        ask,
+        quiet,
+        files,
+    }))) = hello
+    else {
         return Err(Ended);
     };
+    let reader = match is_laptop {
+        true => Reader::Laptop { shows_files: files },
+        false => Reader::Phone,
+    };
+    let recognised = |device| Recognised {
+        device,
+        quiet,
+        reader,
+    };
     if let Some(device) = token.and_then(|token| phone.desk().device(&token, peer, is_laptop)) {
-        return Ok((device, quiet));
+        return Ok(recognised(device));
     }
     let asked = ask.then(|| phone.desk().request(peer, is_laptop)).flatten();
     let Some((code, mut answer)) = asked else {
@@ -265,7 +312,7 @@ async fn recognise(
                 };
                 socket.send(ToDevice::Allowed { token: &token }).await?;
                 let device = phone.desk().device(&token, peer, is_laptop);
-                return Ok((device.ok_or(Ended)?, quiet));
+                return Ok(recognised(device.ok_or(Ended)?));
             }
             // Whatever it wants, it has to wait.
             message = socket.receive() => {
@@ -287,6 +334,7 @@ struct Visit {
     socket: Socket,
     peer: Peer,
     is_laptop: bool,
+    reader: Reader,
     quiet: bool,
     connection: u64,
     /// The tab the device shows.
@@ -303,7 +351,11 @@ impl Visit {
     async fn stay(&mut self, end: &Notify, laptop: &str) -> Result<(), Ended> {
         let phone = Arc::clone(&self.phone);
         let start_id = phone.start_id.as_str();
-        let welcome = ToDevice::Welcome { start_id, laptop };
+        let welcome = ToDevice::Welcome {
+            start_id,
+            laptop,
+            files: true,
+        };
         self.socket.send(welcome).await?;
         let (mut events, state) = {
             let mut manager = phone.manager.lock().await;
@@ -375,9 +427,25 @@ impl Visit {
                 return Ok(());
             }
             FromDevice::Folder { id, path } => return self.show_folder(id, path).await,
+            FromDevice::File { .. } | FromDevice::Files { .. } | FromDevice::FindFiles { .. } => {
+                return self.show_files(message).await;
+            }
             FromDevice::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
             FromDevice::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
             FromDevice::Create { id, new } => (Some(id), Task::Open(new)),
+            FromDevice::Preview {
+                id,
+                workspace_id,
+                tab_id,
+                path,
+            } => {
+                let task = Task::Preview {
+                    workspace_id,
+                    tab_id,
+                    path,
+                };
+                (Some(id), task)
+            }
             FromDevice::Close { id, tab_id } => (id, Task::Close { tab_id }),
             FromDevice::CloseWorkspace { id, workspace_id } => {
                 (Some(id), Task::CloseWorkspace { workspace_id })
@@ -474,6 +542,42 @@ impl Visit {
             Err(reason) => ToDevice::NoFolder { id, reason },
         };
         self.socket.send(answer).await
+    }
+
+    async fn show_files(&mut self, question: FromDevice) -> Result<(), Ended> {
+        match question {
+            FromDevice::File {
+                id,
+                names,
+                tab_id,
+                beside,
+            } => {
+                let file = self.phone.file(names, tab_id, beside).await;
+                let answer = match &file {
+                    Ok(file) => ToDevice::File { id: &id, file },
+                    Err(reason) => ToDevice::NoFile { id: &id, reason },
+                };
+                self.socket.send(answer).await
+            }
+            FromDevice::Files { id, workspace_id } => {
+                let files = self.phone.files_of(&workspace_id).await.unwrap_or_default();
+                let answer = ToDevice::Files {
+                    id: &id,
+                    files: &files,
+                };
+                self.socket.send(answer).await
+            }
+            FromDevice::FindFiles { id, folder, names } => {
+                let files = self.phone.find_files(folder, names).await;
+                let files = files.unwrap_or_default();
+                let answer = ToDevice::Found {
+                    id: &id,
+                    files: &files,
+                };
+                self.socket.send(answer).await
+            }
+            _ => Ok(()),
+        }
     }
 
     async fn report(&mut self, id: &str, outcome: Option<&Outcome>) -> Result<(), Ended> {
@@ -610,7 +714,7 @@ impl Visit {
         if self.quiet {
             return Ok(());
         }
-        let listed = listed(state, self.is_laptop);
+        let listed = listed(state, self.reader);
         if first || listed != self.listed {
             self.listed = listed;
             let workspaces = &self.listed;

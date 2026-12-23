@@ -1,61 +1,14 @@
-import type { IBufferLine, ILink, ILinkProvider, Terminal } from "@xterm/xterm";
+import type { ILink, ILinkProvider, Terminal } from "@xterm/xterm";
 import { backend } from "./backend";
+import { extractPreviewCandidates, readLogicalLine } from "./paths";
 import { isMacPlatform } from "./state";
 import type { ResolvedPreview } from "./types";
-
-export interface PathCandidate {
-  raw: string;
-  start: number;
-  end: number;
-}
 
 export interface TerminalTabContext {
   workspaceId: string;
   cwd: string;
-}
-
-// Matches absolute, ~/, file://, or relative paths ending in .md/.markdown/.mdx/.html/.htm
-// with optional :line[:col] / :line-line or #fragment suffixes.
-const PREVIEW_PATH_REGEX =
-  /(?:file:\/\/(?:localhost)?)?(?:~\/|\/|\.{1,2}\/|[A-Za-z0-9_@.-]+\/)*[A-Za-z0-9_@.%+-]+\.(?:markdown|mdx|md|html|htm)(?::\d+(?:-\d+)?(?::\d+)?)?(?:#[A-Za-z0-9_.-]+)?/gi;
-
-/**
- * Extract candidate `.md`/`.html` file paths from a logical line of terminal output.
- * Excludes `http://` and `https://` URLs so WebLinksAddon handles web links.
- */
-export function extractPreviewCandidates(text: string): PathCandidate[] {
-  const results: PathCandidate[] = [];
-  PREVIEW_PATH_REGEX.lastIndex = 0;
-
-  let match: RegExpExecArray | null;
-  while ((match = PREVIEW_PATH_REGEX.exec(text)) !== null) {
-    const raw = match[0];
-    const start = match.index;
-    const end = start + raw.length;
-
-    // Skip protocol-relative URLs (//host/...) and http(s):// URLs
-    if (raw.startsWith("//")) {
-      continue;
-    }
-    const before = text.slice(Math.max(0, start - 64), start);
-    if (/https?:(?:\/\/[^\s"'`<>()[\]]*)?$/i.test(before)) {
-      continue;
-    }
-
-    // Skip if glued directly after an alphanumeric or email `@` (e.g. user@domain.md)
-    if (start > 0 && /[A-Za-z0-9@]/.test(text[start - 1])) {
-      continue;
-    }
-
-    // Skip if followed immediately by another identifier character or slash
-    if (end < text.length && /[A-Za-z0-9_/]/.test(text[end])) {
-      continue;
-    }
-
-    results.push({ raw, start, end });
-  }
-
-  return results;
+  /** The laptop the tab is on, unless it is this one. */
+  laptopId: string | null;
 }
 
 interface CacheEntry {
@@ -81,52 +34,6 @@ function showLinkTooltip(ev: MouseEvent, text: string): void {
 
 function hideLinkTooltip(): void {
   sharedTooltip?.classList.remove("visible");
-}
-
-/**
- * Collect the full unwrapped logical line containing 1-based `bufferLineNumber`,
- * returning its text and per-row column offsets so wrapped paths still highlight
- * and open cleanly.
- */
-function readLogicalLine(
-  term: Terminal,
-  bufferLineNumber: number,
-): { text: string; startRow: number; rowLengths: number[] } | null {
-  const buf = term.buffer.active;
-  const zeroRow = bufferLineNumber - 1;
-  const line = buf.getLine(zeroRow);
-  if (!line) return null;
-
-  // Walk upward to the start of the wrapped sequence.
-  let start = zeroRow;
-  while (start > 0) {
-    const cur = buf.getLine(start);
-    if (!cur || !cur.isWrapped) break;
-    start--;
-  }
-
-  // Walk downward while subsequent rows are wrapped continuations.
-  const rows: IBufferLine[] = [];
-  let r = start;
-  while (r < buf.length) {
-    const cur = buf.getLine(r);
-    if (!cur) break;
-    if (r > start && !cur.isWrapped) break;
-    rows.push(cur);
-    r++;
-  }
-
-  const rowLengths: number[] = [];
-  let text = "";
-  for (let idx = 0; idx < rows.length; idx++) {
-    const isLast = idx === rows.length - 1;
-    // Trim right whitespace ONLY on the final row so wrapped rows preserve exact widths.
-    const segment = rows[idx].translateToString(isLast);
-    rowLengths.push(segment.length);
-    text += segment;
-  }
-
-  return { text, startRow: start + 1, rowLengths };
 }
 
 function offsetToBufferPos(
@@ -228,7 +135,7 @@ export function registerPreviewLinkProvider(
       }
 
       void backend
-        .resolvePreviewPaths(ctx.cwd, missing)
+        .resolvePreviewPaths(ctx.cwd, missing, ctx.laptopId)
         .then((resolvedList) => {
           const byRaw = new Map<string, ResolvedPreview>();
           for (const item of resolvedList) {

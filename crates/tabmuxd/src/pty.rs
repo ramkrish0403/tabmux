@@ -4,16 +4,22 @@ use crate::lines::{self, at_least_one};
 use crate::process::{inspect_pty_foreground, ProcessInfo};
 use crate::status::{self, StatusTracker};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::os::fd::{BorrowedFd, RawFd};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tabmux_protocol::{Attention, ServerEvent, SizeChange, TermSize};
+use tabmux_protocol::{files, Attention, ServerEvent, SizeChange, TermSize};
 use tokio::sync::{broadcast, Notify};
 
 /// How much of the history phones get. Theirs is a slower connection.
 pub const PICTURE_HISTORY: usize = 96 * 1024;
+
+/// How many names of files are remembered for each terminal.
+const MAX_NAMES: usize = 100;
+/// Lines of the history in which they are looked for.
+const SEARCHED_LINES: usize = 2000;
 
 const ALT_ENTER_SEQS: &[&[u8]] = &[b"\x1b[?1049h", b"\x1b[?1047h", b"\x1b[?47h"];
 const ALT_EXIT_SEQS: &[&[u8]] = &[b"\x1b[?1049l", b"\x1b[?1047l", b"\x1b[?47l"];
@@ -54,6 +60,11 @@ pub struct TerminalState {
     /// Pure normal-screen output history (never polluted with alternate-screen TUI frames).
     normal_history: History,
     restored_prefix: Vec<u8>,
+    /// What looked like the name of a file that can be previewed, the latest last.
+    /// Programs that use the whole screen keep no history to look through.
+    names: VecDeque<String>,
+    /// The screen changed since it was looked through.
+    has_news: bool,
     cols: u16,
     rows: u16,
 }
@@ -80,9 +91,24 @@ impl TerminalState {
             parser: lines::screen(TermSize { cols, rows }),
             normal_history: History::new(TermSize { cols, rows }),
             restored_prefix,
+            names: VecDeque::new(),
+            has_news: false,
             cols,
             rows,
         }
+    }
+
+    /// Looks for names of files on the screen, if it has changed.
+    fn notice_names(&mut self) {
+        if !std::mem::take(&mut self.has_news) {
+            return;
+        }
+        for name in files::mentioned(&self.parser.screen().contents()) {
+            self.names.retain(|known| *known != name);
+            self.names.push_back(name);
+        }
+        let too_many = self.names.len().saturating_sub(MAX_NAMES);
+        self.names.drain(..too_many);
     }
 
     pub fn push_notice(&mut self, msg: &str) {
@@ -91,6 +117,7 @@ impl TerminalState {
     }
 
     pub fn process_output(&mut self, bytes: &[u8]) {
+        self.has_news = true;
         let was_alt = self.parser.screen().alternate_screen();
         self.parser.process(bytes);
         let is_alt = self.parser.screen().alternate_screen();
@@ -507,6 +534,29 @@ impl PtySession {
 
     pub fn attention(&self) -> Option<Attention> {
         self.status.lock().ok()?.attention()
+    }
+
+    /// The last answer of the agent.
+    pub fn said(&self) -> Option<String> {
+        self.status.lock().ok()?.said().map(str::to_string)
+    }
+
+    pub fn notice_names(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.notice_names();
+        }
+    }
+
+    /// What looks like the name of a file that can be previewed, in all that is known of
+    /// the terminal.
+    pub fn mentioned_names(&self) -> Vec<String> {
+        let Ok(mut state) = self.state.lock() else {
+            return Vec::new();
+        };
+        state.notice_names();
+        let mut names = files::mentioned(&state.snapshot_scrollback_text(SEARCHED_LINES));
+        names.extend(state.names.iter().cloned());
+        names
     }
 
     pub fn working(&self) -> bool {

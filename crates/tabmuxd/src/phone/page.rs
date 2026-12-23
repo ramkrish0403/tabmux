@@ -1,4 +1,5 @@
 //! The page itself. `npm run build` makes it, and `build.rs` puts it in here.
+use super::files;
 use super::http::{respond, Request};
 use super::tailscale::Me;
 use std::io;
@@ -25,16 +26,21 @@ pub async fn send(
         Some("webmanifest") => "application/manifest+json",
         _ => "application/octet-stream",
     };
-    // `serve` has checked the host. Older Safari versions do not count
-    // WebSockets as 'self'. The page shows the user's other laptops too.
-    let mut sockets = format!("ws://{}", request.header("host").unwrap_or_default());
-    for other in &me.others {
-        let port = request.port().map(|p| format!(":{p}")).unwrap_or_default();
-        sockets.push_str(&format!(" ws://{}{port}", other.address()));
-    }
+    // `serve` has checked the host. The page shows the user's other laptops too.
+    let port = request.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let others = me.others.iter().map(|o| format!("{}{port}", o.address()));
+    let own = request.header("host").unwrap_or_default().to_string();
+    let hosts: Vec<String> = std::iter::once(own).chain(others).collect();
+    let all = |scheme: &str, path: &str| {
+        let all = hosts.iter().map(|host| format!("{scheme}{host}{path}"));
+        all.collect::<Vec<_>>().join(" ")
+    };
+    // Older Safari versions do not count WebSockets as 'self'.
+    let (sockets, files) = (all("ws://", ""), all("http://", files::PATH));
     let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data:; manifest-src 'self'; connect-src 'self' {sockets}; \
+         img-src 'self' data:; manifest-src 'self'; connect-src 'self' {sockets} {files}; \
+         frame-src {files}; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );
     // Everything but the page itself has a name of its own for each version.

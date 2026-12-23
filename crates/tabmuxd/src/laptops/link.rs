@@ -1,11 +1,11 @@
 //! A connection to `tabmuxd` on another laptop. What goes through it is described in
 //! `phone/messages.rs` and `phone/connection.rs`.
-use crate::phone::messages::{FromDevice, Workspace};
+use crate::phone::messages::{FromDevice, SharedFile, Workspace};
 use crate::phone::{Other, LAPTOP_PATH};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::time::{Duration, SystemTime};
-use tabmux_protocol::TermSize;
+use tabmux_protocol::{files::ResolvedPreview, TermSize};
 use tokio::net::TcpStream;
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_tungstenite::tungstenite::{self, http::StatusCode, protocol::WebSocketConfig, Message};
@@ -40,7 +40,11 @@ pub enum FromLaptop {
     Allowed {
         token: String,
     },
-    Welcome,
+    Welcome {
+        /// It can be asked for files.
+        #[serde(default)]
+        files: bool,
+    },
     State {
         workspaces: Vec<Workspace>,
     },
@@ -76,6 +80,19 @@ pub enum FromLaptop {
     NoFolder {
         id: Option<String>,
         reason: String,
+    },
+    File {
+        id: String,
+        #[serde(flatten)]
+        file: SharedFile,
+    },
+    NoFile {
+        id: String,
+        reason: String,
+    },
+    Found {
+        id: String,
+        files: Vec<ResolvedPreview>,
     },
     Tick,
     /// What a terminal printed.
@@ -205,7 +222,10 @@ mod tests {
             FromLaptop::Unknown
         ));
         let welcome = r#"{"type":"welcome","start_id":"a","laptop":"b"}"#;
-        assert!(matches!(heard(welcome), FromLaptop::Welcome));
+        assert!(matches!(
+            heard(welcome),
+            FromLaptop::Welcome { files: false }
+        ));
         let state = r#"{"type":"state","workspaces":[
             {"id":"w","name":"n","new":true,"tabs":[{"id":"t","name":"n","new":1}]}]}"#;
         assert!(matches!(heard(state), FromLaptop::State { workspaces } if workspaces.len() == 1));

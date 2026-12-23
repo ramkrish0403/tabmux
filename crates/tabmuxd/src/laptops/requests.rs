@@ -1,12 +1,14 @@
 //! What the window asks for on another laptop.
 use super::link::FromLaptop;
 use super::Laptops;
-use crate::phone::messages::FromDevice;
+use crate::phone::messages::{FromDevice, SharedFile};
 use crate::phone::new_tab::NewTab;
 use std::sync::Arc;
 use std::time::Duration;
+use tabmux_protocol::files::ResolvedPreview;
 use tabmux_protocol::{
-    far_id, split_far_id, ClientRequest, FolderDto, LaptopStatus, ResponsePayload, TermSize,
+    far_id, split_far_id, ClientRequest, FileDto, FolderDto, LaptopStatus, ResponsePayload,
+    TermSize,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -28,6 +30,8 @@ pub(super) enum Success {
     /// The ID of the new tab.
     Opened(String),
     Folder(FolderDto),
+    File(SharedFile),
+    Files(Vec<ResolvedPreview>),
 }
 
 /// Which question this answers, and how.
@@ -52,6 +56,9 @@ pub(super) fn answer(heard: FromLaptop) -> Option<(String, Result<Success, Strin
             (id?, Ok(Success::Folder(folder)))
         }
         FromLaptop::NoFolder { id, reason } => (id?, Err(reason)),
+        FromLaptop::File { id, file } => (id, Ok(Success::File(file))),
+        FromLaptop::NoFile { id, reason } => (id, Err(reason)),
+        FromLaptop::Found { id, files } => (id, Ok(Success::Files(files))),
         _ => return None,
     })
 }
@@ -101,7 +108,13 @@ impl Errand {
             CreateWorkspace {
                 laptop_id: Some(_), ..
             }
-            | ListFolder { .. } => Ok(Self::Slow(request)),
+            | ListFolder { .. }
+            | FindFiles { .. }
+            | GetFile { .. } => Ok(Self::Slow(request)),
+            OpenPreviewTab {
+                workspace_id: Some(workspace_id),
+                ..
+            } if is_far(workspace_id) => Ok(Self::Slow(request)),
             _ => Err(request),
         }
     }
@@ -265,6 +278,39 @@ impl Laptops {
                 let id = Some(id.clone());
                 (laptop_id, FromDevice::Folder { id, path })
             }
+            ClientRequest::OpenPreviewTab {
+                workspace_id: Some(workspace_id),
+                source_tab_id,
+                file_path: path,
+                ..
+            } => {
+                let (laptop, workspace_id) = own(&workspace_id)?;
+                let source = source_tab_id.as_deref().and_then(split_far_id);
+                let message = FromDevice::Preview {
+                    id: id.clone(),
+                    workspace_id,
+                    tab_id: source.map(|(_, tab)| tab.into()),
+                    path,
+                };
+                (laptop, message)
+            }
+            ClientRequest::FindFiles {
+                laptop_id,
+                folder,
+                names,
+            } => {
+                let id = id.clone();
+                (laptop_id, FromDevice::FindFiles { id, folder, names })
+            }
+            ClientRequest::GetFile { laptop_id, path } => {
+                let message = FromDevice::File {
+                    id: id.clone(),
+                    names: vec![path],
+                    tab_id: None,
+                    beside: None,
+                };
+                (laptop_id, message)
+            }
             _ => return Err("not possible on another laptop".into()),
         };
         let is_workspace = matches!(
@@ -283,11 +329,31 @@ impl Laptops {
                 Ok(ResponsePayload::Ok)
             }
             Success::Folder(folder) => Ok(ResponsePayload::Folder { folder }),
+            Success::Files(files) => Ok(ResponsePayload::Files { files }),
+            Success::File(file) => {
+                let goal = self
+                    .goal(&laptop)
+                    .ok_or("This laptop is no longer in your network.")?;
+                let host = format!("{}:{}", goal.other.address(), goal.port);
+                let file = FileDto {
+                    url: format!("http://{host}{}", file.address),
+                    path: file.path,
+                    name: file.name,
+                    kind: file.kind,
+                    size_bytes: file.size_bytes,
+                    version: file.version,
+                };
+                Ok(ResponsePayload::File { file })
+            }
             Success::Opened(tab) => self.opened(&laptop, &tab, is_workspace).await,
         }
     }
 
     async fn ask(&self, laptop: &str, id: String, message: FromDevice) -> Result<Success, String> {
+        let is_about_files = matches!(
+            message,
+            FromDevice::File { .. } | FromDevice::FindFiles { .. } | FromDevice::Preview { .. }
+        );
         let (answer, answered) = oneshot::channel();
         let question = Question {
             id,
@@ -295,11 +361,14 @@ impl Laptops {
             answer,
         };
         let asked = self.with(laptop, |l| {
+            if is_about_files && l.questions.is_some() && !l.shows_files {
+                return Err(format!("Update tabmux on {} to see its files.", l.name()));
+            }
             let line = l.questions.as_ref();
             let sent = line.is_some_and(|line| line.send(question).is_ok());
-            (l.name(), sent)
+            Ok((l.name(), sent))
         });
-        let (name, was_sent) = asked.ok_or("This laptop is no longer in your network.")?;
+        let (name, was_sent) = asked.ok_or("This laptop is no longer in your network.")??;
         if !was_sent {
             return Err(format!("{name} does not answer."));
         }

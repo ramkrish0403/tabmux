@@ -2,8 +2,10 @@
 //! laptops.
 use super::SessionManager;
 use crate::history::{Part, CAP};
+use crate::phone::files::Traces;
 use crate::pty::PICTURE_HISTORY;
 use std::path::Path;
+use tabmux_protocol::files::classify_preview_extension;
 use tabmux_protocol::{PhoneState, ServerEvent, TermSize};
 use tokio::sync::broadcast;
 
@@ -113,6 +115,48 @@ impl SessionManager {
         self.emit_state();
         let _ = self.save_session();
         Ok(tab_id)
+    }
+
+    /// Opens a preview and returns the ID of its tab. What is selected here stays
+    /// selected.
+    pub fn open_preview_for_laptop(
+        &mut self,
+        workspace_id: String,
+        source_tab_id: Option<String>,
+        path: String,
+    ) -> Result<String, String> {
+        let kind = classify_preview_extension(Path::new(&path));
+        let kind = kind.ok_or("Only Markdown and HTML files can be shown.")?;
+        let place = Some(workspace_id);
+        let (_, tab) = self.add_preview_tab(place, source_tab_id, path, kind, None)?;
+        self.emit_state();
+        let _ = self.save_session();
+        Ok(tab.id)
+    }
+
+    /// Where names of files that a terminal mentions start.
+    pub fn folders_of(&self, tab_id: &str) -> Vec<String> {
+        let mut all = self
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.tabs.iter().map(move |t| (ws, t)));
+        let found = all.find(|(_, tab)| tab.id == tab_id);
+        let folders = found.map(|(ws, tab)| [Some(tab.cwd.clone()), ws.folder.clone()]);
+        folders.into_iter().flatten().flatten().collect()
+    }
+
+    /// Which files a workspace has to do with. They may no longer exist.
+    pub fn traces_of(&self, workspace_id: &str) -> Traces {
+        let Some(ws) = self.workspaces.iter().find(|ws| ws.id == workspace_id) else {
+            return Traces::default();
+        };
+        let ptys = ws.tabs.iter().filter_map(|t| Some((t, t.pty.as_ref()?)));
+        Traces {
+            open: ws.tabs.iter().filter_map(|t| t.file_path.clone()).collect(),
+            mentioned: ptys
+                .map(|(tab, pty)| (pty.mentioned_names(), self.folders_of(&tab.id)))
+                .collect(),
+        }
     }
 
     /// Ends what runs in a terminal, and removes its tab.

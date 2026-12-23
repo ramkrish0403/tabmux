@@ -3,6 +3,7 @@
 mod awake;
 mod connection;
 mod desk;
+pub(crate) mod files;
 mod http;
 pub(crate) mod messages;
 pub(crate) mod new_tab;
@@ -15,12 +16,14 @@ pub(crate) use desk::Key;
 use http::Request;
 use new_tab::NewTab;
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
+use tabmux_protocol::files::Shares;
 pub(crate) use tailscale::Other;
 use tailscale::{Me, Peer};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -76,6 +79,8 @@ pub struct Phone {
     /// typing, so that messages do not mix.
     done: Mutex<VecDeque<(String, Outcome)>>,
     network: watch::Sender<Network>,
+    /// Files that devices show.
+    shares: Arc<Shares>,
 }
 
 impl Phone {
@@ -95,6 +100,7 @@ impl Phone {
             connections: AtomicU64::new(1),
             done: Default::default(),
             network: Default::default(),
+            shares: Default::default(),
         });
         tokio::spawn(Arc::clone(&phone).stay_reachable());
         tokio::spawn(Arc::clone(&phone).stay_awake());
@@ -160,11 +166,11 @@ impl Phone {
 
     /// Ends it for both directions. The other laptop notices when it is refused.
     pub(crate) async fn forget_laptop(&self, node: &str) -> Result<(), String> {
-        self.change(|desk| {
+        let forgotten = self.change(|desk| {
             desk.forget_laptop(node);
             Ok(())
-        })
-        .await
+        });
+        self.end_shares_after(forgotten).await
     }
 
     pub async fn set(&self, enabled: Option<bool>, keep_awake: Option<bool>) -> Result<(), String> {
@@ -188,11 +194,21 @@ impl Phone {
     }
 
     pub async fn forget(&self, device_id: &str) -> Result<(), String> {
-        self.change(|desk| {
+        let forgotten = self.change(|desk| {
             desk.forget(device_id);
             Ok(())
-        })
-        .await
+        });
+        self.end_shares_after(forgotten).await
+    }
+
+    /// The other devices ask for their files again by themselves.
+    async fn end_shares_after(
+        &self,
+        forgotten: impl Future<Output = Result<(), String>>,
+    ) -> Result<(), String> {
+        let done = forgotten.await;
+        self.shares.clear();
+        done
     }
 
     async fn change(
@@ -356,6 +372,10 @@ impl Phone {
                 connection::run(self, stream, peer, me.short_name(), is_laptop).await;
                 Ok(())
             }
+            ("GET", path) if path.starts_with(files::PATH) => {
+                let target = &path[files::PATH.len()..];
+                self.send_file(&mut stream, target, &request, &me).await
+            }
             ("GET", path) => page::send(&mut stream, path, &request, &me).await,
             _ => {
                 refuse(
@@ -431,6 +451,15 @@ impl Phone {
                 Ok(Done::Typed)
             }
             Task::Open(new) => self.open_tab(new).await.map(Done::Opened),
+            Task::Preview {
+                workspace_id,
+                tab_id,
+                path,
+            } => {
+                let mut manager = self.manager.lock().await;
+                let opened = manager.open_preview_for_laptop(workspace_id, tab_id, path)?;
+                Ok(Done::Opened(opened))
+            }
             Task::Close { tab_id } => {
                 self.manager.lock().await.close_for_phone(&tab_id);
                 Ok(Done::Changed)
@@ -483,6 +512,12 @@ enum Task {
         text: String,
     },
     Open(NewTab),
+    /// Opens a tab for a file.
+    Preview {
+        workspace_id: String,
+        tab_id: Option<String>,
+        path: String,
+    },
     Close {
         tab_id: String,
     },

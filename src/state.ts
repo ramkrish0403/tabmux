@@ -5,6 +5,11 @@ export function isFar(id: string): boolean {
   return id.includes("/");
 }
 
+/** The laptop in such an ID, or null for this one. */
+export function laptopIdOf(id: string): string | null {
+  return isFar(id) ? id.slice(0, id.indexOf("/")) : null;
+}
+
 /** The own workspaces and then those of the other laptops, as in the sidebar. */
 export function allWorkspaces(state: StateSnapshot, folded?: ReadonlySet<string>): WorkspaceDto[] {
   const laptops = (state.laptops ?? []).filter((laptop) => !folded?.has(laptop.id));

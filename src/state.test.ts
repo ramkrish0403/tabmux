@@ -9,6 +9,7 @@ import {
   getAdjacentWorkspaceId,
   getWorkspaceSubtitle,
   isMacPlatform,
+  laptopIdOf,
   laptopOf,
   linkTarget,
 } from "./state";
@@ -110,6 +111,8 @@ describe("other laptops", () => {
   it("knows where a workspace is", () => {
     expect(laptopOf(state, "mac/b")?.name).toBe("macbook");
     expect(laptopOf(state, "ws-1")).toBeNull();
+    expect(laptopIdOf("mac/b-t")).toBe("mac");
+    expect(laptopIdOf("ws-1")).toBeNull();
   });
 
   it("goes on to their workspaces and tabs", () => {

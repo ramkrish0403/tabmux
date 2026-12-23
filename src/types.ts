@@ -67,6 +67,8 @@ export interface LaptopDto {
   /** The number both show while the user has to allow it there. */
   code?: string | null;
   workspaces: WorkspaceDto[];
+  /** Missing if its version cannot show its files here. */
+  shows_files?: boolean;
 }
 
 /** A folder of another laptop. */
@@ -106,7 +108,8 @@ export interface PreviewFileContent {
   file_name: string;
   kind: TabKind;
   content: string;
-  modified_ms: number;
+  /** Changes when the file does, or something its page loaded. */
+  version: number;
   size_bytes: number;
   html_url?: string | null;
 }

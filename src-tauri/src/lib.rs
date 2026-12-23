@@ -6,12 +6,13 @@ pub mod preview;
 pub mod update;
 
 use daemon_client::DaemonClient;
-use preview::{PreviewFileContent, PreviewHttpServer, ResolvedPreview};
+use preview::{PreviewFileContent, PreviewHttpServer};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use tabmux_protocol::files::{resolve_preview_path, ResolvedPreview};
 use tabmux_protocol::{
-    ClientRequest, FolderDto, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto, TabKind,
+    ClientRequest, FileDto, FolderDto, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto,
     WorkspaceDto,
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
@@ -280,42 +281,44 @@ async fn create_tab(
     }
 }
 
+/// Which of the names are files that can be previewed, here or on another laptop.
 #[tauri::command]
 async fn resolve_preview_paths(
+    app: AppHandle,
+    state: State<'_, AppState>,
     base_cwd: String,
     candidates: Vec<String>,
+    laptop_id: Option<String>,
 ) -> Result<Vec<ResolvedPreview>, String> {
-    let mut out = Vec::new();
-    for raw in candidates {
-        if let Some(resolved) = preview::resolve_preview_path(&raw, &base_cwd) {
-            out.push(resolved);
-        }
+    let Some(laptop_id) = laptop_id else {
+        let candidates = candidates.iter();
+        return Ok(candidates.filter_map(|raw| resolve_preview_path(raw, &base_cwd)).collect());
+    };
+    let request = ClientRequest::FindFiles { laptop_id, folder: base_cwd, names: candidates };
+    match state.client(&app).await?.request(request).await? {
+        ResponsePayload::Files { files } => Ok(files),
+        ResponsePayload::Error { message } => Err(message),
+        _ => Err("unexpected daemon response".into()),
     }
-    Ok(out)
 }
 
+/// Opens a file that `resolve_preview_paths` found.
 #[tauri::command]
 async fn open_preview_tab(
     app: AppHandle,
     state: State<'_, AppState>,
     workspace_id: Option<String>,
     source_tab_id: Option<String>,
-    raw_path: String,
-    base_cwd: String,
+    file: ResolvedPreview,
 ) -> Result<TabDto, String> {
-    let resolved = preview::resolve_preview_path(&raw_path, &base_cwd)
-        .ok_or_else(|| format!("could not resolve previewable file: {raw_path}"))?;
-    let client = state.client(&app).await?;
-    match client
-        .request(ClientRequest::OpenPreviewTab {
-            workspace_id,
-            source_tab_id,
-            file_path: resolved.canonical_path,
-            kind: resolved.kind,
-            name: Some(resolved.file_name),
-        })
-        .await?
-    {
+    let request = ClientRequest::OpenPreviewTab {
+        workspace_id,
+        source_tab_id,
+        file_path: file.canonical_path,
+        kind: file.kind,
+        name: Some(file.file_name),
+    };
+    match state.client(&app).await?.request(request).await? {
         ResponsePayload::TabCreated { tab, .. } => Ok(tab),
         ResponsePayload::Error { message } => Err(message),
         _ => Err("unexpected daemon response".into()),
@@ -324,29 +327,47 @@ async fn open_preview_tab(
 
 #[tauri::command]
 async fn read_preview_file(
+    app: AppHandle,
     state: State<'_, AppState>,
     file_path: String,
+    laptop_id: Option<String>,
 ) -> Result<PreviewFileContent, String> {
-    let canonical = std::fs::canonicalize(&file_path)
-        .map_err(|e| format!("file not found ({file_path}): {e}"))?;
-    let kind = preview::classify_preview_extension(&canonical)
-        .ok_or_else(|| format!("unsupported file type: {}", canonical.display()))?;
-    let html_url = if kind == TabKind::Html {
-        Some(
-            state
-                .preview_server
-                .register_html_file(Path::new(&canonical))
-                .await?,
-        )
-    } else {
-        None
-    };
-    preview::read_preview_file(&canonical.to_string_lossy(), html_url)
+    match laptop_id {
+        Some(laptop) => {
+            let file = far_file(&*state.client(&app).await?, laptop, file_path).await?;
+            state.preview_server.read_far(file).await
+        }
+        None => state.preview_server.read_own(&file_path).await,
+    }
 }
 
+/// Changes when the file does, or something its page loaded.
 #[tauri::command]
-async fn stat_preview_mtime(file_path: String) -> Result<Option<u64>, String> {
-    Ok(preview::stat_preview_mtime(&file_path))
+async fn preview_version(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    file_path: String,
+    laptop_id: Option<String>,
+) -> Result<Option<u64>, String> {
+    match laptop_id {
+        Some(laptop) => {
+            let file = far_file(&*state.client(&app).await?, laptop, file_path).await?;
+            Ok(Some(file.version))
+        }
+        None => Ok(state.preview_server.own_version(&file_path)),
+    }
+}
+
+async fn far_file(
+    client: &DaemonClient,
+    laptop_id: String,
+    path: String,
+) -> Result<FileDto, String> {
+    match client.request(ClientRequest::GetFile { laptop_id, path }).await? {
+        ResponsePayload::File { file } => Ok(file),
+        ResponsePayload::Error { message } => Err(message),
+        _ => Err("unexpected daemon response".into()),
+    }
 }
 
 #[tauri::command]
@@ -752,7 +773,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             client: Arc::new(Mutex::new(None)),
-            preview_server: PreviewHttpServer::new(),
+            preview_server: PreviewHttpServer::default(),
         })
         .manage(browser::Browser::new(
             tabmux_protocol::default_data_dir().join("browser"),
@@ -783,7 +804,7 @@ pub fn run() {
             resolve_preview_paths,
             open_preview_tab,
             read_preview_file,
-            stat_preview_mtime,
+            preview_version,
             open_external_url,
             bind_session,
             rename_tab,

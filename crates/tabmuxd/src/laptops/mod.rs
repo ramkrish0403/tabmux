@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 use tabmux_protocol::{
-    far_id, split_far_id, DetectedAgent, LaptopDto, LaptopStatus, TabDto, TabKind, WorkspaceDto,
+    far_id, split_far_id, DetectedAgent, LaptopDto, LaptopStatus, TabDto, WorkspaceDto,
 };
 use terminal::Terminal;
 use tokio::sync::{mpsc, watch, Mutex, Notify};
@@ -43,6 +43,8 @@ struct Laptop {
     key: Option<String>,
     /// The user wants to be allowed there.
     asking: bool,
+    /// Its version can show its files here.
+    shows_files: bool,
     /// Stay listed while it sleeps.
     workspaces: Vec<Workspace>,
     /// While it is connected.
@@ -75,6 +77,7 @@ impl Laptop {
             status: self.status?,
             code: self.code.clone(),
             workspaces: workspaces.collect(),
+            shows_files: self.shows_files,
         })
     }
 
@@ -86,7 +89,8 @@ impl Laptop {
             id: far_id(&self.other.id, &tab.id),
             name: tab.name.clone(),
             cwd: tab.cwd.clone().unwrap_or_default(),
-            kind: TabKind::Terminal,
+            kind: tab.kind,
+            file_path: tab.file_path.clone(),
             exited_code: tab.exited_code.or(tab.ended.then_some(0)),
             agent: tab.agent.clone().map(|tool| DetectedAgent {
                 tool,
@@ -221,6 +225,7 @@ impl Laptops {
                     code: None,
                     key,
                     asking: false,
+                    shows_files: false,
                     workspaces: Vec::new(),
                     questions: None,
                     terminals: HashMap::new(),
@@ -317,6 +322,7 @@ impl Laptops {
             token: goal.key.clone(),
             ask: goal.asking,
             quiet: false,
+            files: true,
         };
         link.say(&hello).await?;
         loop {
@@ -357,7 +363,10 @@ impl Laptops {
                     let token = self.phone.share_with(&goal.other).await;
                     link.say(&FromDevice::Share { token }).await?;
                 }
-                FromLaptop::Welcome => break,
+                FromLaptop::Welcome { files } => {
+                    self.with(id, |l| l.shows_files = files);
+                    break;
+                }
                 FromLaptop::Tick => link.say(&FromDevice::Tick).await?,
                 _ => {}
             }

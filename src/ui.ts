@@ -144,21 +144,17 @@ export class TabmuxApp {
     });
     this.terminals = new TerminalManager(this.terminalHostEl, {
       getTabContext: (tabId) => {
-        for (const ws of this.state.workspaces) {
-          const tab = ws.tabs.find((t) => t.id === tabId);
-          if (tab) {
-            return { workspaceId: ws.id, cwd: tab.cwd };
-          }
-        }
-        return null;
+        const ws = allWorkspaces(this.state).find((w) => w.tabs.some((t) => t.id === tabId));
+        const tab = ws?.tabs.find((t) => t.id === tabId);
+        if (!ws || !tab) return null;
+        const laptop = laptopOf(this.state, ws.id);
+        if (laptop && !laptop.shows_files) return null;
+        return { workspaceId: ws.id, cwd: tab.cwd, laptopId: laptop?.id ?? null };
       },
       onOpenPreview: (ctx, sourceTabId, resolved) => {
-        void backend.openPreviewTab(
-          ctx.workspaceId,
-          sourceTabId,
-          resolved.canonical_path,
-          ctx.cwd,
-        );
+        void backend
+          .openPreviewTab(ctx.workspaceId, sourceTabId, resolved)
+          .catch((err) => backend.showMessage(String(err)));
       },
       onOpenUrl: (tabId, url) => void this.openLink(tabId, url),
       mayTakeFocus: () => !this.isRenaming(),

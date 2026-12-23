@@ -81,6 +81,7 @@ impl TabEntry {
             on_phone: self.phones.size().is_some(),
             on_laptop: self.phones.holder().is_some_and(|d| d.is_laptop),
             sized_by: self.phones.holder().map(|d| d.connection),
+            said: self.pty.as_ref().and_then(|p| p.said()),
         }
     }
 }
@@ -385,6 +386,15 @@ impl SessionManager {
         }
     }
 
+    /// Notes which files the terminals mention, for the other devices.
+    pub fn notice_names(&self) {
+        if self.phone.enabled {
+            let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
+            tabs.filter_map(|t| t.pty.as_ref())
+                .for_each(|p| p.notice_names());
+        }
+    }
+
     fn agents(&self) -> Vec<Option<String>> {
         let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
         tabs.map(|t| t.agent.as_ref().map(|a| a.tool.clone()))
@@ -637,6 +647,25 @@ impl SessionManager {
         kind: TabKind,
         name: Option<String>,
     ) -> Result<(String, TabDto), String> {
+        let (ws_id, tab) =
+            self.add_preview_tab(workspace_id, source_tab_id, file_path, kind, name)?;
+        let ws = self.workspaces.iter_mut().find(|ws| ws.id == ws_id);
+        ws.unwrap().active_tab_id = Some(tab.id.clone());
+        self.select_own(&ws_id);
+        self.emit_state();
+        Ok((ws_id, tab))
+    }
+
+    /// Adds a preview beside the source tab, without selecting it. Returns the one that
+    /// shows the file already, if there is one.
+    fn add_preview_tab(
+        &mut self,
+        workspace_id: Option<String>,
+        source_tab_id: Option<String>,
+        file_path: String,
+        kind: TabKind,
+        name: Option<String>,
+    ) -> Result<(String, TabDto), String> {
         if !matches!(kind, TabKind::Markdown | TabKind::Html) {
             return Err("preview tab kind must be markdown or html".into());
         }
@@ -650,12 +679,7 @@ impl SessionManager {
             .iter()
             .find(|t| t.kind == kind && t.file_path.as_deref() == Some(file_path.as_str()))
         {
-            let ws_id = self.workspaces[ws_idx].id.clone();
-            let dto = existing.dto(None);
-            self.workspaces[ws_idx].active_tab_id = Some(dto.id.clone());
-            self.select_own(&ws_id);
-            self.emit_state();
-            return Ok((ws_id, dto));
+            return Ok((self.workspaces[ws_idx].id.clone(), existing.dto(None)));
         }
 
         let tab_name = name
@@ -690,10 +714,7 @@ impl SessionManager {
             .map(|idx| (idx + 1).min(ws.tabs.len()))
             .unwrap_or(ws.tabs.len());
 
-        ws.active_tab_id = Some(tab.id.clone());
         ws.tabs.insert(insert_idx, tab);
-        self.select_own(&ws_id);
-        self.emit_state();
         Ok((ws_id, dto))
     }
 

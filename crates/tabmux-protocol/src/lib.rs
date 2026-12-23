@@ -1,3 +1,6 @@
+pub mod files;
+
+use files::ResolvedPreview;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
@@ -117,6 +120,9 @@ pub struct TabDto {
     /// The connection of that device. Only `tabmuxd` knows it.
     #[serde(skip)]
     pub sized_by: Option<u64>,
+    /// The last answer of its agent, for the phone.
+    #[serde(skip)]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,7 +138,7 @@ pub struct WorkspaceDto {
     pub tabs: Vec<TabDto>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateSnapshot {
     #[serde(default)]
     pub supports_workspace_folders: bool,
@@ -164,6 +170,22 @@ pub struct LaptopDto {
     pub code: Option<String>,
     /// Their IDs, and those of their tabs, are made by `far_id`.
     pub workspaces: Vec<WorkspaceDto>,
+    /// Its version can show its Markdown and HTML files here.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shows_files: bool,
+}
+
+/// A Markdown or HTML file of another laptop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDto {
+    pub path: String,
+    pub name: String,
+    pub kind: TabKind,
+    pub size_bytes: u64,
+    /// Changes when the file does, or something its page loaded.
+    pub version: u64,
+    /// Where it can be loaded. With `?raw` it comes exactly as it is on the disk.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,6 +420,18 @@ pub enum ClientRequest {
         #[serde(default)]
         path: Option<String>,
     },
+    /// Finds out which of these names are files there that can be previewed.
+    FindFiles {
+        laptop_id: String,
+        /// Where relative names start.
+        folder: String,
+        names: Vec<String>,
+    },
+    /// Asks for a file there. Asking again tells whether it has changed.
+    GetFile {
+        laptop_id: String,
+        path: String,
+    },
     SaveSession,
     Shutdown,
 }
@@ -433,6 +467,12 @@ pub enum ResponsePayload {
     },
     Folder {
         folder: FolderDto,
+    },
+    Files {
+        files: Vec<ResolvedPreview>,
+    },
+    File {
+        file: FileDto,
     },
     Error {
         message: String,

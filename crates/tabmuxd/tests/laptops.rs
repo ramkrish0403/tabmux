@@ -825,3 +825,100 @@ fn browsers_and_strangers_cannot_use_the_way_for_laptops() {
     let own = format!("Origin: http://macbook:{port}\r\n");
     assert_eq!(ask(&own), "HTTP/1.1 403", "a page, even an own one");
 }
+
+/// What a program on this computer gets from an address.
+fn load(url: &str) -> String {
+    let (host, path) = url
+        .strip_prefix("http://")
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    let request = format!("GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
+}
+
+#[test]
+fn shows_a_file_of_the_other_laptop() {
+    let (mut linux, mut mac) = friends();
+    let state = linux.until("files", |s| s["laptops"][0]["shows_files"] == true);
+    std::fs::create_dir(mac.dir.path().join("site")).unwrap();
+    let page = mac.dir.path().join("site/index.html");
+    std::fs::write(&page, "<h1>Design</h1>").unwrap();
+    let page = page.canonicalize().unwrap();
+    let home = mac.dir.path().to_str().unwrap().to_string();
+
+    let names = json!(["site/index.html:3", "gone.md"]);
+    let question = json!({"find_files": {"laptop_id": MAC.node, "folder": home, "names": names}});
+    let found = linux.ask(question);
+    let file = json!({
+        "raw": "site/index.html:3", "canonical_path": page, "file_name": "index.html", "kind": "html"
+    });
+    assert_eq!(found, json!({"type": "files", "files": [file]}));
+
+    // It opens beside the terminal there, without changing what is selected there.
+    let terminal = mac.first_tab();
+    let far = |id: &str| format!("{}/{id}", MAC.node);
+    let there = id(&mac.state()["workspaces"][0]);
+    mac.ask(json!({"create_tab": {"workspace_id": there}}));
+    let selected = mac.state()["workspaces"][0]["active_tab_id"].clone();
+    let workspace = id(&state["laptops"][0]["workspaces"][0]);
+    let open = json!({"open_preview_tab": {
+        "workspace_id": workspace, "source_tab_id": far(&terminal),
+        "file_path": page, "kind": "html", "name": "index.html"
+    }});
+    let opened = linux.ask(open.clone());
+    assert_eq!(
+        (&opened["type"], &opened["workspace_id"]),
+        (&json!("tab_created"), &json!(workspace))
+    );
+    let tab = &opened["tab"];
+    assert_eq!(
+        (&tab["kind"], &tab["file_path"], &tab["name"]),
+        (&json!("html"), &json!(page), &json!("index.html"))
+    );
+    let there = mac.state()["workspaces"][0].clone();
+    assert_eq!(
+        (id(&there["tabs"][0]), far(&id(&there["tabs"][1]))),
+        (terminal, id(tab))
+    );
+    assert_eq!(there["active_tab_id"], selected);
+    let here = linux.state();
+    assert_eq!(here["active_workspace_id"], json!(workspace));
+    assert_eq!(
+        here["laptops"][0]["workspaces"][0]["active_tab_id"],
+        tab["id"]
+    );
+    // The same file does not open twice.
+    assert_eq!(linux.ask(open)["tab"]["id"], tab["id"]);
+
+    let get = json!({"get_file": {"laptop_id": MAC.node, "path": page}});
+    let file = linux.ask(get.clone())["file"].clone();
+    assert_eq!(
+        (&file["name"], &file["kind"], &file["path"]),
+        (&json!("index.html"), &json!("html"), &json!(page))
+    );
+    let url = file["url"].as_str().unwrap();
+    assert!(load(&format!("{url}?raw")).ends_with("\r\n\r\n<h1>Design</h1>"));
+    assert_eq!(linux.ask(get.clone())["file"], file);
+    let changed = std::fs::File::options().write(true).open(&page).unwrap();
+    changed
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+    assert!(linux.ask(get)["file"]["version"].as_u64() > file["version"].as_u64());
+
+    linux.ask(json!({"close_tab": {"tab_id": tab["id"]}}));
+    let tab = id(tab);
+    mac.until("the tab is gone", |s| {
+        s["workspaces"][0]["tabs"].as_array().unwrap().len() == 2
+    });
+    linux.until("the tab is gone", |s| find(s, &tab).is_null());
+    let gone = linux.ask(json!({"get_file": {"laptop_id": MAC.node, "path": "/gone.md"}}));
+    assert_eq!(
+        gone,
+        json!({"type": "error", "message": "gone.md was not found."})
+    );
+}

@@ -2,8 +2,9 @@
 //! The user's other laptops send the same as the page on the phone, see `laptops`.
 //! They may have another version, so all that was added later is optional.
 use super::new_tab::NewTab;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use tabmux_protocol::{Attention, StateSnapshot, TabKind, TermSize};
+use tabmux_protocol::{Attention, StateSnapshot, TabDto, TabKind, TermSize};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -17,6 +18,9 @@ pub(crate) enum FromDevice {
         /// This connection is for one terminal, and needs no list.
         #[serde(default)]
         quiet: bool,
+        /// This laptop can show previews of files, so its list has their tabs too.
+        #[serde(default)]
+        files: bool,
     },
     /// Lets this laptop use the terminals of the one that says it.
     Share {
@@ -92,6 +96,37 @@ pub(crate) enum FromDevice {
         #[serde(default)]
         path: Option<String>,
     },
+    /// Asks for a Markdown or HTML file, the first of these that exists. Asking again
+    /// tells whether it has changed.
+    File {
+        id: String,
+        names: Vec<String>,
+        /// The terminal that mentioned it.
+        #[serde(default)]
+        tab_id: Option<String>,
+        /// The file that has a link to it.
+        #[serde(default)]
+        beside: Option<String>,
+    },
+    /// Asks which files there are to show in a workspace.
+    Files {
+        id: String,
+        workspace_id: String,
+    },
+    /// Asks which of these names are files that can be shown.
+    FindFiles {
+        id: String,
+        folder: String,
+        names: Vec<String>,
+    },
+    /// Opens a tab for a file, beside another tab.
+    Preview {
+        id: String,
+        workspace_id: String,
+        #[serde(default)]
+        tab_id: Option<String>,
+        path: String,
+    },
     /// Asks what became of a message, without sending it again.
     Check {
         id: String,
@@ -106,13 +141,42 @@ fn yes() -> bool {
     true
 }
 
-/// A newer version may have other reasons, which must not hide the whole list.
-fn if_known<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Attention>, D::Error> {
+/// A newer version may have other values, which must not hide the whole list.
+fn if_known<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
     let value = serde_json::Value::deserialize(from)?;
-    Ok(serde_json::from_value(value).ok())
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
-/// What a device lists: terminals only.
+/// A file that a device may load from this laptop.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SharedFile {
+    pub path: String,
+    pub name: String,
+    /// The folder as people write it.
+    pub folder: String,
+    pub kind: TabKind,
+    pub size_bytes: u64,
+    /// Changes when the file does, or something its page loaded.
+    pub version: u64,
+    /// Where it is on the server that serves the page of the phone.
+    pub address: String,
+}
+
+/// A file as the phone lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct ListedFile {
+    pub path: String,
+    pub name: String,
+    pub folder: String,
+    pub kind: TabKind,
+    pub modified_ms: u64,
+}
+
+/// What a device lists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Workspace {
     pub id: String,
@@ -145,10 +209,42 @@ pub(crate) struct Tab {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exited_code: Option<i32>,
+    #[serde(
+        default,
+        deserialize_with = "if_known",
+        skip_serializing_if = "is_terminal"
+    )]
+    pub kind: TabKind,
+    /// The file that a preview shows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    /// The last answer of its agent. For the phone only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
+fn is_terminal(kind: &TabKind) -> bool {
+    *kind == TabKind::Terminal
+}
+
+/// Who gets the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reader {
+    Phone,
+    Laptop {
+        /// Older versions take every tab for a terminal.
+        shows_files: bool,
+    },
 }
 
 /// The own workspaces. A device connects to the other laptops itself.
-pub(super) fn listed(state: StateSnapshot, for_laptop: bool) -> Vec<Workspace> {
+pub(super) fn listed(state: StateSnapshot, reader: Reader) -> Vec<Workspace> {
+    let for_laptop = reader != Reader::Phone;
+    let is_listed = |tab: &TabDto| match tab.kind {
+        TabKind::Terminal => true,
+        TabKind::Markdown | TabKind::Html => reader == Reader::Laptop { shows_files: true },
+        TabKind::Browser => false,
+    };
     let several = state.workspaces.len() > 1;
     let workspaces = state.workspaces.into_iter().map(|ws| {
         // Tabs that are not listed count too.
@@ -161,7 +257,7 @@ pub(super) fn listed(state: StateSnapshot, for_laptop: bool) -> Vec<Workspace> {
             tabs: ws
                 .tabs
                 .into_iter()
-                .filter(|tab| tab.kind == TabKind::Terminal)
+                .filter(is_listed)
                 .map(|tab| Tab {
                     id: tab.id,
                     name: tab.name,
@@ -172,9 +268,67 @@ pub(super) fn listed(state: StateSnapshot, for_laptop: bool) -> Vec<Workspace> {
                     closes_workspace,
                     cwd: for_laptop.then_some(tab.cwd),
                     exited_code: tab.exited_code.filter(|_| for_laptop),
+                    kind: tab.kind,
+                    file_path: tab.file_path,
+                    said: tab.said.filter(|_| !for_laptop),
                 })
                 .collect(),
         }
     });
     workspaces.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tabmux_protocol::{TabDto, WorkspaceDto};
+
+    #[test]
+    fn previews_are_listed_only_for_laptops_that_know_them() {
+        let tab = |id: &str, kind: TabKind| TabDto {
+            id: id.into(),
+            kind,
+            file_path: (kind == TabKind::Markdown).then(|| "/a.md".into()),
+            said: Some("Done.".into()),
+            ..TabDto::default()
+        };
+        let state = StateSnapshot {
+            workspaces: vec![WorkspaceDto {
+                id: "w".into(),
+                folder: None,
+                browser_profile_id: None,
+                name: "w".into(),
+                active_tab_id: None,
+                tabs: vec![
+                    tab("t", TabKind::Terminal),
+                    tab("m", TabKind::Markdown),
+                    tab("b", TabKind::Browser),
+                ],
+            }],
+            ..StateSnapshot::default()
+        };
+        let tabs = |reader| {
+            let mut listed = listed(state.clone(), reader);
+            let tabs = listed.remove(0).tabs.into_iter();
+            tabs.map(|t| (t.id, t.kind, t.file_path, t.said))
+                .collect::<Vec<_>>()
+        };
+        let terminal = |said: Option<&str>| {
+            let said = said.map(str::to_string);
+            ("t".to_string(), TabKind::Terminal, None, said)
+        };
+        assert_eq!(tabs(Reader::Phone), [terminal(Some("Done."))]);
+        assert_eq!(
+            tabs(Reader::Laptop { shows_files: false }),
+            [terminal(None)]
+        );
+        let preview = (
+            "m".to_string(),
+            TabKind::Markdown,
+            Some("/a.md".into()),
+            None,
+        );
+        let both = [terminal(None), preview];
+        assert_eq!(tabs(Reader::Laptop { shows_files: true }), both);
+    }
 }

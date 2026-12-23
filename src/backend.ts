@@ -74,33 +74,33 @@ export const backend = {
     });
   },
 
-  resolvePreviewPaths(baseCwd: string, candidates: string[]): Promise<ResolvedPreview[]> {
+  /** Files are on this laptop unless `laptopId` names another one. */
+  resolvePreviewPaths(baseCwd: string, candidates: string[], laptopId: string | null): Promise<ResolvedPreview[]> {
     return invoke<ResolvedPreview[]>("resolve_preview_paths", {
       baseCwd,
       candidates,
+      laptopId,
     });
   },
 
   openPreviewTab(
     workspaceId: string | null,
     sourceTabId: string | null,
-    rawPath: string,
-    baseCwd: string,
+    file: ResolvedPreview,
   ): Promise<TabDto> {
     return invoke<TabDto>("open_preview_tab", {
       workspaceId,
       sourceTabId,
-      rawPath,
-      baseCwd,
+      file,
     });
   },
 
-  readPreviewFile(filePath: string): Promise<PreviewFileContent> {
-    return invoke<PreviewFileContent>("read_preview_file", { filePath });
+  readPreviewFile(filePath: string, laptopId: string | null): Promise<PreviewFileContent> {
+    return invoke<PreviewFileContent>("read_preview_file", { filePath, laptopId });
   },
 
-  statPreviewMtime(filePath: string): Promise<number | null> {
-    return invoke<number | null>("stat_preview_mtime", { filePath });
+  previewVersion(filePath: string, laptopId: string | null): Promise<number | null> {
+    return invoke<number | null>("preview_version", { filePath, laptopId });
   },
 
   openExternalUrl(url: string): Promise<void> {

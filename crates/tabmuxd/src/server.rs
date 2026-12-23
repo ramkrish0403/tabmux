@@ -91,6 +91,7 @@ pub async fn run_daemon(
                         let mut mgr = mgr.lock().await;
                         mgr.drop_ended_reports();
                         mgr.notice_agents();
+                        mgr.notice_names();
                     }
                 }
             }
@@ -427,7 +428,9 @@ async fn handle_client(
                     | ClientRequest::ConnectLaptop { .. }
                     | ClientRequest::StopConnecting { .. }
                     | ClientRequest::ForgetLaptop { .. }
-                    | ClientRequest::ListFolder { .. } => unreachable!("answered above"),
+                    | ClientRequest::ListFolder { .. }
+                    | ClientRequest::FindFiles { .. }
+                    | ClientRequest::GetFile { .. } => unreachable!("answered above"),
                     ClientRequest::SaveSession => match mgr.save_session() {
                         Ok(()) => ResponsePayload::Ok,
                         Err(message) => ResponsePayload::Error { message },

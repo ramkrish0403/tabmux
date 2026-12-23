@@ -333,7 +333,10 @@ export class TerminalManager {
       // Links that programs mark themselves, as Claude Code does. xterm.js would
       // ask with `confirm()` and open a window, and neither works here.
       linkHandler: {
-        activate: (_ev, uri) => this.hooks.onOpenUrl(tabId, uri),
+        activate: (_ev, uri) => {
+          if (/^file:/i.test(uri)) void this.openFile(tabId, uri);
+          else this.hooks.onOpenUrl(tabId, uri);
+        },
         // Their text can differ from their address.
         hover: (_ev, uri) => {
           container.title = uri;
@@ -462,6 +465,15 @@ export class TerminalManager {
     });
 
     return entry;
+  }
+
+  /** Programs may mark names of files themselves. Only previews can be opened. */
+  private async openFile(tabId: string, address: string): Promise<void> {
+    const ctx = this.hooks.getTabContext(tabId);
+    if (!ctx) return;
+    const path = address.replace(/^file:\/\/[^/]*/i, "");
+    const [file] = await backend.resolvePreviewPaths(ctx.cwd, [path], ctx.laptopId).catch(() => []);
+    if (file) this.hooks.onOpenPreview(ctx, tabId, file);
   }
 
   /** Tells the user's own scrolling from the view moving by itself. */

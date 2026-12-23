@@ -651,11 +651,27 @@ body,
   flex-direction: column;
 }
 
-.preview-iframe {
+.page-frame {
+  position: absolute;
+  inset: 0;
+}
+
+.page-frame[hidden] {
+  display: none;
+}
+
+.page-frame iframe {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   border: none;
   background: #ffffff;
+}
+
+/* A new version loads behind the one on the screen. */
+.page-frame iframe.loading {
+  visibility: hidden;
 }
 
 .preview-error {

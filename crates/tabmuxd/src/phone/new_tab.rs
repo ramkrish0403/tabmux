@@ -5,6 +5,7 @@ use crate::pty::MESSAGE_VARIABLE;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use tabmux_protocol::files::label;
 use tokio::time::{sleep, timeout, Instant};
 
 /// A program gets it as one argument, and Linux allows 128 KiB for one.
@@ -138,7 +139,7 @@ pub(super) struct Folder {
     pub folders: Vec<String>,
 }
 
-async fn on_disk<T: Send + 'static>(
+pub(super) async fn on_disk<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
     let work = tokio::task::spawn_blocking(work);
@@ -179,14 +180,9 @@ fn read_folder(path: &Path) -> Result<Folder, String> {
     folders.sort_by_cached_key(|name| name.to_lowercase());
     folders.truncate(MAX_FOLDERS);
     let text = |path: &Path| path.to_str().map(str::to_string);
-    let label = match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => Some("~".into()),
-        Some(rest) => text(rest).map(|rest| format!("~/{rest}")),
-        None => text(path),
-    };
     let path_text = text(path).ok_or("This folder has a name that tabmux cannot show.")?;
     Ok(Folder {
-        label: label.unwrap_or_else(|| path_text.clone()),
+        label: label(path).unwrap_or_else(|| path_text.clone()),
         path: path_text,
         parent: path.parent().and_then(text),
         folders,

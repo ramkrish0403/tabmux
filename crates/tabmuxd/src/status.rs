@@ -65,6 +65,8 @@ pub struct StatusTracker {
     ignored: bool,
     records: HashMap<String, Record>,
     order: u64,
+    /// The last answer of the agent. Stays when its report is dropped as seen.
+    said: Option<String>,
 }
 
 impl StatusTracker {
@@ -154,6 +156,13 @@ impl StatusTracker {
     }
 
     fn apply(&mut self, id: String, report: Report, now_ms: u64) {
+        if id.is_empty() {
+            match &report {
+                Report::Set(State::Done, _, message) => self.said = message.clone(),
+                Report::Set(State::Idle, ..) => {}
+                _ => self.said = None,
+            }
+        }
         let Report::Set(state, reason, message) = report else {
             let below = format!("{id}/");
             self.records
@@ -203,6 +212,11 @@ impl StatusTracker {
         })
     }
 
+    /// What the agent answered last, until it works again.
+    pub fn said(&self) -> Option<&str> {
+        self.said.as_deref()
+    }
+
     /// Whether the agent, or a helper without one, is at work and waits for nobody.
     pub fn working(&self) -> bool {
         let at_work = |r: &Record| r.state == State::Working;
@@ -230,6 +244,7 @@ impl StatusTracker {
     /// find. Returns whether that changed what the tab asks for.
     pub fn program_ended(&mut self) -> bool {
         let before = self.attention();
+        self.said = None;
         self.records
             .retain(|_, r| matches!(r.state, State::Done | State::Error));
         self.attention() != before
@@ -376,6 +391,32 @@ mod tests {
         assert_eq!(reason(&["state=done"]), Some(Finished));
         assert_eq!(reason(&["state=idle"]), None);
         assert_eq!(reason(&["state=working:progress=40"]), None);
+    }
+
+    #[test]
+    fn remembers_the_last_answer() {
+        let done = "state=done:msg=TWFkZSBpdCBibHVlLg=="; // Made it blue.
+        let mut status = StatusTracker::default();
+        let mut said = |pairs: &str| {
+            status.feed(&report(pairs), 1);
+            status.mark_seen();
+            status.said().map(str::to_string)
+        };
+        assert_eq!(said(done), Some("Made it blue.".into()));
+        assert_eq!(said("state=idle"), Some("Made it blue.".into()));
+        // What a helper says is no answer to the user.
+        assert_eq!(
+            said("id=a:state=done:msg=eA=="),
+            Some("Made it blue.".into())
+        );
+        assert_eq!(said("state=working"), None);
+        said(done);
+        assert_eq!(said("state=clear"), None);
+        said(done);
+        assert_eq!(said("state=done"), None);
+        status.feed(&report(done), 1);
+        status.feed(b"\x1b]133;A\x07", 1);
+        assert_eq!(status.said(), None);
     }
 
     #[test]

@@ -159,9 +159,17 @@ impl Laptop {
     }
 
     async fn get(&self, path: &str, host: &str) -> String {
+        self.get_from(path, host, None).await
+    }
+
+    /// `origin` is the page that asks.
+    async fn get_from(&self, path: &str, host: &str, origin: Option<&str>) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut stream = TcpStream::connect(("127.0.0.1", self.port)).await.unwrap();
-        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let origin = origin
+            .map(|o| format!("Origin: {o}\r\n"))
+            .unwrap_or_default();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n{origin}\r\n");
         stream.write_all(request.as_bytes()).await.unwrap();
         let mut answer = Vec::new();
         stream.read_to_end(&mut answer).await.unwrap();
@@ -176,6 +184,16 @@ impl Laptop {
             "Self": {"UserID": 7, "DNSName": "laptop.example.ts.net.", "TailscaleIPs": ["127.0.0.1"]},
             "Peer": peers
         }));
+    }
+
+    /// Writes a file in the home folder, saved this many seconds ago.
+    fn write(&self, name: &str, content: &str, age: u64) {
+        let path = self.saved(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, content).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        let time = std::time::SystemTime::now() - Duration::from_secs(age);
+        file.set_modified(time).unwrap();
     }
 
     async fn dial(&self, origin: &str) -> Option<Page> {
@@ -884,7 +902,10 @@ async fn a_page_may_show_several_laptops() {
     // The browser may connect to that one too, and to no other.
     let port = laptop.port;
     let answer = laptop.get("/", &format!("laptop:{port}")).await;
-    let allowed = format!("connect-src 'self' ws://laptop:{port} ws://100.64.0.2:{port};");
+    let allowed = format!(
+        "connect-src 'self' ws://laptop:{port} ws://100.64.0.2:{port} \
+         http://laptop:{port}/file/ http://100.64.0.2:{port}/file/;"
+    );
     assert!(answer.contains(&allowed), "{answer}");
 
     // It is the same the other way round: a page from the Mac connects to this one.
@@ -926,4 +947,211 @@ async fn a_page_can_look_without_asking() {
         .await;
     page.say(json!({"type": "check", "id": "x"})).await;
     page.hears_that("unknown", |m| m["id"] == "x").await;
+}
+
+#[tokio::test]
+async fn shows_a_file_and_what_its_page_loads() {
+    let mut laptop = Laptop::switched_on();
+    laptop.write("site/index.html", "<h1>Design</h1>", 100);
+    laptop.write("site/a.css", "body{}", 50);
+    laptop.write("notes.md", "# Notes", 10);
+    let (mut page, _) = laptop.allowed().await;
+    let tab = laptop.tab.clone();
+    let ask =
+        |id: &str, names: Value| json!({"type": "file", "id": id, "names": names, "tab_id": tab});
+    page.say(ask(
+        "1",
+        json!(["gone.md", "site/index.html:12", "notes.md"]),
+    ))
+    .await;
+    let file = page.hears("file").await;
+    assert_eq!(
+        (
+            &file["id"],
+            &file["name"],
+            &file["folder"],
+            &file["kind"],
+            &file["size_bytes"]
+        ),
+        (
+            &json!("1"),
+            &json!("index.html"),
+            &json!("~/site"),
+            &json!("html"),
+            &json!(15)
+        )
+    );
+    let path = laptop.saved("site/index.html").canonicalize().unwrap();
+    assert_eq!(file["path"], path.to_str().unwrap());
+
+    let host = format!("laptop:{}", laptop.port);
+    let address = file["address"].as_str().unwrap().to_string();
+    let shown = laptop.get(&address, &host).await;
+    assert!(shown.starts_with("HTTP/1.1 200 OK"), "{shown}");
+    assert!(shown.contains("Content-Type: text/html; charset=utf-8"));
+    assert!(shown.contains("Content-Security-Policy: sandbox allow-scripts\r\n"));
+    assert!(shown.contains("<h1>Design</h1><script>"));
+    let raw = laptop.get(&format!("{address}?raw"), &host).await;
+    assert!(raw.ends_with("\r\n\r\n<h1>Design</h1>"), "{raw}");
+    let css = address.replace("index.html", "a.css");
+    assert!(laptop.get(&css, &host).await.ends_with("\r\n\r\nbody{}"));
+    for closed in ["../notes.md", "%2e%2e/notes.md"] {
+        let answer = laptop
+            .get(&address.replace("index.html", closed), &host)
+            .await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+    }
+    assert!(laptop
+        .get("/file/0123/index.html", &host)
+        .await
+        .starts_with("HTTP/1.1 403"));
+    assert!(laptop
+        .get(&address, "evil.example")
+        .await
+        .starts_with("HTTP/1.1 421"));
+
+    // Asking again tells whether something changed, styles included.
+    page.say(ask("2", json!([path]))).await;
+    let same = page.hears("file").await;
+    assert_eq!(
+        (&same["version"], &same["address"]),
+        (&file["version"], &file["address"])
+    );
+    laptop.write("site/a.css", "body{color:red}", 0);
+    page.say(ask("3", json!([path]))).await;
+    assert!(page.hears("file").await["version"].as_u64() > file["version"].as_u64());
+
+    // Links in a file start at its folder.
+    page.say(json!({"type": "file", "id": "4", "names": ["../notes.md#x"], "beside": path}))
+        .await;
+    assert_eq!(page.hears("file").await["kind"], "markdown");
+    page.say(ask("5", json!(["gone.md", "phone.json"]))).await;
+    let none = page.hears("no_file").await;
+    assert_eq!(
+        (&none["id"], &none["reason"]),
+        (&json!("5"), &json!("gone.md was not found."))
+    );
+}
+
+#[tokio::test]
+async fn only_the_page_may_read_files_as_text() {
+    let mut laptop = Laptop::switched_on();
+    laptop.others(json!({"b": device("n2", "macbook", 7, "macOS", true)}));
+    laptop.ask(json!({"set_phone": {"enabled": true}}));
+    laptop.write("notes.md", "# Notes", 0);
+    let (mut page, _) = laptop.allowed().await;
+    let names = json!([laptop.saved("notes.md")]);
+    page.say(json!({"type": "file", "id": "1", "names": names}))
+        .await;
+    let address = page.hears("file").await["address"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let host = format!("laptop:{}", laptop.port);
+    let own = format!("http://{host}");
+    let other = format!("http://macbook:{}", laptop.port);
+    for origin in [&own, &other] {
+        let answer = laptop.get_from(&address, &host, Some(origin)).await;
+        let allowed = format!("\r\nAccess-Control-Allow-Origin: {origin}\r\n");
+        assert!(answer.contains(&allowed), "{answer}");
+    }
+    // Pages that are shown have no origin.
+    for origin in ["null", "http://evil.example"] {
+        let answer = laptop.get_from(&address, &host, Some(origin)).await;
+        assert!(!answer.contains("Access-Control"), "{answer}");
+    }
+
+    // The page may show and read files of all laptops, and nothing else.
+    let index = laptop.get("/", &host).await;
+    let policy = index
+        .lines()
+        .find(|l| l.starts_with("Content-Security-Policy"))
+        .unwrap();
+    let rule = |name: &str| {
+        let mut rules = policy.split(';').map(str::trim);
+        rules
+            .find(|r| r.starts_with(name))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let port = laptop.port;
+    assert_eq!(
+        rule("frame-src"),
+        format!("frame-src {own}/file/ http://100.64.0.2:{port}/file/")
+    );
+    assert!(rule("connect-src").contains(&format!(" http://100.64.0.2:{port}/file/")));
+
+    // A forgotten phone cannot use the address any more.
+    let phone = laptop.state()["phone"].clone();
+    laptop.ask(json!({"forget_phone": {"device_id": phone["devices"][0]["id"]}}));
+    let answer = laptop.get(&address, &host).await;
+    assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+}
+
+#[tokio::test]
+async fn lists_the_files_of_a_workspace() {
+    let mut laptop = Laptop::switched_on();
+    for (name, age) in [
+        ("old.md", 900),
+        ("shown/new.html", 5),
+        ("open.md", 60),
+        ("never.md", 1),
+    ] {
+        laptop.write(name, name, age);
+    }
+    laptop.write("a/folder/with/a/long/name/plan.md", "plan", 30);
+    let (mut page, _) = laptop.allowed().await;
+    let open = laptop.saved("open.md").canonicalize().unwrap();
+    laptop.ask(json!({"open_preview_tab": {"file_path": open, "kind": "markdown", "source_tab_id": laptop.tab}}));
+    let tab = laptop.tab.clone();
+    page.open(&tab).await;
+    // A program that uses the whole screen keeps no history.
+    let script = "printf '\\033[?1049hsee shown/new.html and gone.md'; sleep 3; \
+                  printf '\\033[2J\\033[?1049l'; echo old.md old.md a/folder/with/a/lo; echo '  ng/name/plan.md'; echo do''ne\n";
+    page.say(json!({"type": "keys", "tab_id": tab, "data": script}))
+        .await;
+    page.sees("done").await;
+    let workspace = laptop.state()["workspaces"][0]["id"].clone();
+    page.say(json!({"type": "files", "id": "1", "workspace_id": workspace}))
+        .await;
+    let files = page.hears("files").await;
+    assert_eq!(files["id"], "1");
+    let files = files["files"].as_array().unwrap();
+    let names: Vec<_> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["new.html", "plan.md", "open.md", "old.md"]);
+    let new = &files[0];
+    assert_eq!(
+        (&new["folder"], &new["kind"]),
+        (&json!("~/shown"), &json!("html"))
+    );
+    let path = laptop.saved("shown/new.html").canonicalize().unwrap();
+    assert_eq!(new["path"], path.to_str().unwrap());
+    assert!(new["modified_ms"].as_u64() > files[1]["modified_ms"].as_u64());
+    // The phone's own list has terminals only.
+    page.say(json!({"type": "files", "id": "2", "workspace_id": "gone"}))
+        .await;
+    assert_eq!(page.hears("files").await["files"], json!([]));
+}
+
+#[tokio::test]
+async fn keeps_the_last_answer_of_an_agent() {
+    let mut laptop = Laptop::switched_on();
+    let (mut page, _) = laptop.allowed().await;
+    let tab = laptop.tab.clone();
+    page.open(&tab).await;
+    let report = |pairs: &str| {
+        let data = format!("printf '\\033]7501;{pairs}\\033\\\\'\n");
+        json!({"type": "keys", "tab_id": tab, "data": data})
+    };
+    // "Made it blue." The phone looks at the tab, so nothing stays marked.
+    page.say(report("state=done:msg=TWFkZSBpdCBibHVlLg=="))
+        .await;
+    let said = |state: &Value| state["workspaces"][0]["tabs"][0]["said"].clone();
+    let state = page
+        .hears_that("state", |s| said(s) == "Made it blue.")
+        .await;
+    assert_eq!(state["workspaces"][0]["tabs"][0]["attention"], Value::Null);
+    page.say(report("state=working")).await;
+    let state = page.hears_that("state", |s| said(s).is_null()).await;
+    assert_eq!(state["workspaces"][0]["tabs"][0]["working"], true);
 }

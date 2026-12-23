@@ -1,5 +1,7 @@
 import { backend } from "./backend";
 import { renderMarkdown } from "./markdown";
+import { PageFrame } from "./pageFrame";
+import { laptopIdOf } from "./state";
 import type { PreviewFileContent, TabDto } from "./types";
 
 type ViewMode = "rendered" | "source";
@@ -7,6 +9,8 @@ type ViewMode = "rendered" | "source";
 interface ManagedPreview {
   tabId: string;
   workspaceId: string;
+  /** The laptop the file is on, unless it is this one. */
+  laptopId: string | null;
   filePath: string;
   kind: "markdown" | "html";
   mode: ViewMode;
@@ -16,7 +20,11 @@ interface ManagedPreview {
   btnRendered: HTMLButtonElement;
   btnSource: HTMLButtonElement;
   bodyEl: HTMLDivElement;
-  lastModifiedMs: number;
+  /** The page of an HTML file. Stays where it is while the source is shown. */
+  page: PageFrame | null;
+  /** The file has changed since the page was loaded. */
+  isPageOld: boolean;
+  lastVersion: number;
   lastContent: PreviewFileContent | null;
   loaded: boolean;
 }
@@ -81,6 +89,7 @@ export class PreviewManager {
   public pruneRemovedTabs(liveIds: Set<string>): void {
     for (const [id, entry] of this.previews) {
       if (!liveIds.has(id)) {
+        entry.page?.close();
         entry.container.remove();
         this.previews.delete(id);
         if (this.activeTabId === id) {
@@ -170,6 +179,7 @@ export class PreviewManager {
     const entry: ManagedPreview = {
       tabId,
       workspaceId,
+      laptopId: laptopIdOf(tabId),
       filePath,
       kind,
       mode: "rendered",
@@ -179,7 +189,9 @@ export class PreviewManager {
       btnRendered,
       btnSource,
       bodyEl,
-      lastModifiedMs: 0,
+      page: null,
+      isPageOld: true,
+      lastVersion: 0,
       lastContent: null,
       loaded: false,
     };
@@ -236,10 +248,10 @@ export class PreviewManager {
     }
 
     try {
-      const data = await backend.readPreviewFile(entry.filePath);
-      const changed = entry.loaded && data.modified_ms !== entry.lastModifiedMs;
+      const data = await backend.readPreviewFile(entry.filePath, entry.laptopId);
+      const changed = entry.lastContent !== null && data.version !== entry.lastVersion;
       entry.lastContent = data;
-      entry.lastModifiedMs = data.modified_ms;
+      entry.lastVersion = data.version;
       entry.loaded = true;
       entry.pathBtn.textContent = data.canonical_path;
       entry.pathBtn.title = `${data.canonical_path} (${formatBytes(data.size_bytes)})\nClick to copy path`;
@@ -251,19 +263,35 @@ export class PreviewManager {
       }
     } catch (err) {
       entry.loaded = true;
+      // The next look at the file may work again.
+      if (entry.lastContent && !manual) return;
       const msg = document.createElement("div");
       msg.className = "preview-error";
       msg.textContent = `Unable to load preview: ${String(err)}`;
+      this.closePage(entry);
+      entry.lastVersion = 0;
       entry.bodyEl.replaceChildren(msg);
     }
   }
 
-  private renderBody(entry: ManagedPreview, preserveScroll: boolean): void {
+  private renderBody(entry: ManagedPreview, isNew: boolean): void {
     const data = entry.lastContent;
     if (!data) return;
 
-    const prevScrollEl = entry.bodyEl.firstElementChild as HTMLElement | null;
-    const prevScrollTop = preserveScroll && prevScrollEl ? prevScrollEl.scrollTop : 0;
+    entry.isPageOld ||= isNew;
+    const prevScrollEl = entry.bodyEl.querySelector(":scope > :not(.page-frame)");
+    if (entry.kind === "html" && entry.mode === "rendered") {
+      prevScrollEl?.remove();
+      this.showPage(entry, data);
+      return;
+    }
+    if (entry.page) entry.page.element.hidden = true;
+    const prevScrollTop = (isNew && prevScrollEl?.scrollTop) || 0;
+    const show = (view: HTMLElement) => {
+      prevScrollEl?.remove();
+      entry.bodyEl.append(view);
+      view.scrollTop = prevScrollTop;
+    };
 
     if (entry.mode === "source") {
       const wrap = document.createElement("div");
@@ -274,23 +302,7 @@ export class PreviewManager {
       code.textContent = data.content;
       pre.appendChild(code);
       wrap.appendChild(pre);
-      entry.bodyEl.replaceChildren(wrap);
-      if (preserveScroll) wrap.scrollTop = prevScrollTop;
-      return;
-    }
-
-    if (entry.kind === "html") {
-      const iframe = document.createElement("iframe");
-      iframe.className = "preview-iframe";
-      // Strict sandbox: scripts may run, NO allow-same-origin, zero Tauri IPC access.
-      iframe.setAttribute("sandbox", "allow-scripts");
-      iframe.setAttribute("referrerpolicy", "no-referrer");
-      if (data.html_url) {
-        iframe.src = `${data.html_url}?v=${data.modified_ms}`;
-      } else {
-        iframe.srcdoc = data.content;
-      }
-      entry.bodyEl.replaceChildren(iframe);
+      show(wrap);
       return;
     }
 
@@ -337,17 +349,35 @@ export class PreviewManager {
       }
 
       // Local relative/absolute .md/.html link: open in a preview tab right beside this one.
-      const baseDir = dirname(entry.filePath);
-      void backend
-        .openPreviewTab(entry.workspaceId, entry.tabId, href, baseDir)
-        .catch(() => {
-          this.flashStatus(entry, "Target not previewable");
-        });
+      void this.openLinked(entry, href).catch(() => {
+        this.flashStatus(entry, "Target not previewable");
+      });
     });
 
     scroll.appendChild(article);
-    entry.bodyEl.replaceChildren(scroll);
-    if (preserveScroll) scroll.scrollTop = prevScrollTop;
+    show(scroll);
+  }
+
+  private showPage(entry: ManagedPreview, data: PreviewFileContent): void {
+    if (!entry.page) {
+      entry.page = new PageFrame();
+      entry.bodyEl.append(entry.page.element);
+    }
+    entry.page.element.hidden = false;
+    if (entry.isPageOld) entry.page.load(`${data.html_url}?v=${data.version}`);
+    entry.isPageOld = false;
+  }
+
+  private closePage(entry: ManagedPreview): void {
+    entry.page?.close();
+    entry.page = null;
+    entry.isPageOld = true;
+  }
+
+  private async openLinked(entry: ManagedPreview, href: string): Promise<void> {
+    const [file] = await backend.resolvePreviewPaths(dirname(entry.filePath), [href], entry.laptopId);
+    if (!file) throw new Error("not found");
+    await backend.openPreviewTab(entry.workspaceId, entry.tabId, file);
   }
 
   private async pollActiveFile(): Promise<void> {
@@ -357,8 +387,8 @@ export class PreviewManager {
 
     this.polling = true;
     try {
-      const mtime = await backend.statPreviewMtime(entry.filePath);
-      if (mtime !== null && mtime !== entry.lastModifiedMs) {
+      const version = await backend.previewVersion(entry.filePath, entry.laptopId);
+      if (version !== null && version !== entry.lastVersion) {
         await this.loadEntry(entry, false);
       }
     } catch {
