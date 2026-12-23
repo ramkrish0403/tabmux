@@ -1,15 +1,18 @@
 //! Terminals of other laptops that a window here shows. Each has a connection of its own.
 use super::link::{FromLaptop, Link, NoAnswer};
-use super::Laptops;
+use super::{Laptop, Laptops};
 use crate::phone::messages::FromDevice;
 use std::sync::Arc;
-use std::time::Duration;
-use tabmux_protocol::{far_id, ServerEvent, SizeChange, TermSize};
+use std::time::{Duration, Instant};
+use tabmux_protocol::{far_id, LaptopStatus, ServerEvent, SizeChange, TermSize};
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
 /// The other laptop closed only this connection, for whatever reason.
 const TRY_AGAIN: Duration = Duration::from_secs(1);
+
+/// What is typed while a terminal loads waits this long. Later nobody expects it.
+const KEEP_KEYS: Duration = Duration::from_secs(5);
 
 /// Who decides the size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +32,8 @@ pub(super) struct Terminal {
     pub shown: Option<TermSize>,
     holder: Holder,
     line: Option<mpsc::UnboundedSender<Wish>>,
+    /// Typed before there was a connection, and since when.
+    waiting: Option<(Instant, Vec<u8>)>,
     task: Option<AbortHandle>,
 }
 
@@ -39,20 +44,58 @@ pub(super) enum Wish {
 }
 
 impl Terminal {
-    fn new(window: u64) -> Self {
+    /// `chosen` tells whether the user selected it.
+    fn new(window: u64, chosen: bool) -> Self {
         Self {
             window,
             fits: None,
             shown: None,
-            // Windows only show what the user selected.
-            holder: Holder::UsSoon,
+            holder: match chosen {
+                true => Holder::UsSoon,
+                false => Holder::Others,
+            },
             line: None,
+            waiting: None,
             task: None,
         }
     }
 
-    pub fn is_ours(&self) -> bool {
+    fn is_ours(&self) -> bool {
         self.holder != Holder::Others
+    }
+
+    /// Whether it has the size of another screen. That lasts until the other laptop has
+    /// heard that it is used here, because its output is drawn for that size.
+    pub fn is_sized_elsewhere(&self) -> bool {
+        self.shown.is_some()
+            && match self.holder {
+                Holder::Us => false,
+                Holder::UsSoon => self.shown != self.fits,
+                Holder::Others => true,
+            }
+    }
+
+    /// `is_open` tells whether the laptop is there, as far as the user can see.
+    fn type_keys(&mut self, keys: Vec<u8>, is_open: bool) {
+        if self.line.is_some() {
+            self.wish(Wish::Keys(keys));
+        } else if is_open {
+            let waiting = self.waiting.get_or_insert((Instant::now(), Vec::new()));
+            waiting.1.extend(keys);
+        }
+    }
+
+    pub fn forget_keys(&mut self) {
+        self.waiting = None;
+    }
+
+    fn connected(&mut self, line: mpsc::UnboundedSender<Wish>) {
+        self.line = Some(line);
+        if let Some((since, keys)) = self.waiting.take() {
+            if since.elapsed() < KEEP_KEYS {
+                self.wish(Wish::Keys(keys));
+            }
+        }
     }
 
     fn wish(&self, wish: Wish) {
@@ -95,6 +138,14 @@ impl Drop for Terminal {
     }
 }
 
+impl Laptop {
+    fn terminal(&mut self, window: u64, tab: &str) -> &mut Terminal {
+        let chosen = self.moved_to.as_deref() != Some(tab);
+        let terminal = self.terminals.entry(tab.into());
+        terminal.or_insert_with(|| Terminal::new(window, chosen))
+    }
+}
+
 impl Laptops {
     fn with_terminal<T>(
         &self,
@@ -107,28 +158,41 @@ impl Laptops {
 
     /// The window has this much room for a terminal.
     pub(super) fn fit(&self, window: u64, laptop: &str, tab: &str, size: TermSize) {
-        self.with(laptop, |l| {
-            let terminal = l.terminals.entry(tab.into());
-            terminal.or_insert_with(|| Terminal::new(window)).fit(size);
-        });
+        self.with(laptop, |l| l.terminal(window, tab).fit(size));
     }
 
     pub(super) fn type_keys(&self, laptop: &str, tab: &str, keys: Vec<u8>) {
-        self.with_terminal(laptop, tab, |t| t.wish(Wish::Keys(keys)));
+        self.with(laptop, |l| {
+            let is_open = l.status == Some(LaptopStatus::Open);
+            if let Some(terminal) = l.terminals.get_mut(tab) {
+                terminal.type_keys(keys, is_open);
+            }
+        });
     }
 
     /// The user works with a terminal here, so it gets the size of this window.
     pub(super) async fn take(&self, laptop: &str, tab: &str) {
-        self.with_terminal(laptop, tab, Terminal::take);
+        self.with(laptop, |l| {
+            l.moved_to.take_if(|t| t == tab);
+            if let Some(terminal) = l.terminals.get_mut(tab) {
+                terminal.take();
+            }
+        });
         self.publish().await;
+    }
+
+    /// The user closed a tab here, and goes on in the one beside it.
+    pub(super) async fn take_next(&self, laptop: &str) {
+        if let Some(tab) = self.with(laptop, |l| l.moved_to.clone()).flatten() {
+            self.take(laptop, &tab).await;
+        }
     }
 
     /// Sends a window the whole terminal, and then all it prints.
     pub(super) fn show(self: &Arc<Self>, window: u64, laptop: &str, tab: &str) {
         self.with(laptop, |l| {
             let is_open = l.questions.is_some();
-            let terminal = l.terminals.entry(tab.into());
-            let terminal = terminal.or_insert_with(|| Terminal::new(window));
+            let terminal = l.terminal(window, tab);
             terminal.window = window;
             terminal.hang_up();
             if is_open {
@@ -200,7 +264,7 @@ impl Laptops {
         let (line, mut wishes) = mpsc::unbounded_channel();
         let id = far_id(laptop, tab);
         let open = self.with_terminal(laptop, tab, |terminal| {
-            terminal.line = Some(line);
+            terminal.connected(line);
             FromDevice::Open {
                 tab_id: tab.into(),
                 // First its size, so that it does not have to be drawn twice.

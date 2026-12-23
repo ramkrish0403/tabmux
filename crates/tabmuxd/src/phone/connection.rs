@@ -534,6 +534,8 @@ impl Visit {
             }
         };
         *events = opened.events;
+        // The device draws it into a new terminal, whatever it was told before.
+        self.size = None;
         self.socket
             .send(ToDevice::Picture { tab_id: &tab_id })
             .await?;

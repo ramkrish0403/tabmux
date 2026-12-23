@@ -271,8 +271,17 @@ impl Laptops {
             &message,
             FromDevice::Create { new, .. } if new.workspace_id.is_none()
         );
+        let closes = matches!(
+            &message,
+            FromDevice::Close { .. } | FromDevice::CloseWorkspace { .. }
+        );
         match self.ask(&laptop, id, message).await? {
-            Success::Done => Ok(ResponsePayload::Ok),
+            Success::Done => {
+                if closes {
+                    self.take_next(&laptop).await;
+                }
+                Ok(ResponsePayload::Ok)
+            }
             Success::Folder(folder) => Ok(ResponsePayload::Folder { folder }),
             Success::Opened(tab) => self.opened(&laptop, &tab, is_workspace).await,
         }

@@ -609,6 +609,88 @@ fn a_laptop_that_is_gone_is_greyed_out_and_comes_back() {
     mac.until_width(&own, 150, true);
 }
 
+#[test]
+fn hears_about_a_new_size_while_its_window_is_in_the_back() {
+    let (mut linux, mut mac) = friends();
+    let own = mac.first_tab();
+    let far = show_first(&mut linux, 150);
+    mac.until_width(&own, 150, true);
+    linux.ask(json!({"set_window_focus": {"focused": false}}));
+    mac.ask(json!({"use_tab_here": {"tab_id": own}}));
+    mac.until_width(&own, 120, false);
+    linux.until("the size of the Mac", |s| {
+        find(s, &far)["size"]["cols"] == 120
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    mac.ask(json!({"resize_tab": {"tab_id": own, "cols": 133, "rows": 40}}));
+    linux.until("its new size", |s| find(s, &far)["size"]["cols"] == 133);
+}
+
+/// Somebody works at the Mac, and nobody at Linux.
+#[test]
+fn a_tab_that_is_shown_because_another_was_closed_keeps_its_size() {
+    let (mut linux, mut mac) = friends();
+    let ws = id(&mac.state()["workspaces"][0]);
+    let first = mac.first_tab();
+    let made = mac.ask(json!({"create_tab": {"workspace_id": ws, "name": null, "cwd": null}}));
+    let second = id(&made["tab"]);
+    mac.ask(json!({"resize_tab": {"tab_id": second, "cols": 120, "rows": 40}}));
+    let far = format!("{}/{second}", MAC.node);
+    linux.until("both tabs", |s| !find(s, &far).is_null());
+    show_first(&mut linux, 150);
+    mac.until_width(&first, 150, true);
+
+    mac.ask(json!({"close_tab": {"tab_id": first}}));
+    linux.until("the tab beside it", |s| {
+        s["laptops"][0]["workspaces"][0]["active_tab_id"] == far.as_str()
+    });
+    show(&mut linux, &far, 150);
+    std::thread::sleep(Duration::from_millis(300));
+    mac.until_width(&second, 120, false);
+    linux.ask(json!({"use_tab_here": {"tab_id": far}}));
+    mac.until_width(&second, 150, true);
+
+    // Whoever closes a tab at Linux goes on there with the next one.
+    let made = mac.ask(json!({"create_tab": {"workspace_id": ws, "name": null, "cwd": null}}));
+    let third = id(&made["tab"]);
+    mac.ask(json!({"resize_tab": {"tab_id": third, "cols": 120, "rows": 40}}));
+    let next = format!("{}/{third}", MAC.node);
+    linux.until("the third tab", |s| !find(s, &next).is_null());
+    linux.ask(json!({"close_tab": {"tab_id": far}}));
+    show(&mut linux, &next, 150);
+    mac.until_width(&third, 150, true);
+}
+
+#[test]
+fn what_is_typed_while_a_terminal_still_loads_is_not_lost() {
+    let (mut linux, _mac) = friends();
+    let ws = linux.state()["laptops"][0]["workspaces"][0].clone();
+    let far = id(&ws["tabs"][0]);
+    linux.ask(json!({"select_tab": {"workspace_id": ws["id"], "tab_id": far}}));
+    linux.ask(json!({"resize_tab": {"tab_id": far, "cols": 100, "rows": 40}}));
+    // Without waiting for the answers, because the connection takes no time here.
+    linux.window.send(json!({"attach_tab": {"tab_id": far}}));
+    for part in ["echo at-", "once-$((40", " + 2))\r"] {
+        let keys = json!({"tab_id": far, "data": part.as_bytes()});
+        linux.window.send(json!({"write_input": keys}));
+    }
+    linux.window.sees(&far, "at-once-42");
+}
+
+/// Until then its output is drawn for the size it had.
+#[test]
+fn a_terminal_has_the_size_of_this_window_once_the_other_laptop_says_so() {
+    let (mut linux, mut mac) = friends();
+    let own = mac.first_tab();
+    let far = show_first(&mut linux, 150);
+    mac.until_width(&own, 150, true);
+    mac.ask(json!({"use_tab_here": {"tab_id": own}}));
+    linux.until("the size of the Mac", |s| find(s, &far)["on_phone"] == true);
+    linux.window.send(json!({"use_tab_here": {"tab_id": far}}));
+    let state = linux.until("its own size", |s| find(s, &far)["on_phone"] != true);
+    assert_eq!(find(&state, &far)["size"]["cols"], 150);
+}
+
 /// Something else than a current tabmux at the place of the Mac.
 fn linux_and(answers: impl Fn(&mut std::net::TcpStream) + Send + 'static, known: bool) -> Laptop {
     let port = free_port();

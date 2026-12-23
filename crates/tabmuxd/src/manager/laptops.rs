@@ -63,8 +63,7 @@ impl Laptops {
 
     /// `has_focus` tells whether the user can see the window.
     pub fn set_on_screen(&self, has_focus: bool) {
-        let tab = self.selected.as_ref().and_then(|ws| self.tabs.get(ws));
-        let tab = tab.filter(|_| has_focus).cloned();
+        let tab = self.selected_tab().filter(|_| has_focus).cloned();
         self.on_screen.send_if_modified(|now| {
             let changed = *now != tab;
             *now = tab;
@@ -72,7 +71,21 @@ impl Laptops {
         });
     }
 
-    fn set(&mut self, next: Vec<LaptopDto>) {
+    /// The tab the user is in, if it is one of theirs.
+    fn selected_tab(&self) -> Option<&String> {
+        self.selected.as_ref().and_then(|ws| self.tabs.get(ws))
+    }
+
+    /// Returns the tab that is selected now instead of one that was closed.
+    fn set(&mut self, next: Vec<LaptopDto>) -> Option<String> {
+        let was = self.selected_tab().cloned();
+        self.replace(next);
+        self.selected_tab()
+            .filter(|tab| was.is_some_and(|was| was != **tab))
+            .cloned()
+    }
+
+    fn replace(&mut self, next: Vec<LaptopDto>) {
         let before = std::mem::replace(&mut self.all, next);
         // Whatever takes the place of a closed tab or workspace is next to it.
         for ws in before.iter().flat_map(|l| &l.workspaces) {
@@ -108,11 +121,14 @@ impl Laptops {
 }
 
 impl SessionManager {
-    pub fn set_laptops(&mut self, laptops: Vec<LaptopDto>) {
-        if self.laptops.all != laptops {
-            self.laptops.set(laptops);
-            self.emit_state();
+    /// Returns the tab that is selected now instead of one that was closed.
+    pub fn set_laptops(&mut self, laptops: Vec<LaptopDto>) -> Option<String> {
+        if self.laptops.all == laptops {
+            return None;
         }
+        let moved_to = self.laptops.set(laptops);
+        self.emit_state();
+        moved_to
     }
 
     /// Goes to a workspace of another laptop, or to one of its tabs. Returns the tab.

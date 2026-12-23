@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 use tabmux_protocol::{
-    far_id, DetectedAgent, LaptopDto, LaptopStatus, TabDto, TabKind, WorkspaceDto,
+    far_id, split_far_id, DetectedAgent, LaptopDto, LaptopStatus, TabDto, TabKind, WorkspaceDto,
 };
 use terminal::Terminal;
 use tokio::sync::{mpsc, watch, Mutex, Notify};
@@ -49,6 +49,8 @@ struct Laptop {
     questions: Option<mpsc::UnboundedSender<Question>>,
     /// The terminals that a window shows or has shown, by their ID there.
     terminals: HashMap<String, Terminal>,
+    /// A tab that is selected here only because the one before was closed.
+    moved_to: Option<String>,
     /// Something else is wanted from the connection now.
     wake: Arc<Notify>,
     task: Option<AbortHandle>,
@@ -79,7 +81,7 @@ impl Laptop {
     fn tab(&self, tab: &crate::phone::messages::Tab) -> TabDto {
         let shown = self.terminals.get(&tab.id);
         let size = shown.and_then(|t| t.shown);
-        let elsewhere = size.is_some() && shown.is_some_and(|t| !t.is_ours());
+        let elsewhere = shown.is_some_and(Terminal::is_sized_elsewhere);
         TabDto {
             id: far_id(&self.other.id, &tab.id),
             name: tab.name.clone(),
@@ -154,13 +156,17 @@ impl Laptops {
     async fn publish(&self) {
         let mut manager = self.manager.lock().await;
         let state = self.all().iter().filter_map(Laptop::dto).collect();
-        manager.set_laptops(state);
+        let moved_to = manager.set_laptops(state);
+        if let Some((laptop, tab)) = moved_to.as_deref().and_then(split_far_id) {
+            self.with(laptop, |l| l.moved_to = Some(tab.into()));
+        }
     }
 
     async fn set_status(&self, id: &str, status: Option<LaptopStatus>) {
         self.with(id, |l| {
             l.status = status;
             l.code = None;
+            l.terminals.values_mut().for_each(Terminal::forget_keys);
             if status.is_none() || status == Some(LaptopStatus::Found) {
                 l.workspaces.clear();
                 l.terminals.clear();
@@ -218,6 +224,7 @@ impl Laptops {
                     workspaces: Vec::new(),
                     questions: None,
                     terminals: HashMap::new(),
+                    moved_to: None,
                     wake: Arc::clone(&wake),
                     task: None,
                 });
@@ -330,7 +337,11 @@ impl Laptops {
                 }
                 FromLaptop::Refused => {
                     self.with(id, |l| l.asking = false);
-                    if goal.key.is_some() {
+                    // It may have sent a new key since this connection began.
+                    let network = self.phone.network().borrow().clone();
+                    let mut keys = network.keys.into_iter();
+                    let key = keys.find(|k| k.node == id).map(|k| k.token);
+                    if goal.key.is_some() && goal.key == key {
                         self.with(id, |l| l.key = None);
                         // It was forgotten there, so this one forgets it too.
                         let _ = self.phone.forget_laptop(id).await;

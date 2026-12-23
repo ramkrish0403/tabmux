@@ -147,10 +147,11 @@ impl Link {
             self.heard = Instant::now();
             match next {
                 Some(Ok(Message::Text(text))) => {
-                    return serde_json::from_str(text.as_str()).map_err(|e| {
-                        tracing::warn!("another laptop: {e}");
-                        NoAnswer::Silent
-                    });
+                    match serde_json::from_str(text.as_str()) {
+                        Ok(message) => return Ok(message),
+                        // It may have a newer version.
+                        Err(e) => tracing::warn!("another laptop: {e}"),
+                    }
                 }
                 Some(Ok(Message::Binary(bytes))) => return Ok(FromLaptop::Output(bytes.into())),
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -208,5 +209,17 @@ mod tests {
         let state = r#"{"type":"state","workspaces":[
             {"id":"w","name":"n","new":true,"tabs":[{"id":"t","name":"n","new":1}]}]}"#;
         assert!(matches!(heard(state), FromLaptop::State { workspaces } if workspaces.len() == 1));
+        let state = r#"{"type":"state","workspaces":[{"id":"w","name":"n","tabs":[
+            {"id":"t","name":"n","attention":{"reason":"lonely","since_ms":1}},
+            {"id":"u","name":"n","attention":{"reason":"finished","since_ms":1}}]}]}"#;
+        let FromLaptop::State { workspaces } = heard(state) else {
+            panic!("not a list");
+        };
+        let marks: Vec<_> = workspaces[0]
+            .tabs
+            .iter()
+            .map(|t| t.attention.is_some())
+            .collect();
+        assert_eq!(marks, [false, true]);
     }
 }

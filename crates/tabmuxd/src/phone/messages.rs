@@ -2,7 +2,7 @@
 //! The user's other laptops send the same as the page on the phone, see `laptops`.
 //! They may have another version, so all that was added later is optional.
 use super::new_tab::NewTab;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use tabmux_protocol::{Attention, StateSnapshot, TabKind, TermSize};
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -106,6 +106,12 @@ fn yes() -> bool {
     true
 }
 
+/// A newer version may have other reasons, which must not hide the whole list.
+fn if_known<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Attention>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
+}
+
 /// What a device lists: terminals only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Workspace {
@@ -125,7 +131,7 @@ pub(crate) struct Tab {
     pub name: String,
     #[serde(default)]
     pub agent: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "if_known")]
     pub attention: Option<Attention>,
     #[serde(default)]
     pub working: bool,

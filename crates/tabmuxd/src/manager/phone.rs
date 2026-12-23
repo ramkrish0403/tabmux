@@ -35,15 +35,22 @@ pub struct Device {
 /// The devices that show a terminal.
 #[derive(Default)]
 pub(super) struct Phones {
-    /// Those that have it on their screen, by the number of their connection.
-    viewers: Vec<u64>,
+    /// Those that follow it, by the number of their connection, and whether they have
+    /// it on their screen.
+    followers: Vec<(u64, bool)>,
     /// The one that decides the size, if it was used last.
     holder: Option<(Device, TermSize)>,
 }
 
 impl Phones {
+    /// Whether anybody sees it.
+    pub fn any_looking(&self) -> bool {
+        self.followers.iter().any(|(_, looking)| *looking)
+    }
+
+    /// Whether anybody has to know how to draw its output.
     pub fn any(&self) -> bool {
-        !self.viewers.is_empty()
+        !self.followers.is_empty()
     }
 
     pub fn size(&self) -> Option<TermSize> {
@@ -182,29 +189,27 @@ impl SessionManager {
         let Some(tab) = self.find_tab_mut(tab_id) else {
             return;
         };
-        let viewers = &mut tab.phones.viewers;
-        let before = viewers.len();
-        viewers.retain(|c| *c != connection);
-        if on {
-            viewers.push(connection);
-        }
+        let followers = &mut tab.phones.followers;
+        let was_on = followers.contains(&(connection, true));
+        followers.retain(|(c, _)| *c != connection);
+        followers.push((connection, on));
         // Somebody sees the result of an agent now.
-        if viewers.len() > before {
+        if on && !was_on {
             self.emit_state();
         }
     }
 
     pub fn is_looked_at(&mut self, tab_id: &str, connection: u64) -> bool {
         let tab = self.find_tab_mut(tab_id);
-        tab.is_some_and(|t| t.phones.viewers.contains(&connection))
+        tab.is_some_and(|t| t.phones.followers.contains(&(connection, true)))
     }
 
     /// A device no longer shows the terminal.
     pub fn leave_tab(&mut self, tab_id: &str, connection: u64) {
-        self.look_at(tab_id, connection, false);
         let Some(tab) = self.find_tab_mut(tab_id) else {
             return;
         };
+        tab.phones.followers.retain(|(c, _)| *c != connection);
         if tab
             .phones
             .holder()

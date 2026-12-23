@@ -20,7 +20,7 @@ The workspaces of the user's other laptops, in the sidebar below the own ones.
 - **IDs.** Everything on another laptop has the ID `laptop/id`. So the requests for own tabs work for those too, and `tabmuxd` passes them on.
 - **Selection** is kept here for each laptop's workspaces. Neither laptop changes what the other shows.
 - **One connection for each terminal**, besides the one for the list. A terminal that prints a lot does not hold up the others. It stays connected in the back, so that switching tabs is instant and keeps the place.
-- **Size.** The screen used last decides, as with the phone. Unlike a phone, a laptop may make a terminal larger than it is there. The other window then shows it smaller. Selecting, clicking and typing count as using it.
+- **Size.** The screen used last decides, as with the phone. Unlike a phone, a laptop may make a terminal larger than it is there. The other window then shows it smaller. Selecting, clicking and typing count as using it. A tab that is only shown because the one before was closed there keeps its size. The window goes on drawing for the old size until the other laptop confirms the new one.
 - **Only that screen answers** when a program asks the terminal something. Two answers would end up as typed text. The other window stays silent, and nobody answers what is only replayed.
 - **Seen.** Results of agents count as seen when their tab is on a screen and that window has the focus, on whichever laptop.
 - **Staying awake.** Laptops are always connected, so a connection from one does not count as somebody working.
@@ -30,7 +30,7 @@ The workspaces of the user's other laptops, in the sidebar below the own ones.
 
 | Case | Behaviour |
 |---|---|
-| The other laptop sleeps | It turns grey after the connection stays silent for 10 seconds. Keys are not kept for later. |
+| The other laptop sleeps | It turns grey after the connection stays silent for 10 seconds. Keys are not kept for later. Only those typed while a terminal still loads wait for it, for up to 5 seconds. |
 | It wakes up | The list and all open terminals load again. |
 | This laptop slept | It notices the gap in its clock and connects again at once. |
 | tabmux is closed there | It is greyed out and says so. |

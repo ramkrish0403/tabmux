@@ -624,6 +624,12 @@ async fn a_slow_phone_gets_the_current_screen() {
     std::thread::sleep(Duration::from_secs(5));
     page.hears("picture").await;
     page.screen.clear();
+    // It draws into a new terminal, which does not know the size yet.
+    let first = page.next().await.unwrap();
+    assert_eq!(
+        (&first["type"], &first["cols"]),
+        (&json!("size"), &json!(120))
+    );
     page.sees("the-42-end").await;
     assert!(page.screen.len() < 2_000_000, "{}", page.screen.len());
 }

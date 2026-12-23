@@ -365,7 +365,11 @@ impl SessionManager {
                 && Some(&ws.id) == self.active_workspace_id.as_ref();
             for tab in &ws.tabs {
                 let here = selected && Some(&tab.id) == ws.active_tab_id.as_ref();
-                if let Some(pty) = tab.pty.as_ref().filter(|_| here || tab.phones.any()) {
+                if let Some(pty) = tab
+                    .pty
+                    .as_ref()
+                    .filter(|_| here || tab.phones.any_looking())
+                {
                     pty.mark_seen();
                 }
             }
