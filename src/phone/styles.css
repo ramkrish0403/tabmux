@@ -13,6 +13,7 @@
   --accent: #56d4dd;
   --needs: #ffb454;
   --done: #7ddc9a;
+  --danger: #f38ba8;
   --mono: ui-monospace, "SF Mono", Menlo, "Roboto Mono", "DejaVu Sans Mono", monospace;
 }
 
@@ -157,6 +158,15 @@ em.done { color: var(--done); }
 .action + .action { border-top: 1px solid var(--line); }
 .action:active { background: var(--hover); }
 .action b { display: block; font-weight: 500; }
+.action.stop b { color: var(--danger); }
+.question { padding: 18px 18px 20px; }
+.question b { display: block; font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.question p { margin-top: 6px; line-height: 1.45; color: var(--ink2); overflow-wrap: anywhere; }
+.question div { display: flex; gap: 10px; margin-top: 18px; }
+.question button { flex: 1; min-height: 48px; border-radius: 24px; background: var(--on); font-weight: 600; text-align: center; }
+.question .close-it { background: var(--danger); color: #35101b; }
+.question button:active { opacity: .8; }
+.question .close-it:disabled { background: var(--on); color: var(--ink3); opacity: 1; }
 .action span { display: block; margin-top: 2px; font-size: 14px; line-height: 1.4; color: var(--ink2); }
 
 .stage { position: relative; flex: 1; min-height: 0; background: var(--term); overflow: hidden; }

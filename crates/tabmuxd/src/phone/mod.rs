@@ -345,6 +345,10 @@ impl Phone {
                 Ok(Done::Typed)
             }
             Task::Open(new) => self.open_tab(new).await.map(Done::Opened),
+            Task::Close { tab_id } => {
+                self.manager.lock().await.close_for_phone(&tab_id);
+                Ok(Done::Closed)
+            }
         }
     }
 
@@ -370,6 +374,9 @@ enum Task {
         text: String,
     },
     Open(NewTab),
+    Close {
+        tab_id: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -377,6 +384,7 @@ enum Done {
     Typed,
     /// The ID of the new tab.
     Opened(String),
+    Closed,
 }
 
 type Outcome = Result<Done, String>;

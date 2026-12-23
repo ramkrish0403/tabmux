@@ -79,7 +79,16 @@ impl SessionManager {
             }
         };
         self.emit_state();
+        let _ = self.save_session();
         Ok(tab_id)
+    }
+
+    /// Ends what runs in a terminal, and removes its tab.
+    pub fn close_for_phone(&mut self, tab_id: &str) {
+        // The phone may ask twice, or somebody here was faster.
+        if self.close_tab(tab_id).is_ok() {
+            let _ = self.save_session();
+        }
     }
 
     /// Shows a terminal on a phone, in the size it has.

@@ -61,6 +61,10 @@ enum FromPhone {
         #[serde(flatten)]
         new: NewTab,
     },
+    /// Closes a tab. The list tells when it is gone.
+    Close {
+        tab_id: String,
+    },
     /// Asks which folders are in one. Without a path the laptop chooses it.
     Folder {
         #[serde(default)]
@@ -147,26 +151,34 @@ struct Tab {
     attention: Option<Attention>,
     working: bool,
     ended: bool,
+    /// It is the only tab of its workspace, which is closed with it.
+    closes_workspace: bool,
 }
 
 fn listed(state: StateSnapshot) -> Vec<Workspace> {
-    let workspaces = state.workspaces.into_iter().map(|ws| Workspace {
-        id: ws.id,
-        name: ws.name,
-        folder: ws.folder,
-        tabs: ws
-            .tabs
-            .into_iter()
-            .filter(|tab| tab.kind == TabKind::Terminal)
-            .map(|tab| Tab {
-                id: tab.id,
-                name: tab.name,
-                agent: tab.agent.map(|a| a.tool),
-                attention: tab.attention,
-                working: tab.working,
-                ended: tab.exited_code.is_some(),
-            })
-            .collect(),
+    let several = state.workspaces.len() > 1;
+    let workspaces = state.workspaces.into_iter().map(|ws| {
+        // Tabs that are not listed count too.
+        let closes_workspace = several && ws.tabs.len() == 1;
+        Workspace {
+            id: ws.id,
+            name: ws.name,
+            folder: ws.folder,
+            tabs: ws
+                .tabs
+                .into_iter()
+                .filter(|tab| tab.kind == TabKind::Terminal)
+                .map(|tab| Tab {
+                    id: tab.id,
+                    name: tab.name,
+                    agent: tab.agent.map(|a| a.tool),
+                    attention: tab.attention,
+                    working: tab.working,
+                    ended: tab.exited_code.is_some(),
+                    closes_workspace,
+                })
+                .collect(),
+        }
     });
     workspaces.collect()
 }
@@ -387,6 +399,7 @@ impl Visit {
             FromPhone::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
             FromPhone::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
             FromPhone::Create { id, new } => (Some(id), Task::Open(new)),
+            FromPhone::Close { tab_id } => (None, Task::Close { tab_id }),
             FromPhone::Check { id } => {
                 let outcome = self.phone.outcome_of(&id).await;
                 return self.report(&id, outcome.as_ref()).await;
@@ -416,7 +429,7 @@ impl Visit {
 
     async fn report(&mut self, id: &str, outcome: Option<&Outcome>) -> Result<(), Ended> {
         let answer = match outcome {
-            Some(Ok(Done::Typed)) => ToPhone::Sent { id },
+            Some(Ok(Done::Typed | Done::Closed)) => ToPhone::Sent { id },
             Some(Ok(Done::Opened(tab_id))) => {
                 // The page opens it right away, so it has to be on its list.
                 let state = self.phone.manager.lock().await.snapshot();

@@ -673,6 +673,8 @@ async fn opens_a_tab_with_an_agent_and_its_first_message() {
             .any(|t| t["id"] == tab.as_str()),
         "{listed}"
     );
+    let saved = std::fs::read_to_string(laptop.saved("session.json")).unwrap_or_default();
+    assert!(saved.contains(&tab), "a crash would lose it");
     page.open(&tab).await;
     page.sees("[Don't say \"$HOME\"").await;
     page.sees("or `date`]").await;
@@ -757,6 +759,61 @@ async fn opens_a_workspace_in_a_folder_of_the_laptop() {
         page.hears_that("failed", |m| m["id"] == id).await;
     }
     assert_eq!(laptop.state()["workspaces"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_a_tab_and_stops_what_runs_in_it() {
+    let mut laptop = Laptop::switched_on();
+    let (mut page, token) = laptop.allowed().await;
+    let first = laptop.state()["workspaces"][0].clone();
+    // The program says when it is told to end.
+    let text = "trap 'echo bye > ended; exit' HUP; while :; do sleep 0.05; done";
+    let create = json!({"type": "create", "id": "c1", "workspace_id": first["id"], "text": text});
+    page.say(create).await;
+    let created = page.hears_that("created", |m| m["id"] == "c1").await;
+    let tab = created["tab_id"].as_str().unwrap();
+    page.open(tab).await;
+    let only = |m: &Value| m["workspaces"][0]["tabs"].as_array().unwrap().len() == 1;
+
+    // The page is gone before anybody could tell it.
+    page.say(json!({"type": "close", "tab_id": tab})).await;
+    drop(page);
+    let mut page = laptop.back(&token).await;
+    let end = Instant::now() + PATIENCE;
+    while !laptop.saved("ended").exists() || laptop.tabs().len() > 1 {
+        assert!(Instant::now() < end, "it still runs");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let after = laptop.state()["workspaces"][0].clone();
+    assert_eq!(after["active_tab_id"], first["active_tab_id"]);
+    let saved = std::fs::read_to_string(laptop.saved("session.json")).unwrap();
+    assert!(!saved.contains(tab), "it would come back");
+
+    // Closing it again, or one that never was, harms nobody.
+    page.say(json!({"type": "close", "tab_id": tab})).await;
+    // The last tab here is replaced by a new one, as on the laptop.
+    let last = after["tabs"][0]["id"].as_str().unwrap();
+    page.say(json!({"type": "close", "tab_id": last})).await;
+    let state = page
+        .hears_that("state", |m| {
+            only(m) && m["workspaces"][0]["tabs"][0]["id"] != last
+        })
+        .await;
+    assert_eq!(state["workspaces"][0]["tabs"][0]["closes_workspace"], false);
+
+    // With another workspace, the last tab takes its workspace along.
+    let folder = laptop.dir.path().to_path_buf();
+    page.say(json!({"type": "create", "id": "w1", "folder": folder}))
+        .await;
+    let state = page
+        .hears_that("state", |m| m["workspaces"].as_array().unwrap().len() == 2)
+        .await;
+    let new = &state["workspaces"][1]["tabs"][0];
+    assert_eq!(new["closes_workspace"], true);
+    page.say(json!({"type": "close", "tab_id": new["id"]}))
+        .await;
+    page.hears_that("state", |m| m["workspaces"].as_array().unwrap().len() == 1)
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

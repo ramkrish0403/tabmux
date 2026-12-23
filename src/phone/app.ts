@@ -12,6 +12,8 @@ import { swipedTo } from "./swipe";
 const MENTION_LOSS_MS = 1_500;
 const PROBABLY_ASLEEP_MS = 12_000;
 const CLOSED_KEY = "closed-workspaces";
+/** The second tap of a quick double tap must not answer a question nobody has read. */
+const READING_MS = 400;
 const LEFT = "←";
 const RIGHT = "→";
 
@@ -52,7 +54,11 @@ export class PhoneApp {
   /** Opens below the bar at the top: other tabs, or what is rarely needed. */
   private readonly menu = h("div", { class: "menu scroll" });
   private readonly shade = h("div", { class: "shade" });
-  private menuShows: "tabs" | "more" | null = null;
+  private menuShows: "tabs" | "more" | "close" | null = null;
+  private menuSince = 0;
+  /** This page asked to close the open tab. After a lost connection only the list
+   * tells whether that arrived. */
+  private closing: "asked" | "unsure" | "left" | null = null;
   private readonly others = h("i", { class: "n needs" });
   private readonly terminal = h("div", { class: "terminals" });
   private readonly touch = h("div", { class: "touch" });
@@ -110,6 +116,7 @@ export class PhoneApp {
         if (status.state !== "open") {
           this.outbox.disconnected();
           this.newTab.disconnected();
+          if (this.closing === "asked") this.closing = "unsure";
         }
         this.draw();
       },
@@ -149,6 +156,7 @@ export class PhoneApp {
         this.workspaces = message.workspaces;
         this.newTab.update(message.workspaces);
         this.forgetOldDrafts();
+        this.seeIfClosed();
         this.draw();
         break;
       case "picture":
@@ -300,6 +308,7 @@ export class PhoneApp {
       if (this.openId === null && !first) history.replaceState("from home", "");
       this.openId = tabId;
       this.menuShows = null;
+      this.closing = null;
       this.closedReason = null;
       this.screen.clear();
       this.box.blur();
@@ -332,6 +341,21 @@ export class PhoneApp {
     if (!done || !goes) return;
     const last = this.lastTabs.get(next.id);
     this.goTo((next.tabs.find((tab) => tab.id === last) ?? next.tabs[0]!).id);
+  }
+
+  private closeTab(tabId: string): void {
+    this.openMenu(null);
+    if (tabId !== this.openId || !this.link.send({ type: "close", tab_id: tabId })) return;
+    this.closing = "asked";
+    this.draw();
+  }
+
+  private seeIfClosed(): void {
+    if (this.closing !== "asked" && this.closing !== "unsure") return;
+    if (!this.place()) {
+      this.closing = "left";
+      this.goBack();
+    } else if (this.closing === "unsure") this.closing = null;
   }
 
   private ask(tabId: string): void {
@@ -645,7 +669,8 @@ export class PhoneApp {
       this.box.enterKeyHint = agent ? "enter" : "send";
     }
     let over = "";
-    if (gone || this.closedReason) over = this.closedReason ?? "This tab was closed on the laptop.";
+    if (this.closing) over = "loading";
+    else if (gone || this.closedReason) over = this.closedReason ?? "This tab was closed on the laptop.";
     else if (this.loading) over = "loading";
     else if (place?.tab.ended) over = "This program has ended. Press Enter in its tab on the laptop to start again.";
     if (this.over.dataset.shows !== over) {
@@ -658,8 +683,9 @@ export class PhoneApp {
     this.drawMenu();
   }
 
-  private openMenu(menu: "tabs" | "more" | null): void {
+  private openMenu(menu: PhoneApp["menuShows"]): void {
     this.menuShows = menu === this.menuShows ? null : menu;
+    this.menuSince = performance.now();
     this.pressed = false;
     if (this.menuShows) this.box.blur();
     this.drawMenu();
@@ -672,17 +698,19 @@ export class PhoneApp {
     if (!place) this.menuShows = null;
     this.menu.hidden = this.shade.hidden = this.menuShows === null;
     this.title.setAttribute("aria-expanded", String(this.menuShows === "tabs"));
-    this.more.setAttribute("aria-expanded", String(this.menuShows === "more"));
+    this.more.setAttribute("aria-expanded", String(this.menuShows === "more" || this.menuShows === "close"));
     if (!place || !this.menuShows) {
       delete this.menu.dataset.shows;
       return;
     }
-    const key = JSON.stringify([this.menuShows, this.openId, this.workspaces]);
+    const key = JSON.stringify([this.menuShows, this.openId, this.workspaces, this.link.isOpen]);
     if (this.menu.dataset.shows === key || this.pressed) return;
     this.menu.dataset.shows = key;
     const { scrollTop } = this.menu;
     this.menu.replaceChildren(
-      ...(this.menuShows === "tabs" ? this.allTabs() : this.rareActions(place.tab)),
+      ...(this.menuShows === "tabs" ? this.allTabs()
+        : this.menuShows === "more" ? this.rareActions(place.tab)
+          : [this.closeQuestion(place)]),
     );
     this.menu.scrollTop = scrollTop;
   }
@@ -708,7 +736,26 @@ export class PhoneApp {
       const about = "Shows Claude’s list of chats. This one keeps running, and Enter opens it again.";
       actions.push(action("Move to the background", about, () => this.press(this.screen.arrow("D"))));
     }
-    return actions;
+    const close = action("Close tab", "", () => this.openMenu("close"));
+    close.classList.add("stop");
+    return [...actions, close];
+  }
+
+  private closeQuestion({ ws, tab }: Place): HTMLElement {
+    const agent = tab.agent ? AGENTS[tab.agent]?.name : undefined;
+    let about = agent ? `${agent} stops.` : "Whatever runs in it stops.";
+    if (tab.ended) about = "Its program has ended already.";
+    else if (tab.working) about = `${agent ?? "Its program"} is still working and would stop.`;
+    if (tab.closes_workspace) about += ` The workspace “${ws.name}” closes too, because this is its only tab.`;
+    if (!this.link.isOpen) about = "That needs a connection to the laptop. It comes back by itself.";
+    const keep = h("button", { class: "keep" }, "Keep it");
+    const close = h("button", { class: "close-it" }, "Close tab");
+    close.disabled = !this.link.isOpen;
+    keep.addEventListener("click", () => this.openMenu(null));
+    close.addEventListener("click", () => {
+      if (performance.now() - this.menuSince > READING_MS) this.closeTab(tab.id);
+    });
+    return h("div", { class: "question" }, h("b", {}, `Close “${tab.name}”?`), h("p", {}, about), h("div", {}, keep, close));
   }
 
   private drawStage(): void {

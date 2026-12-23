@@ -9,6 +9,8 @@ export interface PhoneTab {
   attention: Attention | null;
   working: boolean;
   ended: boolean;
+  /** It is the only tab of its workspace, which is closed with it. */
+  closes_workspace: boolean;
 }
 
 export interface PhoneWorkspace {

@@ -104,6 +104,7 @@ Preserve these behaviors when modifying the codebase:
    - `tabmuxd` types one message at a time, and never holds the manager's lock while it waits for a phone or for Tailscale.
    - Send phone requests only to daemons that report `phone` in their state.
    - New tabs from the phone (`phone/new_tab.rs`) go through the same memory of IDs as messages, so none opens twice. An agent gets its first message as an argument, through `TABMUX_MESSAGE`: typed later, it could answer a question the agent asks at its start, and as part of the command the shell would read it.
+   - Closing a tab from the phone needs no answer, because the list tells when it is gone. After a lost connection the page must not ask again on its own: somebody may use the tab by then.
    - What a phone shows or opens never changes what is selected here. Agent results count as seen only while the window has the focus or a phone shows the tab.
 
 ## Release & Versioning Checklist

@@ -86,7 +86,7 @@ The page shows which agents need you, and all your workspaces. Open a terminal t
 
 - **Changing tabs:** tap the name at the top for the other tabs and workspaces, or swipe the terminal to the side for the next workspace.
 - **New tab** starts a terminal or an agent, with its first message if you like. Choose a workspace for it, or a folder on the computer that becomes a new one. The computer's screen stays where it is.
-- **⋯** at the top holds what you rarely need.
+- **⋯** at the top holds what you rarely need, and **Close tab**. It asks first, because whatever runs in the tab stops.
 - **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
 - **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.
 - **Stay awake while agents work** keeps the computer from sleeping until 30 minutes after the last agent finished. On Linux that includes a closed lid, so switch it off before you pack the laptop. A Mac always sleeps when its lid is closed.

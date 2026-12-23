@@ -7,6 +7,7 @@ Steer the agents on a laptop from a phone, over Tailscale, without an app.
 - `tabmuxd` serves a web page on the laptop's Tailscale addresses, port 7620. It is off until the user switches it on in the interface.
 - The page lists what needs the user, what has finished, and the workspaces with their terminal tabs. A tab shows the program's real screen, a row of keys and a message box.
 - **New tab** opens a terminal or an agent, with a first message if wanted, in a workspace or in a folder of the laptop that becomes a new one.
+- **Close tab** is in the ⋯ menu and asks first. The question names what stops, and the workspace if it closes too.
 - Browser and preview tabs stay on the laptop.
 
 Steps: (1) one laptop: see tabs, open one, answer an agent; (2) new tabs and workspaces; (3) several laptops on one page.
@@ -30,6 +31,7 @@ Steps: (1) one laptop: see tabs, open one, answer an agent; (2) new tabs and wor
 | The phone goes away with a tab open | The laptop gets its width back after 5 seconds. |
 | The connection drops while sending | Each message has an ID. The page sends it again until it is confirmed, and `tabmuxd` types it once. |
 | The connection drops while a tab is opened | The same as for messages: the tab is opened once. |
+| The connection drops while a tab is closed | The list tells whether it is gone. If not, the user can close it again. |
 | The phone is too slow for the output | It gets the current screen instead of what it missed. |
 | `tabmuxd` was restarted while sending | The page cannot know whether the message arrived, so it says so and does not send it again. |
 | The laptop sleeps | The page says so and keeps trying. "Keep awake" prevents it while agents work. |
