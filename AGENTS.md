@@ -16,6 +16,7 @@ Core UI scope is intentionally minimal:
 - `crates/tabmux-protocol/` — Shared Unix-socket wire protocol (4-byte big-endian length-prefixed JSON frames) and cross-platform socket/config/data path helpers. Pure Rust, zero UI/PTY dependencies.
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
 - `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
+- `crates/tabmuxd/src/laptops/` — The connection to `tabmuxd` on the user's other laptops, whose terminals the window can use too.
 - `src/phone/` — The page for the user's phone, built separately (`npm run build:phone`) into `crates/tabmuxd/dist` and served by `tabmuxd` (`crates/tabmuxd/src/phone/`).
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
 - `docs/superpowers/specs/` — Architecture & design specs.
@@ -108,6 +109,16 @@ Preserve these behaviors when modifying the codebase:
    - Several laptops share one page (`src/phone/laptops.ts`). The page connects to each one directly and has a token for each. A laptop never passes on anything but the names and addresses of the others. The page only asks to be allowed when the user taps **Connect**. Laptops may run different versions: ignore unknown requests, and add new fields as optional ones.
    - Tab IDs alone do not say where a tab is. Answers count only if they come from the laptop that was asked (`openOn` in `src/phone/app.ts`).
    - What a phone shows or opens never changes what is selected here. Agent results count as seen only while the window has the focus or a phone shows the tab.
+
+11. **Other laptops (`crates/tabmuxd/src/laptops/`, `crates/tabmuxd/src/manager/laptops.rs`, `src/laptopPanel.ts`):**
+   - `tabmuxd` connects to `/laptop` on the other laptop's phone server. That path refuses everything with an `Origin`, because browsers always send one. Never accept a laptop's token on `/ws` or a phone's on `/laptop`.
+   - One permission counts for both directions, and so does forgetting. A laptop keeps the token for another one in `phone.json` (readable by the user only), and stores hashes for those it lets in.
+   - Everything there has the ID `laptop/id` (`far_id`). `Errand::from` in `requests.rs` decides what goes there. Requests that wait for an answer must not hold up typing (`Errand::Slow`), and are never sent again after a lost connection. What is typed while a laptop is away is dropped, not kept.
+   - Terminals there arrive as events: `TabPicture` starts one over, `TabOutput` follows. Everybody hears about a size before the output drawn for it.
+   - The screen used last decides the size: selecting, clicking and typing count, a new window size alone does not. Only that screen answers programs' questions (`src/terminalAnswers.ts`), and nobody answers what is replayed. A new kind of question that xterm.js learns to answer has to be added there.
+   - The selection is kept here (`manager/laptops.rs`) and never changes the other laptop's. While something there is selected, no own tab is on the screen, so results in own tabs stay unseen.
+   - Send requests about laptops only to daemons that report `laptops` in their state. Laptops may run different versions: ignore what is unknown and make new fields optional.
+   - `tests/laptops.rs` runs two real daemons, at `127.0.0.1` and `::1`, because macOS has no other loopback addresses.
 
 ## Release & Versioning Checklist
 

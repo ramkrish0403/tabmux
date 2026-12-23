@@ -12,6 +12,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
   - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
 - **Marks for agents that need you.** Each workspace shows how many of its agents wait for you and how many have finished. [More below](#agents-that-need-you).
 - **Your terminals on your phone**, in its browser, over Tailscale. Answer an agent from anywhere. [More below](#on-your-phone).
+- **Your other laptops in the sidebar.** Use their terminals and agents from here, and the other way round. [More below](#on-your-other-laptops).
 - **Coding-agent session restore** remembers identified chats for `claude`, `codex`, `agy`, and `pi` after a full quit or OS reboot. Configure resume rules in `~/.config/tabmux/config.json`.
 
 ## Install (Prebuilt Binaries)
@@ -77,7 +78,7 @@ After updating from a version without these marks, fully quit and reopen tabmux 
 
 ## On your phone
 
-Click the phone at the top of the sidebar and switch on **Use tabmux on your phone**. You need [Tailscale](https://tailscale.com) on the computer and on the phone, signed in to the same account. If something is missing on the computer, the panel says what to do.
+Click the phone at the top of the sidebar and switch on **Use tabmux from your other devices**. You need [Tailscale](https://tailscale.com) on the computer and on the phone, signed in to the same account. If something is missing on the computer, the panel says what to do.
 
 1. Scan the code with the phone. It opens a web page, no app needed. "Add to Home screen" in the phone's browser makes it look like one.
 2. Both show the same number. Choose **Allow** on the computer. You only do this once per phone and computer.
@@ -95,6 +96,23 @@ The page shows which agents need you, and all your workspaces. Open a terminal t
 - On a Mac, the firewall may ask whether `tabmuxd` may accept connections. Allow it.
 
 After updating from a version without the phone page, close the window once and open tabmux again. **Restart** alone keeps the old background program running.
+
+## On your other laptops
+
+Switch on **Use tabmux from your other devices** on each of them, as above. They then find each other.
+
+1. Click **Connect** and the other laptop's name in the sidebar.
+2. Both show the same number. Choose **Allow** on the other one. You only do this once, and it works in both directions.
+
+- **Its workspaces** follow below yours, under its name. Click the name to fold them away. The shortcuts for workspaces go on across laptops.
+- **Always clear where you type:** the laptop's name stands before its tabs.
+- **New, renamed, closed:** point at the name and click **+** to open one of its folders as a workspace. Right-click a tab or workspace for the rest.
+- **Same terminal, two screens:** it has the size of the screen you used last. Click or type on the other one to use it there.
+- **Asleep or closed:** the laptop is greyed out and comes back by itself. Its agents pause while it sleeps.
+- **Browser and preview tabs** stay on their laptop. Links in its terminals open in your default browser.
+- To end it, right-click the name and choose **Disconnect**.
+
+Both laptops need a version with this feature. After updating, close the window once and open tabmux again.
 
 ## Browser tabs
 
