@@ -1,3 +1,4 @@
+import type { PreviewKind } from "../previewKinds";
 import type { Attention } from "../types";
 import type { NewTabAnswer } from "./newTab";
 import type { Answer } from "./outbox";
@@ -32,13 +33,13 @@ export interface LaptopInfo {
   online: boolean;
 }
 
-/** A Markdown or HTML file that this phone may load. */
+/** A file that this phone may load. */
 export interface SharedFile {
   path: string;
   name: string;
   /** As people write it. */
   folder: string;
-  kind: "markdown" | "html";
+  kind: PreviewKind;
   /** Changes when the file does, or something its page loaded. */
   version: number;
   /** Where it is on that laptop's server. */
@@ -211,7 +212,7 @@ export class Link {
         this.update({ state: "found" });
         return;
       }
-      socket.send(JSON.stringify({ type: "hello", token, ...(quiet && { ask: false }) }));
+      socket.send(JSON.stringify({ type: "hello", token, images: true, ...(quiet && { ask: false }) }));
     };
     socket.onmessage = (ev) => {
       this.heardAt = performance.now();

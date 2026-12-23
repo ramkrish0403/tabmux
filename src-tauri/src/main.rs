@@ -6,7 +6,7 @@ fn print_help() {
          \n\
          USAGE:\n\
          \x20 tabmux                    Launch the tabmux terminal window\n\
-         \x20 tabmux open <path|url>    Open a Markdown or HTML file, or a web address, in a tab\n\
+         \x20 tabmux open <path|url>    Open a Markdown or HTML file, an image or a web address in a tab\n\
          \x20 tabmux hooks [status|install|remove] [claude codex agy pi]   Manage chat restore hooks\n\
          \x20 tabmux update             Download and install the latest GitHub Release\n\
          \x20 tabmux update --restart   Update and restart tabmuxd + GUI automatically\n\

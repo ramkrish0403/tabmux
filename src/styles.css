@@ -484,6 +484,11 @@ body,
   color: #f9e2af;
 }
 
+.kind-pill.img {
+  background: rgba(203, 166, 247, 0.16);
+  color: #cba6f7;
+}
+
 .preview-dot {
   width: 6px;
   height: 6px;
@@ -497,6 +502,10 @@ body,
 
 .preview-dot.html {
   background: #f9e2af;
+}
+
+.preview-dot.img {
+  background: #cba6f7;
 }
 
 /* --- Terminal Hover Tooltip for Previewable Links --- */
@@ -593,6 +602,16 @@ body,
 
 .preview-status.visible {
   opacity: 1;
+}
+
+.preview-size {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-mode-toggle[hidden] {
+  display: none;
 }
 
 .preview-mode-toggle {

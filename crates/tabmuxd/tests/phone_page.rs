@@ -1143,6 +1143,69 @@ async fn lists_the_files_of_a_workspace() {
     assert_eq!(page.hears("files").await["files"], json!([]));
 }
 
+/// Pages from before there were images would show them as text.
+#[tokio::test]
+async fn shows_images_to_pages_that_know_them() {
+    let mut laptop = Laptop::switched_on();
+    laptop.write("shots/new.PNG", "\u{89}PNG", 5);
+    laptop.write("plan.md", "![](shots/new.PNG)", 60);
+    let shot = laptop.saved("shots/new.PNG").canonicalize().unwrap();
+    laptop.ask(json!({"open_preview_tab": {"file_path": shot, "kind": "image", "source_tab_id": laptop.tab}}));
+    let (mut old, token) = laptop.allowed().await;
+    let mut new = laptop.page().await;
+    new.say(json!({"type": "hello", "token": token, "images": true}))
+        .await;
+    let workspace = laptop.state()["workspaces"][0]["id"].clone();
+    let tab = laptop.tab.clone();
+    new.say(json!({"type": "open", "tab_id": tab})).await;
+    new.say(json!({"type": "keys", "tab_id": tab, "data": "echo plan.md do''ne\n"}))
+        .await;
+    new.sees("plan.md done").await;
+
+    let names = json!(["shots/new.PNG", "plan.md"]);
+    let file = |id: &str| json!({"type": "file", "id": id, "names": names, "tab_id": tab});
+    let find = json!({"type": "find_files", "id": "1", "names": names, "tab_id": tab});
+    let list = json!({"type": "files", "id": "1", "workspace_id": workspace});
+    let mut seen = Vec::new();
+    for page in [&mut old, &mut new] {
+        page.say(file("1")).await;
+        let one = page.hears("file").await;
+        page.say(find.clone()).await;
+        let found = page.hears("found").await;
+        page.say(list.clone()).await;
+        let listed = page.hears("files").await;
+        let names = |files: &Value, key: &str| {
+            let files = files["files"].as_array().unwrap().iter();
+            files
+                .map(|f| f[key].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        seen.push((one, names(&found, "raw"), names(&listed, "name")));
+    }
+    let [(text, found, listed), (image, all_found, all_listed)] = &seen[..] else {
+        panic!("{seen:?}");
+    };
+    assert_eq!(text["kind"], "markdown");
+    assert_eq!(
+        (&found[..], &listed[..]),
+        (&["plan.md".to_string()][..], &["plan.md".to_string()][..])
+    );
+    assert_eq!(
+        (&image["kind"], &image["name"]),
+        (&json!("image"), &json!("new.PNG"))
+    );
+    assert_eq!(all_found, &["shots/new.PNG", "plan.md"]);
+    assert_eq!(all_listed, &["new.PNG", "plan.md"]);
+
+    let host = format!("laptop:{}", laptop.port);
+    let answer = laptop.get(image["address"].as_str().unwrap(), &host).await;
+    assert!(answer.contains("Content-Type: image/png\r\n"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\n\u{89}PNG"), "{answer}");
+    let index = laptop.get("/", &host).await;
+    let images = format!("img-src 'self' data: http://{host}/file/;");
+    assert!(index.contains(&images), "{index}");
+}
+
 #[tokio::test]
 async fn keeps_the_last_answer_of_an_agent() {
     let mut laptop = Laptop::switched_on();

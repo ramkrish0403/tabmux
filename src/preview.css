@@ -32,6 +32,37 @@
   visibility: hidden;
 }
 
+/* --- Images --- */
+.image-frame {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.image-frame[hidden] {
+  display: none;
+}
+
+.image-frame img {
+  flex: none;
+  /* In the middle, unless it is larger than the room for it. */
+  margin: auto;
+  max-width: 100%;
+  /* Seen where an image lets something through. Dark and light drawings stay readable. */
+  background: repeating-conic-gradient(#8d909e 0% 25%, #9b9eab 0% 50%) 0 0 / 20px 20px;
+}
+
+.image-frame.fits-all img {
+  max-height: 100%;
+}
+
+.image-frame.full img {
+  max-width: none;
+  max-height: none;
+}
+
 /* --- Markdown --- */
 .preview-markdown {
   max-width: 820px;
@@ -75,13 +106,15 @@
   margin: 0.75em 0;
 }
 
-.preview-markdown a {
+.preview-markdown a,
+.preview-markdown .md-img-fallback[data-href] {
   color: var(--accent);
   text-decoration: none;
   border-bottom: 1px solid rgba(86, 212, 221, 0.35);
 }
 
-.preview-markdown a:hover {
+.preview-markdown a:hover,
+.preview-markdown .md-img-fallback[data-href]:hover {
   border-bottom-color: var(--accent);
 }
 
@@ -261,7 +294,7 @@
   border-radius: 6px;
 }
 
-.preview-markdown .md-img-fallback {
+.preview-markdown .md-img-fallback:not([data-href]) {
   color: var(--text-muted);
   font-size: 12.5px;
   font-style: italic;

@@ -39,7 +39,7 @@ pub async fn send(
     let (sockets, files) = (all("ws://", ""), all("http://", files::PATH));
     let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data:; manifest-src 'self'; connect-src 'self' {sockets} {files}; \
+         img-src 'self' data: {files}; manifest-src 'self'; connect-src 'self' {sockets} {files}; \
          frame-src {files}; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );

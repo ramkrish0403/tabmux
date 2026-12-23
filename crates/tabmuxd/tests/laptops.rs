@@ -922,3 +922,32 @@ fn shows_a_file_of_the_other_laptop() {
         json!({"type": "error", "message": "gone.md was not found."})
     );
 }
+
+#[test]
+fn shows_an_image_of_the_other_laptop() {
+    let (mut linux, mut mac) = friends();
+    assert_eq!(linux.state()["supports_images"], true);
+    let state = linux.until("files", |s| s["laptops"][0]["shows_files"] == true);
+    let image = mac.dir.path().join("chart.png");
+    std::fs::write(&image, "\u{89}PNG").unwrap();
+    let image = image.canonicalize().unwrap();
+    let home = mac.dir.path().to_str().unwrap().to_string();
+    let question =
+        json!({"find_files": {"laptop_id": MAC.node, "folder": home, "names": ["chart.png"]}});
+    assert_eq!(linux.ask(question)["files"][0]["kind"], "image");
+    let workspace = id(&state["laptops"][0]["workspaces"][0]);
+    let opened = linux.ask(json!({"open_preview_tab": {
+        "workspace_id": workspace, "file_path": image, "kind": "image", "name": "chart.png"
+    }}));
+    assert_eq!(opened["tab"]["kind"], "image", "{opened}");
+    let there = mac.state()["workspaces"][0]["tabs"][1].clone();
+    assert_eq!(
+        (&there["kind"], &there["file_path"]),
+        (&json!("image"), &json!(image))
+    );
+    let file = linux.ask(json!({"get_file": {"laptop_id": MAC.node, "path": image}}));
+    assert_eq!(file["file"]["kind"], "image");
+    let sent = load(file["file"]["url"].as_str().unwrap());
+    assert!(sent.contains("Content-Type: image/png\r\n"), "{sent}");
+    assert!(sent.ends_with("\r\n\r\n\u{89}PNG"), "{sent}");
+}

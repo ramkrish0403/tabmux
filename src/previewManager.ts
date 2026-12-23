@@ -1,8 +1,10 @@
 import { backend } from "./backend";
+import { ImageFrame, showImages } from "./images";
 import { renderMarkdown } from "./markdown";
 import { PageFrame } from "./pageFrame";
+import { PREVIEW_KINDS, isPreviewKind, type PreviewKind } from "./previewKinds";
 import { laptopIdOf } from "./state";
-import type { PreviewFileContent, TabDto } from "./types";
+import type { PreviewFileContent, ResolvedPreview, TabDto } from "./types";
 
 type ViewMode = "rendered" | "source";
 
@@ -12,11 +14,15 @@ interface ManagedPreview {
   /** The laptop the file is on, unless it is this one. */
   laptopId: string | null;
   filePath: string;
-  kind: "markdown" | "html";
+  kind: PreviewKind;
   mode: ViewMode;
   container: HTMLDivElement;
   pathBtn: HTMLButtonElement;
   statusEl: HTMLSpanElement;
+  /** How large an image is. */
+  sizeEl: HTMLSpanElement;
+  /** Rendered or source. For images: to fit, or in actual size. */
+  modes: HTMLDivElement;
   btnRendered: HTMLButtonElement;
   btnSource: HTMLButtonElement;
   bodyEl: HTMLDivElement;
@@ -24,17 +30,35 @@ interface ManagedPreview {
   page: PageFrame | null;
   /** The file has changed since the page was loaded. */
   isPageOld: boolean;
+  image: ImageFrame | null;
+  /** The version of the image on the screen, and how often the newest one did not arrive. */
+  imageVersion: number;
+  failures: number;
   lastVersion: number;
   lastContent: PreviewFileContent | null;
   loaded: boolean;
 }
 
 const POLL_INTERVAL_MS = 1500;
+/** After that many failures it is the image that is broken, not the way to it. */
+const MAX_FAILURES = 3;
 
 function dirname(filePath: string): string {
   const idx = filePath.lastIndexOf("/");
   if (idx <= 0) return "/";
   return filePath.slice(0, idx);
+}
+
+/** With a slash at the end. */
+function folderOf(address: string): string {
+  return address.slice(0, address.lastIndexOf("/") + 1);
+}
+
+function problem(text: string): HTMLElement {
+  const element = document.createElement("div");
+  element.className = "preview-error";
+  element.textContent = text;
+  return element;
 }
 
 function formatBytes(bytes: number): string {
@@ -50,7 +74,11 @@ export class PreviewManager {
   private pollTimer: number | null = null;
   private polling = false;
 
-  constructor(host: HTMLElement) {
+  /** `open` opens a file in a tab beside another one. */
+  constructor(
+    host: HTMLElement,
+    private readonly open: (workspaceId: string, sourceTabId: string, file: ResolvedPreview) => Promise<unknown>,
+  ) {
     this.host = host;
     this.pollTimer = window.setInterval(() => {
       void this.pollActiveFile();
@@ -58,7 +86,7 @@ export class PreviewManager {
   }
 
   public async showTab(workspaceId: string, tab: TabDto): Promise<void> {
-    if (tab.kind !== "markdown" && tab.kind !== "html") return;
+    if (!isPreviewKind(tab.kind)) return;
     const filePath = tab.file_path ?? "";
     this.activeTabId = tab.id;
 
@@ -90,6 +118,7 @@ export class PreviewManager {
     for (const [id, entry] of this.previews) {
       if (!liveIds.has(id)) {
         entry.page?.close();
+        entry.image?.close();
         entry.container.remove();
         this.previews.delete(id);
         if (this.activeTabId === id) {
@@ -110,7 +139,7 @@ export class PreviewManager {
     workspaceId: string,
     tabId: string,
     filePath: string,
-    kind: "markdown" | "html",
+    kind: PreviewKind,
   ): ManagedPreview {
     const container = document.createElement("div");
     container.className = "preview-surface";
@@ -122,8 +151,8 @@ export class PreviewManager {
     left.className = "preview-toolbar-left";
 
     const badge = document.createElement("span");
-    badge.className = `kind-pill ${kind === "markdown" ? "md" : "html"}`;
-    badge.textContent = kind === "markdown" ? "MD" : "HTML";
+    badge.className = `kind-pill ${PREVIEW_KINDS[kind].style}`;
+    badge.textContent = PREVIEW_KINDS[kind].short;
 
     const pathBtn = document.createElement("button");
     pathBtn.type = "button";
@@ -140,18 +169,23 @@ export class PreviewManager {
     const statusEl = document.createElement("span");
     statusEl.className = "preview-status";
 
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "preview-size";
+
+    const isImage = kind === "image";
     const seg = document.createElement("div");
     seg.className = "preview-mode-toggle";
+    seg.hidden = isImage;
 
     const btnRendered = document.createElement("button");
     btnRendered.type = "button";
     btnRendered.className = "preview-mode-btn active";
-    btnRendered.textContent = "Rendered";
+    btnRendered.textContent = isImage ? "Fit" : "Rendered";
 
     const btnSource = document.createElement("button");
     btnSource.type = "button";
     btnSource.className = "preview-mode-btn";
-    btnSource.textContent = "Source";
+    btnSource.textContent = isImage ? "Actual size" : "Source";
 
     seg.appendChild(btnRendered);
     seg.appendChild(btnSource);
@@ -163,6 +197,7 @@ export class PreviewManager {
     btnReload.textContent = "Reload";
 
     right.appendChild(statusEl);
+    right.appendChild(sizeEl);
     right.appendChild(seg);
     right.appendChild(btnReload);
 
@@ -186,11 +221,16 @@ export class PreviewManager {
       container,
       pathBtn,
       statusEl,
+      sizeEl,
+      modes: seg,
       btnRendered,
       btnSource,
       bodyEl,
       page: null,
       isPageOld: true,
+      image: null,
+      imageVersion: 0,
+      failures: 0,
       lastVersion: 0,
       lastContent: null,
       loaded: false,
@@ -204,19 +244,18 @@ export class PreviewManager {
         .catch(() => {});
     });
 
-    btnRendered.addEventListener("click", () => {
-      if (entry.mode === "rendered") return;
-      entry.mode = "rendered";
+    const setMode = (mode: ViewMode) => {
+      if (isImage) {
+        entry.image?.setFull(mode === "source");
+        return;
+      }
+      if (entry.mode === mode) return;
+      entry.mode = mode;
       this.syncModeButtons(entry);
       this.renderBody(entry, false);
-    });
-
-    btnSource.addEventListener("click", () => {
-      if (entry.mode === "source") return;
-      entry.mode = "source";
-      this.syncModeButtons(entry);
-      this.renderBody(entry, false);
-    });
+    };
+    btnRendered.addEventListener("click", () => setMode("rendered"));
+    btnSource.addEventListener("click", () => setMode("source"));
 
     btnReload.addEventListener("click", () => {
       void this.loadEntry(entry, true);
@@ -249,28 +288,26 @@ export class PreviewManager {
 
     try {
       const data = await backend.readPreviewFile(entry.filePath, entry.laptopId);
-      const changed = entry.lastContent !== null && data.version !== entry.lastVersion;
+      const changed = entry.lastContent !== null && data.version !== entry.lastContent.version;
       entry.lastContent = data;
       entry.lastVersion = data.version;
       entry.loaded = true;
       entry.pathBtn.textContent = data.canonical_path;
       entry.pathBtn.title = `${data.canonical_path} (${formatBytes(data.size_bytes)})\nClick to copy path`;
+      if (changed) entry.failures = 0;
       this.renderBody(entry, true);
       if (manual) {
         this.flashStatus(entry, "Reloaded");
-      } else if (changed) {
+      } else if (changed && !entry.image) {
         this.flashStatus(entry, "Updated");
       }
     } catch (err) {
       entry.loaded = true;
       // The next look at the file may work again.
       if (entry.lastContent && !manual) return;
-      const msg = document.createElement("div");
-      msg.className = "preview-error";
-      msg.textContent = `Unable to load preview: ${String(err)}`;
       this.closePage(entry);
       entry.lastVersion = 0;
-      entry.bodyEl.replaceChildren(msg);
+      entry.bodyEl.replaceChildren(problem(`Unable to load preview: ${String(err)}`));
     }
   }
 
@@ -278,6 +315,10 @@ export class PreviewManager {
     const data = entry.lastContent;
     if (!data) return;
 
+    if (entry.kind === "image") {
+      this.showImage(entry, data);
+      return;
+    }
     entry.isPageOld ||= isNew;
     const prevScrollEl = entry.bodyEl.querySelector(":scope > :not(.page-frame)");
     if (entry.kind === "html" && entry.mode === "rendered") {
@@ -311,7 +352,11 @@ export class PreviewManager {
     scroll.className = "preview-markdown-scroll";
     const article = document.createElement("article");
     article.className = "preview-markdown";
-    article.innerHTML = renderMarkdown(data.content);
+    // Nothing in a template loads or runs.
+    const text = document.createElement("template");
+    text.innerHTML = renderMarkdown(data.content);
+    const images = data.url && showImages(text.content, folderOf(data.url), data.version);
+    article.append(text.content);
 
     article.addEventListener("click", (ev) => {
       const target = ev.target as HTMLElement | null;
@@ -330,7 +375,7 @@ export class PreviewManager {
         return;
       }
 
-      const link = target.closest("a[data-href]") as HTMLAnchorElement | null;
+      const link = target.closest<HTMLElement>("[data-href]");
       if (!link) return;
       ev.preventDefault();
       const href = link.getAttribute("data-href") ?? "";
@@ -348,14 +393,44 @@ export class PreviewManager {
         return;
       }
 
-      // Local relative/absolute .md/.html link: open in a preview tab right beside this one.
+      // Local relative/absolute path: open in a preview tab right beside this one.
       void this.openLinked(entry, href).catch(() => {
         this.flashStatus(entry, "Target not previewable");
       });
     });
 
     scroll.appendChild(article);
-    show(scroll);
+    // The text before stays until the images are there. Otherwise everything would move.
+    if (images && prevScrollTop > 0) {
+      void images.then(() => {
+        if (entry.lastContent === data && entry.mode === "rendered") show(scroll);
+      });
+    } else show(scroll);
+  }
+
+  private showImage(entry: ManagedPreview, data: PreviewFileContent): void {
+    if (!entry.image) {
+      const image = new ImageFrame("all", () => {
+        const { size, isFull, isLarge } = image;
+        entry.sizeEl.textContent = size ? `${size.width} × ${size.height}` : "";
+        entry.modes.hidden = !isFull && !isLarge;
+        entry.mode = isFull ? "source" : "rendered";
+        this.syncModeButtons(entry);
+      });
+      entry.image = image;
+      entry.bodyEl.replaceChildren(image.element);
+    }
+    const { image } = entry;
+    const { version } = data;
+    image.load(data.url!, version, () => {
+      entry.bodyEl.querySelector(".preview-error")?.remove();
+      if (entry.imageVersion !== 0 && entry.imageVersion !== version) this.flashStatus(entry, "Updated");
+      entry.imageVersion = version;
+    }, () => {
+      // The next look at the file tries again.
+      if (++entry.failures < MAX_FAILURES) entry.lastVersion = 0;
+      else if (image.isEmpty) entry.bodyEl.prepend(problem("This image cannot be shown."));
+    });
   }
 
   private showPage(entry: ManagedPreview, data: PreviewFileContent): void {
@@ -366,7 +441,7 @@ export class PreviewManager {
     entry.page.element.hidden = false;
     if (!entry.isPageOld) return;
     entry.isPageOld = false;
-    entry.page.load(`${data.html_url}?v=${data.version}`, () => {}, () => {
+    entry.page.load(`${data.url}?v=${data.version}`, () => {}, () => {
       // The next look at the file tries again.
       entry.isPageOld = true;
       entry.lastVersion = 0;
@@ -375,14 +450,15 @@ export class PreviewManager {
 
   private closePage(entry: ManagedPreview): void {
     entry.page?.close();
-    entry.page = null;
+    entry.image?.close();
+    entry.page = entry.image = null;
     entry.isPageOld = true;
   }
 
   private async openLinked(entry: ManagedPreview, href: string): Promise<void> {
     const [file] = await backend.resolvePreviewPaths(dirname(entry.filePath), [href], entry.laptopId);
     if (!file) throw new Error("not found");
-    await backend.openPreviewTab(entry.workspaceId, entry.tabId, file);
+    await this.open(entry.workspaceId, entry.tabId, file);
   }
 
   private async pollActiveFile(): Promise<void> {

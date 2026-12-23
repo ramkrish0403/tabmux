@@ -20,11 +20,12 @@ import {
   linkTarget,
 } from "./state";
 import { PhonePanel } from "./phonePanel";
+import { PREVIEW_KINDS, isPreviewKind, type PreviewKind } from "./previewKinds";
 import { PreviewManager } from "./previewManager";
 import { keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import { TerminalManager } from "./terminalManager";
 import { AGENTS, TabIcons } from "./tabIcons";
-import type { BrowserProfile, LaptopDto, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+import type { BrowserProfile, LaptopDto, ResolvedPreview, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
 /** The laptops whose workspaces are folded away. */
 const FOLDED_KEY = "folded-laptops";
@@ -136,7 +137,7 @@ export class TabmuxApp {
       opened: () => this.attention.close(),
       closed: () => { if (!this.isRenaming()) this.focusContent(); },
     });
-    this.previews = new PreviewManager(this.terminalHostEl);
+    this.previews = new PreviewManager(this.terminalHostEl, (...file) => this.openPreview(...file));
     this.browser = new BrowserManager(this.terminalHostEl, {
       getState: () => this.state,
       onMarksChanged: () => this.drawLists(),
@@ -152,9 +153,7 @@ export class TabmuxApp {
         return { workspaceId: ws.id, cwd: tab.cwd, laptopId: laptop?.id ?? null };
       },
       onOpenPreview: (ctx, sourceTabId, resolved) => {
-        void backend
-          .openPreviewTab(ctx.workspaceId, sourceTabId, resolved)
-          .catch((err) => backend.showMessage(String(err)));
+        void this.openPreview(ctx.workspaceId, sourceTabId, resolved);
       },
       onOpenUrl: (tabId, url) => void this.openLink(tabId, url),
       mayTakeFocus: () => !this.isRenaming(),
@@ -346,6 +345,17 @@ export class TabmuxApp {
     void backend.openExternalUrl(url).catch(() => {});
   }
 
+  /** Opens a file in a tab beside another one. */
+  private async openPreview(workspaceId: string, sourceTabId: string, file: ResolvedPreview): Promise<void> {
+    // A daemon that does not know them would end the connection, and this window with it.
+    if (file.kind === "image" && !this.state.supports_images) {
+      await backend.showMessage("Save your work, fully quit tabmux and open it again to see images.");
+      return;
+    }
+    await backend.openPreviewTab(workspaceId, sourceTabId, file)
+      .catch((err) => backend.showMessage(String(err)));
+  }
+
   /** Gives the keyboard back to the active tab. */
   private focusContent(): void {
     if (getActiveTab(getActiveWorkspace(this.state))?.kind === "browser") {
@@ -529,8 +539,8 @@ export class TabmuxApp {
       sub.className = "ws-subtitle";
       if (activeTab && isPreviewTab(activeTab)) {
         const dot = document.createElement("span");
-        dot.className = `preview-dot ${activeTab.kind === "html" ? "html" : "md"}`;
-        dot.title = `${activeTab.kind === "html" ? "HTML" : "Markdown"} preview`;
+        dot.className = `preview-dot ${PREVIEW_KINDS[activeTab.kind].style}`;
+        dot.title = `${PREVIEW_KINDS[activeTab.kind].name} preview`;
         sub.appendChild(dot);
       } else if (activeTab) {
         const icon = this.tabIcon(activeTab, "sidebar");
@@ -661,15 +671,10 @@ export class TabmuxApp {
           input.select();
         });
       } else {
-        if (tab.kind === "markdown") {
+        if (isPreviewTab(tab)) {
           const pill = document.createElement("span");
-          pill.className = "kind-pill md";
-          pill.textContent = "MD";
-          el.appendChild(pill);
-        } else if (tab.kind === "html") {
-          const pill = document.createElement("span");
-          pill.className = "kind-pill html";
-          pill.textContent = "HTML";
+          pill.className = `kind-pill ${PREVIEW_KINDS[tab.kind].style}`;
+          pill.textContent = PREVIEW_KINDS[tab.kind].short;
           el.appendChild(pill);
         } else {
           const icon = this.tabIcon(tab, "tab");
@@ -967,8 +972,8 @@ function withDot(icon: HTMLElement | null, mark: Mark): HTMLElement {
   return wrap;
 }
 
-function isPreviewTab(tab: TabDto): boolean {
-  return tab.kind === "markdown" || tab.kind === "html";
+function isPreviewTab(tab: TabDto): tab is TabDto & { kind: PreviewKind } {
+  return isPreviewKind(tab.kind);
 }
 
 function escapeHtml(raw: string): string {

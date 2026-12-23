@@ -48,4 +48,11 @@ describe("renderMarkdown", () => {
     expect(html).not.toContain("javascript:");
     expect(html).toContain('data-href="./spec.md"');
   });
+
+  it("marks images that are on this computer, so that they can be put in", () => {
+    const html = renderMarkdown('![A <b>](shots/a%20b.png "Title") ![](javascript:x) ![web](https://example.com/a.png)');
+    expect(html).toContain('<span class="md-img-fallback" data-href="shots/a%20b.png">[image: A &lt;b&gt;]</span>');
+    expect(html).toContain('<span class="md-img-fallback">[image: javascript:x]</span>');
+    expect(html).toContain('<img src="https://example.com/a.png" alt="web" loading="lazy" />');
+  });
 });

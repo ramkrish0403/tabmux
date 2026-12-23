@@ -323,6 +323,7 @@ impl Laptops {
             ask: goal.asking,
             quiet: false,
             files: true,
+            images: true,
         };
         link.say(&hello).await?;
         loop {

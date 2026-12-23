@@ -1,4 +1,4 @@
-export type TabKind = "terminal" | "markdown" | "html" | "browser";
+export type TabKind = "terminal" | "markdown" | "html" | "image" | "browser";
 
 export interface DetectedAgent {
   tool: string;
@@ -107,11 +107,13 @@ export interface PreviewFileContent {
   canonical_path: string;
   file_name: string;
   kind: TabKind;
+  /** Empty for images. */
   content: string;
   /** Changes when the file does, or something its page loaded. */
   version: number;
   size_bytes: number;
-  html_url?: string | null;
+  /** Where the page or image can be loaded. What else is in its folder can be loaded too. */
+  url?: string | null;
 }
 
 export interface WorkspaceDto {
@@ -128,6 +130,7 @@ export interface StateSnapshot {
   supports_workspace_folders?: boolean;
   supports_session_binding?: boolean;
   supports_browser_tabs?: boolean;
+  supports_images?: boolean;
   /** Missing with a daemon from before the phone page. */
   phone?: PhoneState | null;
   /** Missing with a daemon that cannot connect to them. */

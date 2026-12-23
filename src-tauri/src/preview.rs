@@ -1,4 +1,4 @@
-//! Previews of Markdown and HTML files, and `tabmux open`.
+//! Previews of Markdown and HTML files and images, and `tabmux open`.
 mod server;
 
 pub use server::{PreviewFileContent, PreviewHttpServer};
@@ -6,10 +6,10 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::Duration;
-use tabmux_protocol::files::resolve_preview_path;
+use tabmux_protocol::files::{resolve_preview_path, ResolvedPreview};
 use tabmux_protocol::{
     default_socket_path, ClientRequest, RequestEnvelope, ResponsePayload, ServerMessage,
-    MAX_FRAME_LEN,
+    StateSnapshot, TabKind, MAX_FRAME_LEN,
 };
 
 /// Asks the running daemon for one thing and waits for its answer.
@@ -65,22 +65,42 @@ pub fn open_file_cli(raw_path: &str) -> Result<(), String> {
 
     let resolved = resolve_preview_path(raw_path, &cwd_str).ok_or_else(|| {
         format!(
-            "could not resolve a Markdown (.md) or HTML (.html) file from '{raw_path}'. \
+            "could not find a Markdown file, an HTML file or an image at '{raw_path}'. \
              Web addresses start with http:// or https://"
         )
     })?;
 
+    println!("Opened {} in tabmux", open_file(&default_socket_path(), resolved, calling_tab())?);
+    Ok(())
+}
+
+/// Returns the path of the file.
+fn open_file(
+    sock: &Path,
+    file: ResolvedPreview,
+    source_tab_id: Option<String>,
+) -> Result<String, String> {
+    if file.kind == TabKind::Image && !daemon_state(sock)?.supports_images {
+        return Err("Fully quit and reopen tabmux to open images.".into());
+    }
     let request = ClientRequest::OpenPreviewTab {
         workspace_id: None,
-        source_tab_id: calling_tab(),
-        file_path: resolved.canonical_path.clone(),
-        kind: resolved.kind,
-        name: Some(resolved.file_name.clone()),
+        source_tab_id,
+        file_path: file.canonical_path.clone(),
+        kind: file.kind,
+        name: Some(file.file_name),
     };
-    send_cli_request(&default_socket_path(), request)?;
+    send_cli_request(sock, request)?;
+    Ok(file.canonical_path)
+}
 
-    println!("Opened {} in tabmux", resolved.canonical_path);
-    Ok(())
+/// Older daemons drop the connection when they get something they do not know, so this
+/// tells first what they can do.
+fn daemon_state(sock: &Path) -> Result<StateSnapshot, String> {
+    match send_cli_request(sock, ClientRequest::GetState)? {
+        ResponsePayload::State { state } => Ok(state),
+        _ => Err("unexpected daemon response".into()),
+    }
 }
 
 pub fn is_web_url(raw: &str) -> bool {
@@ -96,10 +116,8 @@ pub fn open_url_cli(url: &str) -> Result<(), String> {
 }
 
 fn open_url(sock: &Path, url: &str, source_tab_id: Option<String>) -> Result<(), String> {
-    // A daemon from before browser tabs would drop the connection instead of answering.
-    match send_cli_request(sock, ClientRequest::GetState)? {
-        ResponsePayload::State { state } if state.supports_browser_tabs => {}
-        _ => return Err("Fully quit and reopen tabmux to use browser tabs.".into()),
+    if !daemon_state(sock)?.supports_browser_tabs {
+        return Err("Fully quit and reopen tabmux to use browser tabs.".into());
     }
     let request = ClientRequest::OpenBrowserTab {
         workspace_id: None,
@@ -115,7 +133,6 @@ fn open_url(sock: &Path, url: &str, source_tab_id: Option<String>) -> Result<(),
 mod tests {
     use super::*;
     use std::path::PathBuf;
-    use tabmux_protocol::StateSnapshot;
 
     #[test]
     fn recognizes_web_addresses() {
@@ -157,16 +174,39 @@ mod tests {
     }
 
     fn state(supports_browser_tabs: bool) -> ResponsePayload {
-        let state = StateSnapshot {
-            supports_workspace_folders: true,
-            supports_session_binding: true,
-            supports_browser_tabs,
-            active_workspace_id: None,
-            workspaces: Vec::new(),
-            phone: None,
-            laptops: None,
-        };
+        let state = StateSnapshot { supports_browser_tabs, ..StateSnapshot::default() };
         ResponsePayload::State { state }
+    }
+
+    #[test]
+    fn open_file_asks_first_whether_images_are_known() {
+        let file = |name: &str, kind: TabKind| ResolvedPreview {
+            raw: name.into(),
+            canonical_path: format!("/x/{name}"),
+            file_name: name.into(),
+            kind,
+        };
+        // Texts opened before there were images, so nobody has to be asked.
+        let (_dir, sock, served) = fake_daemon(vec![ResponsePayload::Ok]);
+        open_file(&sock, file("a.md", TabKind::Markdown), None).unwrap();
+        assert!(matches!(served.join().unwrap()[..], [ClientRequest::OpenPreviewTab { .. }]));
+
+        let (_dir, sock, served) = fake_daemon(vec![state(true)]);
+        let err = open_file(&sock, file("a.png", TabKind::Image), None).unwrap_err();
+        assert!(err.contains("Fully quit and reopen tabmux"), "{err}");
+        assert!(matches!(served.join().unwrap()[..], [ClientRequest::GetState]));
+
+        let new = StateSnapshot { supports_images: true, ..StateSnapshot::default() };
+        let replies = vec![ResponsePayload::State { state: new }, ResponsePayload::Ok];
+        let (_dir, sock, served) = fake_daemon(replies);
+        let opened = open_file(&sock, file("a.png", TabKind::Image), Some("t1".into()));
+        assert_eq!(opened.unwrap(), "/x/a.png");
+        let [_, ClientRequest::OpenPreviewTab { source_tab_id, kind, .. }] =
+            &served.join().unwrap()[..]
+        else {
+            panic!("the image was not opened");
+        };
+        assert_eq!((source_tab_id.as_deref(), *kind), (Some("t1"), TabKind::Image));
     }
 
     #[test]

@@ -1,11 +1,12 @@
-//! Reads previewed files, and serves HTML pages with everything they load to the window.
+//! Reads previewed files, and serves images and HTML pages with everything they load to
+//! the window.
 //! It only listens on this computer, and only opens folders of files that are previewed.
 //! Pages of another laptop come through here too, because the window cannot load them
 //! itself.
 use serde::Serialize;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
-use tabmux_protocol::files::{classify_preview_extension, Shares, MAX_PREVIEW_BYTES};
+use tabmux_protocol::files::{classify_preview_extension, max_preview_bytes, Shares};
 use tabmux_protocol::{FileDto, TabKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -25,13 +26,14 @@ pub struct PreviewFileContent {
     pub canonical_path: String,
     pub file_name: String,
     pub kind: TabKind,
+    /// Empty for images.
     pub content: String,
     /// Changes when the file does, or something its page loaded.
     pub version: u64,
     pub size_bytes: u64,
-    /// Where the page can be loaded.
+    /// Where the page or image can be loaded, and what is in the same folder.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub html_url: Option<String>,
+    pub url: Option<String>,
 }
 
 #[derive(Default)]
@@ -65,30 +67,35 @@ impl PreviewHttpServer {
         if !meta.is_file() {
             return Err(format!("not a regular file: {}", path.display()));
         }
-        if meta.len() > MAX_PREVIEW_BYTES {
+        let largest = max_preview_bytes(kind);
+        if meta.len() > largest {
             return Err(format!(
                 "file too large to preview ({} bytes, max {} MiB)",
                 meta.len(),
-                MAX_PREVIEW_BYTES / (1024 * 1024)
+                largest / (1024 * 1024)
             ));
         }
         // Asked before reading, so that a change meanwhile is noticed.
         let shared = self.pages.own.share(&path);
         let shared = shared.ok_or_else(|| format!("file not found: {}", path.display()))?;
-        let content = std::fs::read(&path).map_err(unreadable)?;
-        let html_url = match kind {
-            TabKind::Html => Some(self.address(&shared.target).await?),
-            _ => None,
+        let content = match kind {
+            TabKind::Image => Vec::new(),
+            _ => std::fs::read(&path).map_err(unreadable)?,
+        };
+        let content = String::from_utf8_lossy(&content).into_owned();
+        let url = match loads_more(kind, &content) {
+            true => Some(self.address(&shared.target).await?),
+            false => None,
         };
         let name = path.file_name().and_then(|s| s.to_str());
         Ok(PreviewFileContent {
             canonical_path: path.to_string_lossy().into_owned(),
             file_name: name.unwrap_or("preview").into(),
             kind,
-            content: String::from_utf8_lossy(&content).into_owned(),
+            content,
             version: shared.version,
             size_bytes: meta.len(),
-            html_url,
+            url,
         })
     }
 
@@ -100,25 +107,29 @@ impl PreviewHttpServer {
 
     /// A file of another laptop.
     pub async fn read_far(&self, file: FileDto) -> Result<PreviewFileContent, String> {
-        let answer = fetch(&format!("{}?raw", file.url)).await?;
-        if answer.status != "200 OK" {
-            return Err(format!("the other laptop says: {}", answer.status));
+        let mut content = String::new();
+        if file.kind != TabKind::Image {
+            let answer = fetch(&format!("{}?raw", file.url)).await?;
+            if answer.status != "200 OK" {
+                return Err(format!("the other laptop says: {}", answer.status));
+            }
+            content = String::from_utf8_lossy(&answer.body).into_owned();
         }
-        let html_url = match file.kind {
-            TabKind::Html => {
+        let url = match loads_more(file.kind, &content) {
+            true => {
                 let (folder, name) = file.url.rsplit_once('/').ok_or("not an address")?;
                 Some(self.address(&self.pages.lead_to(folder, name)).await?)
             }
-            _ => None,
+            false => None,
         };
         Ok(PreviewFileContent {
             canonical_path: file.path,
             file_name: file.name,
             kind: file.kind,
-            content: String::from_utf8_lossy(&answer.body).into_owned(),
+            content,
             version: file.version,
             size_bytes: file.size_bytes,
-            html_url,
+            url,
         })
     }
 
@@ -137,6 +148,11 @@ impl PreviewHttpServer {
         };
         Ok(format!("http://127.0.0.1:{port}/{target}"))
     }
+}
+
+/// Whether the window needs an address for a file. Few texts have images.
+fn loads_more(kind: TabKind, content: &str) -> bool {
+    kind != TabKind::Markdown || content.contains("![")
 }
 
 impl Pages {
@@ -326,7 +342,7 @@ mod tests {
         let server = PreviewHttpServer::default();
         let read = server.read_own(&page).await.unwrap();
         assert_eq!((read.content.as_str(), read.kind), ("<h1>Hello</h1>", TabKind::Html));
-        let url = read.html_url.unwrap();
+        let url = read.url.unwrap();
         assert!(url.starts_with("http://127.0.0.1:"));
 
         let answer = ask(&url, "GET").await;
@@ -347,13 +363,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn starts_the_server_only_for_pages() {
+    async fn starts_the_server_only_for_what_loads_more() {
         let (dir, page) = site();
         let server = PreviewHttpServer::default();
         let text = dir.path().join("a.md");
         std::fs::write(&text, "# A").unwrap();
         let read = server.read_own(text.to_str().unwrap()).await.unwrap();
-        assert_eq!((read.content.as_str(), read.html_url), ("# A", None));
+        assert_eq!((read.content.as_str(), read.url), ("# A", None));
         assert_eq!(server.own_version(text.to_str().unwrap()), Some(read.version));
         assert_eq!(*server.port.lock().await, None);
         server.read_own(&page).await.unwrap();
@@ -366,12 +382,47 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn images_have_an_address_and_no_content() {
+        let (dir, _) = site();
+        let image = dir.path().join("site/chart 1.png");
+        std::fs::write(&image, "PNG").unwrap();
+        let text = dir.path().join("site/a.md");
+        std::fs::write(&text, "![](chart%201.png)").unwrap();
+        let there = PreviewHttpServer::default();
+        let read = there.read_own(image.to_str().unwrap()).await.unwrap();
+        assert_eq!((read.kind, read.content.as_str(), read.size_bytes), (TabKind::Image, "", 3));
+        let url = read.url.unwrap();
+        let answer = ask(&url, "GET").await;
+        assert!(answer.contains("Content-Type: image/png\r\n") && answer.ends_with("\r\n\r\nPNG"));
+
+        // Texts can show images that are beside them.
+        let read = there.read_own(text.to_str().unwrap()).await.unwrap();
+        let beside = read.url.unwrap().replace("a.md", "chart%201.png");
+        assert!(ask(&beside, "GET").await.ends_with("\r\n\r\nPNG"));
+
+        let file = FileDto {
+            path: "/there/chart 1.png".into(),
+            name: "chart 1.png".into(),
+            kind: TabKind::Image,
+            size_bytes: 3,
+            version: 7,
+            url: url.clone(),
+        };
+        let here = PreviewHttpServer::default();
+        let read = here.read_far(file).await.unwrap();
+        assert_eq!((read.kind, read.content.as_str(), read.size_bytes), (TabKind::Image, "", 3));
+        let shown = read.url.unwrap();
+        assert_ne!(shown, url);
+        assert!(ask(&shown, "GET").await.ends_with("\r\n\r\nPNG"));
+    }
+
     /// Two servers of this kind, where one stands in for the other laptop.
     #[tokio::test]
     async fn passes_on_pages_of_another_laptop() {
         let (_dir, page) = site();
         let there = PreviewHttpServer::default();
-        let url = there.read_own(&page).await.unwrap().html_url.unwrap();
+        let url = there.read_own(&page).await.unwrap().url.unwrap();
         let file = |url: &str| FileDto {
             path: "/there/index.html".into(),
             name: "index.html".into(),
@@ -383,7 +434,7 @@ mod tests {
         let here = PreviewHttpServer::default();
         let read = here.read_far(file(&url)).await.unwrap();
         assert_eq!((read.version, read.canonical_path.as_str()), (7, "/there/index.html"));
-        let shown = read.html_url.unwrap();
+        let shown = read.url.unwrap();
         assert_ne!(shown.rsplit_once('/'), url.rsplit_once('/'));
         assert!(ask(&shown, "GET").await.contains("<h1>Hello</h1><script>"));
         let css = ask(&shown.replace("index.html", "a.css"), "GET").await;
@@ -391,7 +442,7 @@ mod tests {
         let gone = ask(&shown.replace("index.html", "gone"), "GET").await;
         assert!(gone.starts_with("HTTP/1.1 404"), "{gone}");
         // The address stays, so that the window does not load it for nothing.
-        let again = here.read_far(file(&url)).await.unwrap().html_url;
+        let again = here.read_far(file(&url)).await.unwrap().url;
         assert_eq!(again.as_deref(), Some(shown.as_str()));
 
         let e = here.read_far(file(&url.replace("index.html", "gone.html"))).await;

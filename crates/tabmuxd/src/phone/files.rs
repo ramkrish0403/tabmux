@@ -1,6 +1,6 @@
-//! Markdown and HTML files of this laptop, for the phone and for the user's other laptops.
+//! Files of this laptop that can be shown, for the phone and for the user's other laptops.
 use super::http::{respond, Request};
-use super::messages::{ListedFile, SharedFile};
+use super::messages::{ListedFile, Reader, SharedFile};
 use super::new_tab::on_disk;
 use super::{is_from_a_laptop, refuse, Phone};
 use std::collections::HashSet;
@@ -8,7 +8,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tabmux_protocol::files::{self, resolve_preview_path, ResolvedPreview, MAX_PREVIEW_BYTES};
+use tabmux_protocol::files::{self, max_preview_bytes, resolve_preview_path, ResolvedPreview};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -45,6 +45,7 @@ impl Phone {
     /// or in the one of the file that they were found in.
     pub(super) async fn file(
         &self,
+        reader: Reader,
         names: Vec<String>,
         tab_id: Option<String>,
         beside: Option<String>,
@@ -53,15 +54,17 @@ impl Phone {
             (Some(file), _) => file.parent().and_then(Path::to_str).map(str::to_string),
             (None, Some(tab)) => {
                 let folders = self.manager.lock().await.folders_of(&tab);
-                return self.first_file(names, folders).await;
+                return self.first_file(reader, names, folders).await;
             }
             (None, None) => None,
         };
-        self.first_file(names, folders.into_iter().collect()).await
+        let folders = folders.into_iter().collect();
+        self.first_file(reader, names, folders).await
     }
 
     async fn first_file(
         &self,
+        reader: Reader,
         names: Vec<String>,
         mut folders: Vec<String>,
     ) -> Result<SharedFile, String> {
@@ -71,7 +74,7 @@ impl Phone {
         on_disk(move || {
             let first = names.first().cloned().unwrap_or_default();
             let mut tried = names.iter().take(MAX_NAMES);
-            let found = tried.find_map(|name| find(name, &folders));
+            let found = tried.find_map(|name| find(name, &folders, reader));
             let missing = || {
                 let path = files::clean_raw_path(&first);
                 let name = Path::new(&path).file_name().and_then(|n| n.to_str());
@@ -80,7 +83,7 @@ impl Phone {
             let file = found.ok_or_else(missing)?;
             let path = Path::new(&file.canonical_path);
             let size_bytes = std::fs::metadata(path).map_err(|_| missing())?.len();
-            if size_bytes > MAX_PREVIEW_BYTES {
+            if size_bytes > max_preview_bytes(file.kind) {
                 return Err(format!("{} is too large to show.", file.file_name));
             }
             let shared = shares.share(path).ok_or_else(missing)?;
@@ -98,18 +101,23 @@ impl Phone {
     }
 
     /// Open previews, and what the terminals mentioned. Newest first.
-    pub(super) async fn files_of(&self, workspace_id: &str) -> Result<Vec<ListedFile>, String> {
+    pub(super) async fn files_of(
+        &self,
+        reader: Reader,
+        workspace_id: &str,
+    ) -> Result<Vec<ListedFile>, String> {
         let traces = self.manager.lock().await.traces_of(workspace_id);
         on_disk(move || {
             let open = traces.open.iter();
-            let mut found: Vec<_> = open.filter_map(|p| resolve_preview_path(p, "")).collect();
+            let open = open.filter_map(|path| find(path, &[String::new()], reader));
+            let mut found: Vec<_> = open.collect();
             for terminal in traces.terminals {
                 // Agents repeat themselves. The end of the text is the newest.
                 let mut known = HashSet::new();
                 let names = files::mentioned(&terminal.text).into_iter().rev();
                 let names = names.filter(|name| known.insert(name.clone()));
                 let names = names.take(MAX_SEARCHED).chain(terminal.names);
-                found.extend(names.filter_map(|name| find(&name, &terminal.folders)));
+                found.extend(names.filter_map(|name| find(&name, &terminal.folders, reader)));
             }
             let mut known = HashSet::new();
             found.retain(|file| known.insert(file.canonical_path.clone()));
@@ -134,6 +142,7 @@ impl Phone {
     /// Which of these names are files that can be shown.
     pub(super) async fn find_files(
         &self,
+        reader: Reader,
         names: Vec<String>,
         folder: Option<String>,
         tab_id: Option<String>,
@@ -144,7 +153,7 @@ impl Phone {
         };
         on_disk(move || {
             let names = names.iter().take(MAX_NAMES);
-            let found = names.filter_map(|name| find(name, &folders));
+            let found = names.filter_map(|name| find(name, &folders, reader));
             found.collect()
         })
         .await
@@ -190,9 +199,10 @@ impl Phone {
 }
 
 /// Looks in one folder after the other.
-fn find(name: &str, folders: &[String]) -> Option<ResolvedPreview> {
+fn find(name: &str, folders: &[String], reader: Reader) -> Option<ResolvedPreview> {
     let mut folders = folders.iter();
-    folders.find_map(|folder| resolve_preview_path(name, folder))
+    let found = folders.find_map(|folder| resolve_preview_path(name, folder));
+    found.filter(|file| reader.shows(file.kind))
 }
 
 fn folder_of(file: &Path) -> String {

@@ -55,7 +55,7 @@ it("asks to be allowed once, and shows its token from then on", () => {
   vi.advanceTimersByTime(300);
   last().onopen?.();
   expect(FakeSocket.all).toHaveLength(2);
-  expect(last().sent).toEqual([{ type: "hello", token: "secret" }]);
+  expect(last().sent).toEqual([{ type: "hello", token: "secret", images: true }]);
 });
 
 it("notices a connection that only went quiet", () => {
@@ -125,14 +125,14 @@ describe("another laptop", () => {
     last().onopen?.();
     mac.ask();
     last().onopen?.();
-    expect(last().sent).toEqual([{ type: "hello", token: null }]);
+    expect(last().sent).toEqual([{ type: "hello", token: null, images: true }]);
     last().says({ type: "compare", code: "12 34", laptop: "mac" }, { type: "allowed", token: "other" }, WELCOME);
     expect(found.at(-1)).toBe("open");
     expect([...saved]).toEqual([["token:n2", "other"]]);
     last().onclose?.();
     vi.advanceTimersByTime(300);
     last().onopen?.();
-    expect(last().sent).toEqual([{ type: "hello", token: "other", ask: false }]);
+    expect(last().sent).toEqual([{ type: "hello", token: "other", images: true, ask: false }]);
   });
 
   it("can be left while it asks", () => {
@@ -152,7 +152,7 @@ describe("another laptop", () => {
     saved.set("token:n2", "old");
     mac.start();
     last().onopen?.();
-    expect(last().sent).toEqual([{ type: "hello", token: "old", ask: false }]);
+    expect(last().sent).toEqual([{ type: "hello", token: "old", images: true, ask: false }]);
     last().says({ type: "refused" });
     last().onclose?.();
     expect(found).toEqual(["found"]);

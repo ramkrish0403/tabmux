@@ -1,4 +1,5 @@
 import { h, icon } from "../dom";
+import { ImageFrame, showImages } from "../images";
 import { renderMarkdown } from "../markdown";
 import { PageFrame } from "../pageFrame";
 import type { Laptop } from "./laptops";
@@ -19,8 +20,8 @@ interface Hooks {
   onLink: (name: string) => void;
 }
 
-/** Shows a Markdown or HTML file of a laptop, over the terminal. It stays up to date
- * while the agent works on it. */
+/** Shows a file of a laptop, over the terminal. It stays up to date while the agent works
+ * on it. */
 export class FileView {
   public readonly element: HTMLElement;
   /** Below the file. */
@@ -31,6 +32,7 @@ export class FileView {
   private readonly about = h("div", { class: "over" });
   private readonly fit = h("button", { type: "button", class: "fit" });
   private page: PageFrame | null = null;
+  private image: ImageFrame | null = null;
   private laptop: Laptop | null = null;
   private asked: { id: string; at: number } | null = null;
   private updatedAt = -MENTION_UPDATE_MS;
@@ -49,12 +51,16 @@ export class FileView {
     this.body = h("div", { class: "file-body" }, this.text, this.about, this.fit);
     this.element = h("div", { class: "file", hidden: true }, this.body, this.said);
     this.fit.addEventListener("click", () => {
+      if (this.image) {
+        this.image.setFull(!this.image.isFull);
+        return;
+      }
       this.isWide = !this.isWide;
-      this.drawWidth();
+      this.drawFit();
     });
     this.text.addEventListener("click", (ev) => this.clicked(ev));
     window.setInterval(() => this.look(), LOOK_AGAIN_MS);
-    new ResizeObserver(() => this.drawWidth()).observe(this.body);
+    new ResizeObserver(() => this.drawFit()).observe(this.body);
   }
 
   public get isOpen(): boolean {
@@ -81,7 +87,8 @@ export class FileView {
     this.element.hidden = true;
     this.path = this.file = this.asked = null;
     this.page?.close();
-    this.page = null;
+    this.image?.close();
+    this.page = this.image = null;
     this.shows = this.wanted = this.pageWanted = "";
     this.isSource = this.isWide = false;
     this.updatedAt = -MENTION_UPDATE_MS;
@@ -130,6 +137,7 @@ export class FileView {
   private draw(): void {
     const { file } = this;
     if (!file || !this.laptop) return;
+    const isImage = file.kind === "image";
     const isPage = file.kind === "html" && !this.isSource;
     const url = `http://${this.laptop.link.host}${file.address}`;
     const wanted = `${file.version} ${this.isSource}`;
@@ -139,22 +147,30 @@ export class FileView {
     // The next look tries again.
     const failed = () => {
       if (this.wanted === wanted) this.wanted = "";
+      if (isImage && !this.shows) this.about.replaceChildren(h("p", {}, `${file.name} cannot be shown.`));
     };
     const shown = () => {
       if (this.wanted !== wanted) return;
       this.shows = wanted;
       this.about.replaceChildren();
-      this.text.hidden = isPage;
+      this.text.hidden = isPage || isImage;
       if (this.page) this.page.element.hidden = !isPage;
-      this.fit.hidden = !isPage;
-      this.drawWidth();
+      this.drawFit();
       if (!isUpdate) return;
       this.updatedAt = performance.now();
       this.hooks.onChanged();
       window.setTimeout(() => this.hooks.onChanged(), MENTION_UPDATE_MS + 50);
     };
+    if (isImage) {
+      if (!this.image) {
+        this.image = new ImageFrame("width", () => this.drawFit());
+        this.body.prepend(this.image.element);
+      }
+      this.image.load(url, file.version, shown, failed);
+      return;
+    }
     if (!isPage) {
-      void this.read(`${url}?raw`, wanted, isUpdate).then((isRead) => {
+      void this.read(url, file.version, wanted, isUpdate).then((isRead) => {
         if (isRead) shown();
         else failed();
       });
@@ -173,24 +189,40 @@ export class FileView {
     });
   }
 
-  private async read(url: string, wanted: string, isUpdate: boolean): Promise<boolean> {
+  private async read(url: string, version: number, wanted: string, isUpdate: boolean): Promise<boolean> {
     let content: string;
     try {
-      const answer = await fetch(url, { cache: "no-store" });
+      const answer = await fetch(`${url}?raw`, { cache: "no-store" });
       if (!answer.ok) return false;
       content = await answer.text();
     } catch {
       return false;
     }
     if (this.wanted !== wanted) return false;
+    let text: HTMLElement;
+    if (this.isSource) text = h("pre", { class: "source" }, content);
+    else {
+      text = prose(content);
+      const images = showImages(text, url.slice(0, url.lastIndexOf("/") + 1), version);
+      // The text before stays until they are there. Otherwise everything would move.
+      if (isUpdate) await images;
+      if (this.wanted !== wanted) return false;
+    }
     const scrollTop = isUpdate ? this.text.scrollTop : 0;
-    if (this.isSource) this.text.replaceChildren(h("pre", { class: "source" }, content));
-    else this.text.replaceChildren(prose(content));
+    this.text.replaceChildren(text);
     this.text.scrollTop = scrollTop;
     return true;
   }
 
-  private drawWidth(): void {
+  /** The button that changes how large a page or an image is. */
+  private drawFit(): void {
+    if (this.image) {
+      const { isFull, isLarge } = this.image;
+      this.fit.hidden = !isFull && !isLarge;
+      this.fit.replaceChildren(icon(isFull ? "shrink" : "grow", 1.8), isFull ? "Fit to screen" : "Actual size");
+      return;
+    }
+    this.fit.hidden = !this.page || this.page.element.hidden;
     this.fit.replaceChildren(icon(this.isWide ? "phone" : "laptop", 1.8), this.isWide ? "Phone width" : "Laptop width");
     if (!this.page) return;
     this.page.element.classList.toggle("wide", this.isWide);
@@ -199,7 +231,7 @@ export class FileView {
   }
 
   private clicked(ev: MouseEvent): void {
-    const link = (ev.target as Element).closest<HTMLElement>("a[data-href]");
+    const link = (ev.target as Element).closest<HTMLElement>("[data-href]");
     if (!link) return;
     ev.preventDefault();
     const address = link.dataset.href!;
@@ -218,7 +250,7 @@ function prose(content: string): HTMLElement {
   // Nothing in a template loads or runs.
   const template = document.createElement("template");
   template.innerHTML = renderMarkdown(content);
-  // This page may not load anything from elsewhere, so a link has to do.
+  // This page may only load what is on the laptops, so a link has to do for the rest.
   for (const image of template.content.querySelectorAll("img")) {
     const address = image.getAttribute("src") ?? "";
     if (address.startsWith("data:")) continue;

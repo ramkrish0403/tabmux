@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractPreviewCandidates, findNames } from "./paths";
+import { extractPreviewCandidates, fileKindOf, findNames } from "./paths";
 
 describe("extractPreviewCandidates", () => {
   it("extracts absolute, relative, home, and file:// markdown/html paths", () => {
@@ -28,8 +28,14 @@ describe("extractPreviewCandidates", () => {
     expect(extractPreviewCandidates(line)).toEqual([]);
   });
 
+  it("extracts images", () => {
+    const line = "Saved shots/home@2x.png, ./b.JPEG and /tmp/chart.svg";
+    const hits = extractPreviewCandidates(line).map((c) => c.raw);
+    expect(hits).toEqual(["shots/home@2x.png", "./b.JPEG", "/tmp/chart.svg"]);
+  });
+
   it("ignores non-preview extensions", () => {
-    const line = "Edited src/main.rs and package.json";
+    const line = "Edited src/main.rs, a.pngx and package.json";
     expect(extractPreviewCandidates(line)).toEqual([]);
   });
 });
@@ -71,4 +77,8 @@ it("is quick with long ways up", () => {
     expect(performance.now() - started).toBeLessThan(200);
   }
   expect(findNames(["see ../../docs/a.md and ./b.html"]).map(({ name }) => name)).toEqual(["../../docs/a.md", "./b.html"]);
+});
+
+it("tells what a file is by its name", () => {
+  expect(["a.md", "a.HTM", "b.png", "c.JPG", "png"].map(fileKindOf)).toEqual(["markdown", "html", "image", "image", "markdown"]);
 });

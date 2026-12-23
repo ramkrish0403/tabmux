@@ -1,7 +1,9 @@
 import { ageText, reasonText, type Mark } from "../attention";
+import { h, icon } from "../dom";
+import { fileKindOf } from "../paths";
+import { PREVIEW_KINDS } from "../previewKinds";
 import { AGENTS } from "../tabIcons";
 import { choices } from "./choices";
-import { h, icon } from "../dom";
 import { FileView } from "./fileView";
 import { Laptops, type Laptop } from "./laptops";
 import type { FromLaptop, ListedFile, PhoneTab, PhoneWorkspace, SharedFile } from "./link";
@@ -96,7 +98,7 @@ export class PhoneApp {
   private readonly form = h("form", { class: "say" }, this.box, this.sendButton);
   private readonly stage: HTMLElement;
   private readonly tabView: HTMLElement;
-  /** A Markdown or HTML file, in front of the terminal. */
+  /** A file, in front of the terminal. */
   private readonly view: FileView;
   private readonly names: FileNames;
   /** The file that the user wants to see, and is not here yet. */
@@ -1014,7 +1016,7 @@ export class PhoneApp {
     };
     if (this.view.isOpen) {
       const terminal = action("Go to the terminal", tab.name, () => this.goTo(tab.id));
-      if (!this.view.file) return [terminal];
+      if (!this.view.file || this.view.file.kind === "image") return [terminal];
       const [name, about] = this.view.isSource ? ["Show the page", "As a browser shows it"] : ["Show the source", "The text of the file"];
       return [action(name!, about!, () => this.view.toggleSource()), terminal];
     }
@@ -1086,7 +1088,8 @@ export class PhoneApp {
 }
 
 function fileIcon(name: string): SVGSVGElement {
-  const svg = icon("file", 1.8);
-  svg.classList.add("kind", /\.html?$/i.test(name) ? "html" : "md");
+  const kind = fileKindOf(name);
+  const svg = icon(kind === "image" ? "image" : "file", 1.8);
+  svg.classList.add("kind", PREVIEW_KINDS[kind].style);
   return svg;
 }

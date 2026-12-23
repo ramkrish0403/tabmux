@@ -25,6 +25,8 @@ pub enum TabKind {
     Terminal,
     Markdown,
     Html,
+    /// Older versions do not know this one, and end the connection when they hear of it.
+    Image,
     Browser,
 }
 
@@ -146,6 +148,8 @@ pub struct StateSnapshot {
     pub supports_session_binding: bool,
     #[serde(default)]
     pub supports_browser_tabs: bool,
+    #[serde(default)]
+    pub supports_images: bool,
     /// Missing from a daemon that cannot serve the phone page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<PhoneState>,
@@ -170,12 +174,12 @@ pub struct LaptopDto {
     pub code: Option<String>,
     /// Their IDs, and those of their tabs, are made by `far_id`.
     pub workspaces: Vec<WorkspaceDto>,
-    /// Its version can show its Markdown and HTML files here.
+    /// Its version can show its files here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_files: bool,
 }
 
-/// A Markdown or HTML file of another laptop.
+/// A file of another laptop that can be shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileDto {
     pub path: String,
@@ -683,7 +687,7 @@ mod tests {
                 "kind":"terminal"}]}]}"#,
         )
         .unwrap();
-        assert!(!state.supports_browser_tabs);
+        assert!(!state.supports_browser_tabs && !state.supports_images);
         assert_eq!(state.workspaces[0].browser_profile_id, None);
         assert_eq!(state.workspaces[0].tabs[0].browser, None);
         assert_eq!(state.workspaces[0].tabs[0].attention, None);

@@ -260,6 +260,7 @@ impl Laptops {
             ask: false,
             quiet: true,
             files: false,
+            images: false,
         };
         link.say(&hello).await?;
         let (line, mut wishes) = mpsc::unbounded_channel();

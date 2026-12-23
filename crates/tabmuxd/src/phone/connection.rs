@@ -277,13 +277,15 @@ async fn recognise(
         ask,
         quiet,
         files,
+        images,
     }))) = hello
     else {
         return Err(Ended);
     };
-    let reader = match is_laptop {
-        true => Reader::Laptop { shows_files: files },
-        false => Reader::Phone,
+    let reader = Reader {
+        is_laptop,
+        lists_files: is_laptop && files,
+        shows_images: images,
     };
     let recognised = |device| Recognised {
         device,
@@ -358,6 +360,7 @@ async fn about_files(
     phone: Arc<Phone>,
     question: FromDevice,
     connection: u64,
+    reader: Reader,
 ) -> Option<AboutFiles> {
     Some(match question {
         FromDevice::File {
@@ -366,7 +369,7 @@ async fn about_files(
             tab_id,
             beside,
         } => {
-            let mut file = phone.file(names, tab_id, beside).await;
+            let mut file = phone.file(reader, names, tab_id, beside).await;
             // Forgetting a device ends all shares. This one may have come just after that.
             if !phone.desk().is_allowed(connection) {
                 phone.end_shares();
@@ -375,7 +378,7 @@ async fn about_files(
             AboutFiles::One(id, file)
         }
         FromDevice::Files { id, workspace_id } => {
-            let files = phone.files_of(&workspace_id).await;
+            let files = phone.files_of(reader, &workspace_id).await;
             AboutFiles::All(id, files.unwrap_or_default())
         }
         FromDevice::FindFiles {
@@ -384,7 +387,7 @@ async fn about_files(
             tab_id,
             names,
         } => {
-            let files = phone.find_files(names, folder, tab_id).await;
+            let files = phone.find_files(reader, names, folder, tab_id).await;
             AboutFiles::Found(id, files.unwrap_or_default())
         }
         _ => return None,
@@ -435,7 +438,7 @@ impl Visit {
             if search.is_none() {
                 search = questions.pop_front().map(|question| {
                     let phone = Arc::clone(&phone);
-                    Box::pin(about_files(phone, question, self.connection)) as _
+                    Box::pin(about_files(phone, question, self.connection, self.reader)) as _
                 });
             }
             tokio::select! {

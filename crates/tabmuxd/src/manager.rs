@@ -324,6 +324,7 @@ impl SessionManager {
             supports_workspace_folders: true,
             supports_session_binding: true,
             supports_browser_tabs: true,
+            supports_images: true,
             phone: Some(self.phone.clone()),
             laptops: Some(self.laptops.listed()),
             active_workspace_id: self
@@ -677,8 +678,8 @@ impl SessionManager {
         kind: TabKind,
         name: Option<String>,
     ) -> Result<(String, TabDto), String> {
-        if !matches!(kind, TabKind::Markdown | TabKind::Html) {
-            return Err("preview tab kind must be markdown or html".into());
+        if !matches!(kind, TabKind::Markdown | TabKind::Html | TabKind::Image) {
+            return Err("this kind of tab does not show a file".into());
         }
 
         let ws_idx =

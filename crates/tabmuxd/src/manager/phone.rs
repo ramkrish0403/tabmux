@@ -126,7 +126,7 @@ impl SessionManager {
         path: String,
     ) -> Result<String, String> {
         let kind = classify_preview_extension(Path::new(&path));
-        let kind = kind.ok_or("Only Markdown and HTML files can be shown.")?;
+        let kind = kind.ok_or("This kind of file cannot be shown.")?;
         let place = Some(workspace_id);
         let (_, tab) = self.add_preview_tab(place, source_tab_id, path, kind, None)?;
         self.emit_state();

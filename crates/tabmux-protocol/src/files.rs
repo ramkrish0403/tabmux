@@ -1,5 +1,5 @@
-//! Markdown and HTML files that are shown as previews: how they are found, and how the
-//! folder of one is opened to its page. The window uses this for own files, and `tabmuxd`
+//! Markdown and HTML files and images that are shown as previews: how they are found, and
+//! how the folder of one is opened to its page. The window uses this for own files, and `tabmuxd`
 //! for the user's other devices.
 use crate::TabKind;
 use serde::{Deserialize, Serialize};
@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::UNIX_EPOCH;
 
-pub const MAX_PREVIEW_BYTES: u64 = 10 * 1024 * 1024;
-/// Images and fonts of a page.
+const MAX_TEXT_BYTES: u64 = 10 * 1024 * 1024;
+/// Images, and what else a page loads.
 const MAX_ASSET_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_SHARES: usize = 100;
 /// Files of one page that are watched for changes.
@@ -33,7 +33,16 @@ pub fn classify_preview_extension(path: &Path) -> Option<TabKind> {
     match ext.as_str() {
         "md" | "markdown" | "mdx" => Some(TabKind::Markdown),
         "html" | "htm" => Some(TabKind::Html),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "bmp" => Some(TabKind::Image),
         _ => None,
+    }
+}
+
+/// How large a file of this kind may be.
+pub fn max_preview_bytes(kind: TabKind) -> u64 {
+    match kind {
+        TabKind::Markdown | TabKind::Html => MAX_TEXT_BYTES,
+        _ => MAX_ASSET_BYTES,
     }
 }
 
@@ -165,7 +174,7 @@ fn try_existing_preview(raw: &str, candidate: &Path) -> Option<ResolvedPreview> 
     })
 }
 
-/// Resolve an absolute or relative `.md`/`.html` path using best-effort heuristics:
+/// Resolve an absolute or relative path of a file to preview using best-effort heuristics:
 /// 1. Direct absolute path (or `~/...`)
 /// 2. Relative to `base_cwd`
 /// 3. Relative to ancestor directories up to the `.git` root (or 5 levels up)
@@ -427,7 +436,7 @@ impl Shares {
         }
         let is_page = classify_preview_extension(&file) == Some(TabKind::Html);
         let largest = match is_page {
-            true => MAX_PREVIEW_BYTES,
+            true => MAX_TEXT_BYTES,
             false => MAX_ASSET_BYTES,
         };
         if std::fs::metadata(&file).map_err(|_| MISSING)?.len() > largest {
@@ -474,6 +483,7 @@ fn guess_mime(path: &Path) -> &'static str {
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         Some("avif") => "image/avif",
+        Some("bmp") => "image/bmp",
         Some("ico") => "image/x-icon",
         Some("woff2") => "font/woff2",
         Some("woff") => "font/woff",
@@ -581,6 +591,7 @@ mod tests {
             "repo/.git/HEAD",
             "repo/docs/plan.md",
             "repo/web/src/prototype.html",
+            "repo/shots/a.PNG",
             "outside.md",
         ]);
         let sub = root.join("repo/web/src");
@@ -597,6 +608,14 @@ mod tests {
         let absolute = resolve(plan.to_str().unwrap()).unwrap();
         assert_eq!(absolute.canonical_path, plan.to_str().unwrap());
 
+        for name in ["shots/a.PNG", "../repo/shots/a.PNG"] {
+            let shot = resolve(name).unwrap();
+            assert_eq!(
+                (shot.kind, shot.file_name.as_str()),
+                (TabKind::Image, "a.PNG")
+            );
+        }
+
         for wrong in ["docs/missing.md", "https://example.com/index.html", "docs"] {
             assert!(resolve(wrong).is_none(), "{wrong}");
         }
@@ -612,6 +631,10 @@ mod tests {
         assert_eq!(
             found("file:///home/u/index.htm file://localhost/x.md Größe.md"),
             ["/home/u/index.htm", "/x.md", "Größe.md"]
+        );
+        assert_eq!(
+            found("Saved shots/home@2x.png (and ./b.JPEG), not c.pngx"),
+            ["shots/home@2x.png", "./b.JPEG"]
         );
         for other in [
             "https://example.com/docs/index.html",

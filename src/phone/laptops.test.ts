@@ -68,7 +68,7 @@ it("connects to a known laptop right away, even while this one is asleep", () =>
   // It is shown although it does not answer, because the user knows it.
   expect(later.shown.map((l) => l.name)).toEqual(["", "mac"]);
   to("100.64.0.2")[0]!.onopen?.();
-  expect(to("100.64.0.2")[0]!.sent).toEqual([{ type: "hello", token: "secret", ask: false }]);
+  expect(to("100.64.0.2")[0]!.sent).toEqual([{ type: "hello", token: "secret", images: true, ask: false }]);
 });
 
 it("does not save laptops that never allowed this phone", () => {

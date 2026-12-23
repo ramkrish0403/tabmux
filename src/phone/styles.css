@@ -238,6 +238,7 @@ textarea:focus-visible { outline: none; border-color: var(--accent); }
 .names .new-now { color: var(--accent); }
 svg.kind.kind { color: #89b4fa; }
 svg.kind.kind.html { color: #f9e2af; }
+svg.kind.kind.img { color: #cba6f7; }
 
 .preview-markdown {
   --text-primary: var(--ink);

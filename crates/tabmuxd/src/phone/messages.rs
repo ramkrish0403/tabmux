@@ -21,6 +21,9 @@ pub(crate) enum FromDevice {
         /// This laptop can show previews of files, so its list has their tabs too.
         #[serde(default)]
         files: bool,
+        /// This device can show images.
+        #[serde(default)]
+        images: bool,
     },
     /// Lets this laptop use the terminals of the one that says it.
     Share {
@@ -96,7 +99,7 @@ pub(crate) enum FromDevice {
         #[serde(default)]
         path: Option<String>,
     },
-    /// Asks for a Markdown or HTML file, the first of these that exists. Asking again
+    /// Asks for a file that can be shown, the first of these that exists. Asking again
     /// tells whether it has changed.
     File {
         id: String,
@@ -232,23 +235,32 @@ fn is_terminal(kind: &TabKind) -> bool {
     *kind == TabKind::Terminal
 }
 
-/// Who gets the list.
+/// What a device can deal with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reader {
-    Phone,
-    Laptop {
-        /// Older versions take every tab for a terminal.
-        shows_files: bool,
-    },
+pub(super) struct Reader {
+    /// Not a phone.
+    pub is_laptop: bool,
+    /// Lists tabs with files. Older versions take every tab for a terminal.
+    pub lists_files: bool,
+    /// Older versions show images as text, or end the connection.
+    pub shows_images: bool,
+}
+
+impl Reader {
+    pub fn shows(&self, kind: TabKind) -> bool {
+        match kind {
+            TabKind::Markdown | TabKind::Html => true,
+            TabKind::Image => self.shows_images,
+            TabKind::Terminal | TabKind::Browser => false,
+        }
+    }
 }
 
 /// The own workspaces. A device connects to the other laptops itself.
 pub(super) fn listed(state: StateSnapshot, reader: Reader) -> Vec<Workspace> {
-    let for_laptop = reader != Reader::Phone;
-    let is_listed = |tab: &TabDto| match tab.kind {
-        TabKind::Terminal => true,
-        TabKind::Markdown | TabKind::Html => reader == Reader::Laptop { shows_files: true },
-        TabKind::Browser => false,
+    let for_laptop = reader.is_laptop;
+    let is_listed = |tab: &TabDto| {
+        tab.kind == TabKind::Terminal || (reader.lists_files && reader.shows(tab.kind))
     };
     let several = state.workspaces.len() > 1;
     let workspaces = state.workspaces.into_iter().map(|ws| {
@@ -293,7 +305,11 @@ mod tests {
         let tab = |id: &str, kind: TabKind| TabDto {
             id: id.into(),
             kind,
-            file_path: (kind == TabKind::Markdown).then(|| "/a.md".into()),
+            file_path: match kind {
+                TabKind::Markdown => Some("/a.md".into()),
+                TabKind::Image => Some("/a.png".into()),
+                _ => None,
+            },
             said: Some("Done.".into()),
             ..TabDto::default()
         };
@@ -307,6 +323,7 @@ mod tests {
                 tabs: vec![
                     tab("t", TabKind::Terminal),
                     tab("m", TabKind::Markdown),
+                    tab("i", TabKind::Image),
                     tab("b", TabKind::Browser),
                 ],
             }],
@@ -322,18 +339,24 @@ mod tests {
             let said = said.map(str::to_string);
             ("t".to_string(), TabKind::Terminal, None, said)
         };
-        assert_eq!(tabs(Reader::Phone), [terminal(Some("Done."))]);
-        assert_eq!(
-            tabs(Reader::Laptop { shows_files: false }),
-            [terminal(None)]
-        );
-        let preview = (
-            "m".to_string(),
-            TabKind::Markdown,
-            Some("/a.md".into()),
-            None,
-        );
-        let both = [terminal(None), preview];
-        assert_eq!(tabs(Reader::Laptop { shows_files: true }), both);
+        let phone = Reader {
+            is_laptop: false,
+            lists_files: false,
+            shows_images: true,
+        };
+        assert_eq!(tabs(phone), [terminal(Some("Done."))]);
+        let laptop = |lists_files: bool, shows_images: bool| Reader {
+            is_laptop: true,
+            lists_files,
+            shows_images,
+        };
+        assert_eq!(tabs(laptop(false, false)), [terminal(None)]);
+        let preview =
+            |id: &str, kind: TabKind, path: &str| (id.to_string(), kind, Some(path.into()), None);
+        let text = preview("m", TabKind::Markdown, "/a.md");
+        let image = preview("i", TabKind::Image, "/a.png");
+        let some = [terminal(None), text.clone()];
+        assert_eq!(tabs(laptop(true, false)), some);
+        assert_eq!(tabs(laptop(true, true)), [terminal(None), text, image]);
     }
 }

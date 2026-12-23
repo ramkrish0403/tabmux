@@ -65,7 +65,9 @@ function renderInline(raw: string): string {
           `<img src="${safe}" alt="${alt}" loading="lazy" />`,
         );
       }
-      return stash(`<span class="md-img-fallback">[image: ${alt || url}]</span>`);
+      // Whoever shows the text can put the image in, see `showImages`.
+      const href = safe && ` data-href="${safe}"`;
+      return stash(`<span class="md-img-fallback"${href ?? ""}>[image: ${alt || url}]</span>`);
     },
   );
 

@@ -1,4 +1,5 @@
 import type { IBufferLine, Terminal } from "@xterm/xterm";
+import type { PreviewKind } from "./previewKinds";
 
 /** Names of files in the output of terminals. */
 export interface PathCandidate {
@@ -7,17 +8,31 @@ export interface PathCandidate {
   end: number;
 }
 
-// Matches absolute, ~/, file://, or relative paths ending in .md/.markdown/.mdx/.html/.htm
-// with optional :line[:col] / :line-line or #fragment suffixes. Each part of a path must match
-// in one way only. Otherwise a long path that is none of these takes forever.
-const PREVIEW_PATH_REGEX =
-  /(?:file:\/\/(?:localhost)?)?(?:~\/|\/|[A-Za-z0-9_@.-]+\/)*[A-Za-z0-9_@.%+-]+\.(?:markdown|mdx|md|html|htm)(?::\d+(?:-\d+)?(?::\d+)?)?(?:#[A-Za-z0-9_.-]+)?/gi;
+const PAGES = "html|htm";
+// The same as in `classify_preview_extension` in `crates/tabmux-protocol/src/files.rs`.
+const IMAGES = "png|jpg|jpeg|gif|webp|avif|svg|bmp";
+
+// Matches absolute, ~/, file://, or relative paths of files that can be previewed, with
+// optional :line[:col] / :line-line or #fragment suffixes. Each part of a path must match in
+// one way only. Otherwise a long path that is none of these takes forever.
+const PREVIEW_PATH_REGEX = new RegExp(
+  String.raw`(?:file:\/\/(?:localhost)?)?(?:~\/|\/|[A-Za-z0-9_@.-]+\/)*[A-Za-z0-9_@.%+-]+` +
+    String.raw`\.(?:markdown|mdx|md|${PAGES}|${IMAGES})(?::\d+(?:-\d+)?(?::\d+)?)?(?:#[A-Za-z0-9_.-]+)?`,
+  "gi",
+);
+
+/** Judged by its name. What is neither a page nor an image is text. */
+export function fileKindOf(name: string): PreviewKind {
+  const extension = /\.([^.]*)$/.exec(name)?.[1]?.toLowerCase() ?? "";
+  if (PAGES.split("|").includes(extension)) return "html";
+  return IMAGES.split("|").includes(extension) ? "image" : "markdown";
+}
 
 /** A name takes at most this many lines when a program wraps it. */
 const MAX_WRAPPED = 4;
 
 /**
- * Extract candidate `.md`/`.html` file paths from a logical line of terminal output.
+ * Extract candidate paths of files to preview from a logical line of terminal output.
  * Excludes `http://` and `https://` URLs so WebLinksAddon handles web links.
  */
 export function extractPreviewCandidates(text: string): PathCandidate[] {
