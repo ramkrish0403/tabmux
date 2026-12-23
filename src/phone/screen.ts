@@ -276,6 +276,8 @@ export class Screen {
       if (start && dragging === "sideways") this.hooks.onSwipe(0, 0, true);
       start = null;
     });
+    // The browser would go on scrolling nothing, and take the next tap for the end of that.
+    layer.addEventListener("touchmove", (ev) => ev.preventDefault(), { passive: false });
     // For phones with a mouse, and for computers.
     layer.addEventListener("wheel", (ev) => this.drag(-ev.deltaY), { passive: true });
   }
