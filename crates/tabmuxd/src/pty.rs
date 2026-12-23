@@ -473,6 +473,9 @@ impl PtySession {
             if let Some((owner, tool, id)) = &self.bound_session {
                 if pid == *owner && agent.tool == *tool {
                     agent.session_id = Some(id.clone());
+                    if saving {
+                        crate::session_id::follow_moved(agent, pid);
+                    }
                     return info;
                 }
             }

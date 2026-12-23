@@ -322,10 +322,15 @@ fn read_macos_argv(pid: u32) -> Option<Vec<String>> {
 // The socket peer is the short-lived Tabmux helper. A shared server, an old
 // process, or a nested agent may inherit the tab ID without owning its PTY.
 pub fn is_agent_hook(mut peer: u32, owner: u32, rules: &[AgentResumeRule]) -> bool {
+    let home = parent_and_terminal(owner).and_then(|(_, terminal)| terminal);
     for _ in 0..16 {
-        let Some(parent) = parent_pid(peer) else {
+        let Some((parent, terminal)) = parent_and_terminal(peer) else {
             break;
         };
+        // Claude Code runs background chats in terminals of their own.
+        if terminal.is_some() && terminal != home {
+            return false;
+        }
         if parent == owner {
             return true;
         }
@@ -348,19 +353,18 @@ pub fn is_agent_hook(mut peer: u32, owner: u32, rules: &[AgentResumeRule]) -> bo
     false
 }
 
+/// The terminal is missing for processes that have none.
 #[cfg(target_os = "linux")]
-fn parent_pid(pid: u32) -> Option<u32> {
+fn parent_and_terminal(pid: u32) -> Option<(u32, Option<u32>)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    stat.rsplit_once(')')?
-        .1
-        .split_whitespace()
-        .nth(1)?
-        .parse()
-        .ok()
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let parent = fields.nth(1)?.parse().ok()?;
+    let terminal = fields.nth(2)?.parse::<i32>().ok()?;
+    Some((parent, (terminal != 0).then_some(terminal as u32)))
 }
 
 #[cfg(target_os = "macos")]
-fn parent_pid(pid: u32) -> Option<u32> {
+fn parent_and_terminal(pid: u32) -> Option<(u32, Option<u32>)> {
     let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
     let size = std::mem::size_of_val(&info) as libc::c_int;
     let read = unsafe {
@@ -372,13 +376,35 @@ fn parent_pid(pid: u32) -> Option<u32> {
             size,
         )
     };
-    (read == size).then_some(info.pbi_ppid)
+    // 0 and -1 both stand for no terminal.
+    let terminal = Some(info.e_tdev).filter(|t| !matches!(*t, 0 | u32::MAX));
+    (read == size).then_some((info.pbi_ppid, terminal))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::default_agent_rules;
+
+    #[test]
+    fn hooks_of_chats_in_another_terminal_do_not_count() {
+        use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+        let rules = default_agent_rules();
+        let me = std::process::id();
+        let mut near = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        assert!(is_agent_hook(near.id(), me, &rules));
+        near.kill().unwrap();
+        near.wait().unwrap();
+
+        // Claude Code runs background chats like this, below the one in the tab.
+        let pty = native_pty_system().openpty(PtySize::default()).unwrap();
+        let mut sleep = CommandBuilder::new("sleep");
+        sleep.arg("5");
+        let mut far = pty.slave.spawn_command(sleep).unwrap();
+        assert!(!is_agent_hook(far.process_id().unwrap(), me, &rules));
+        far.kill().unwrap();
+        far.wait().unwrap();
+    }
 
     #[test]
     fn detects_native_and_node_wrapped_agents() {
