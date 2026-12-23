@@ -63,3 +63,12 @@ describe("findNames", () => {
     expect(names(["one/", "two words", "three.md"])).toEqual(["wordsthree.md", "three.md"]);
   });
 });
+
+it("is quick with long ways up", () => {
+  for (const way of ["../", "./", "~/", "a/"]) {
+    const started = performance.now();
+    expect(findNames([`cat ${way.repeat(60)}etc/passwd`])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(200);
+  }
+  expect(findNames(["see ../../docs/a.md and ./b.html"]).map(({ name }) => name)).toEqual(["../../docs/a.md", "./b.html"]);
+});

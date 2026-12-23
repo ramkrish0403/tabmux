@@ -2,7 +2,7 @@
 //! laptops.
 use super::SessionManager;
 use crate::history::{Part, CAP};
-use crate::phone::files::Traces;
+use crate::phone::files::{Terminal, Traces};
 use crate::pty::PICTURE_HISTORY;
 use std::path::Path;
 use tabmux_protocol::files::classify_preview_extension;
@@ -153,8 +153,16 @@ impl SessionManager {
         let ptys = ws.tabs.iter().filter_map(|t| Some((t, t.pty.as_ref()?)));
         Traces {
             open: ws.tabs.iter().filter_map(|t| t.file_path.clone()).collect(),
-            mentioned: ptys
-                .map(|(tab, pty)| (pty.mentioned_names(), self.folders_of(&tab.id)))
+            terminals: ptys
+                .map(|(tab, pty)| {
+                    let (names, text) = pty.mentions();
+                    let folders = self.folders_of(&tab.id);
+                    Terminal {
+                        names,
+                        text,
+                        folders,
+                    }
+                })
                 .collect(),
         }
     }

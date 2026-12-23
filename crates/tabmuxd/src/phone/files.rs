@@ -19,14 +19,25 @@ const PATIENCE: Duration = Duration::from_secs(5 * 60);
 /// More fits on no phone.
 const MAX_LISTED: usize = 20;
 const MAX_NAMES: usize = 200;
+/// Of the names in the text of one terminal.
+const MAX_SEARCHED: usize = 1000;
 
 /// Where the files of a workspace may be found.
 #[derive(Debug, Default)]
 pub struct Traces {
     /// Those that have a tab.
     pub open: Vec<String>,
-    /// What the terminals mentioned, and the folders where such names start.
-    pub mentioned: Vec<(Vec<String>, Vec<String>)>,
+    pub terminals: Vec<Terminal>,
+}
+
+#[derive(Debug, Default)]
+pub struct Terminal {
+    /// Files it mentioned.
+    pub names: Vec<String>,
+    /// May mention more.
+    pub text: String,
+    /// Where such names start.
+    pub folders: Vec<String>,
 }
 
 impl Phone {
@@ -92,10 +103,13 @@ impl Phone {
         on_disk(move || {
             let open = traces.open.iter();
             let mut found: Vec<_> = open.filter_map(|p| resolve_preview_path(p, "")).collect();
-            for (names, folders) in &traces.mentioned {
-                // Agents repeat themselves.
-                let names: HashSet<&String> = names.iter().collect();
-                found.extend(names.into_iter().filter_map(|name| find(name, folders)));
+            for terminal in traces.terminals {
+                // Agents repeat themselves. The end of the text is the newest.
+                let mut known = HashSet::new();
+                let names = files::mentioned(&terminal.text).into_iter().rev();
+                let names = names.filter(|name| known.insert(name.clone()));
+                let names = names.take(MAX_SEARCHED).chain(terminal.names);
+                found.extend(names.filter_map(|name| find(&name, &terminal.folders)));
             }
             let mut known = HashSet::new();
             found.retain(|file| known.insert(file.canonical_path.clone()));

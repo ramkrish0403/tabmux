@@ -8,9 +8,10 @@ export interface PathCandidate {
 }
 
 // Matches absolute, ~/, file://, or relative paths ending in .md/.markdown/.mdx/.html/.htm
-// with optional :line[:col] / :line-line or #fragment suffixes.
+// with optional :line[:col] / :line-line or #fragment suffixes. Each part of a path must match
+// in one way only. Otherwise a long path that is none of these takes forever.
 const PREVIEW_PATH_REGEX =
-  /(?:file:\/\/(?:localhost)?)?(?:~\/|\/|\.{1,2}\/|[A-Za-z0-9_@.-]+\/)*[A-Za-z0-9_@.%+-]+\.(?:markdown|mdx|md|html|htm)(?::\d+(?:-\d+)?(?::\d+)?)?(?:#[A-Za-z0-9_.-]+)?/gi;
+  /(?:file:\/\/(?:localhost)?)?(?:~\/|\/|[A-Za-z0-9_@.-]+\/)*[A-Za-z0-9_@.%+-]+\.(?:markdown|mdx|md|html|htm)(?::\d+(?:-\d+)?(?::\d+)?)?(?:#[A-Za-z0-9_.-]+)?/gi;
 
 /** A name takes at most this many lines when a program wraps it. */
 const MAX_WRAPPED = 4;

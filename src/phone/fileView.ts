@@ -34,9 +34,11 @@ export class FileView {
   private laptop: Laptop | null = null;
   private asked: { id: string; at: number } | null = null;
   private updatedAt = -MENTION_UPDATE_MS;
-  /** What is on the screen, or on its way there. */
+  /** What is on the screen, and what is on its way there or there already. */
   private shows = "";
-  private pageShows = "";
+  private wanted = "";
+  /** The same for the page, which may be hidden behind its source. */
+  private pageWanted = "";
   private isWide = false;
   /** The file that is open, even if nothing is known about it yet. */
   public path: string | null = null;
@@ -80,7 +82,7 @@ export class FileView {
     this.path = this.file = this.asked = null;
     this.page?.close();
     this.page = null;
-    this.shows = this.pageShows = "";
+    this.shows = this.wanted = this.pageWanted = "";
     this.isSource = this.isWide = false;
     this.updatedAt = -MENTION_UPDATE_MS;
     this.text.replaceChildren();
@@ -100,6 +102,7 @@ export class FileView {
   public connected(laptop: Laptop): void {
     if (laptop !== this.laptop) return;
     this.asked = null;
+    if (this.page?.isDoubtful) this.wanted = this.pageWanted = "";
     this.look();
   }
 
@@ -131,10 +134,15 @@ export class FileView {
     const url = `http://${this.laptop.link.host}${file.address}`;
     const wanted = `${file.version} ${this.isSource}`;
     const isUpdate = this.shows !== "" && this.shows !== wanted && this.shows.endsWith(` ${this.isSource}`);
-    if (this.shows === wanted) return;
-    this.shows = wanted;
+    if (this.wanted === wanted) return;
+    this.wanted = wanted;
+    // The next look tries again.
+    const failed = () => {
+      if (this.wanted === wanted) this.wanted = "";
+    };
     const shown = () => {
-      if (this.shows !== wanted) return;
+      if (this.wanted !== wanted) return;
+      this.shows = wanted;
       this.about.replaceChildren();
       this.text.hidden = isPage;
       if (this.page) this.page.element.hidden = !isPage;
@@ -148,8 +156,7 @@ export class FileView {
     if (!isPage) {
       void this.read(`${url}?raw`, wanted, isUpdate).then((isRead) => {
         if (isRead) shown();
-        // The next look tries again.
-        else if (this.shows === wanted) this.shows = "";
+        else failed();
       });
       return;
     }
@@ -157,9 +164,13 @@ export class FileView {
       this.page = new PageFrame();
       this.body.prepend(this.page.element);
     }
-    if (this.pageShows === url + file.version) shown();
-    else this.page.load(`${url}?v=${file.version}`, shown);
-    this.pageShows = url + file.version;
+    const pageWanted = url + file.version;
+    if (this.pageWanted === pageWanted) return shown();
+    this.pageWanted = pageWanted;
+    this.page.load(`${url}?v=${file.version}`, shown, () => {
+      if (this.pageWanted === pageWanted) this.pageWanted = "";
+      failed();
+    });
   }
 
   private async read(url: string, wanted: string, isUpdate: boolean): Promise<boolean> {
@@ -171,7 +182,7 @@ export class FileView {
     } catch {
       return false;
     }
-    if (this.shows !== wanted) return false;
+    if (this.wanted !== wanted) return false;
     const scrollTop = isUpdate ? this.text.scrollTop : 0;
     if (this.isSource) this.text.replaceChildren(h("pre", { class: "source" }, content));
     else this.text.replaceChildren(prose(content));

@@ -937,11 +937,13 @@ export class PhoneApp {
 
   private askForFiles(): void {
     const place = this.place();
+    const known = this.files?.workspaceId === place?.ws.id ? this.files?.list : null;
+    // A tap on one asks the laptop of the open tab, so those of others must not stay.
+    this.files = null;
     if (!place?.laptop.showsFiles) return;
     const id = newId();
     if (!place.laptop.link.send({ type: "files", id, workspace_id: place.ws.id })) return;
-    const known = this.files?.workspaceId === place.ws.id ? this.files.list : [];
-    this.files = { id, workspaceId: place.ws.id, list: known };
+    this.files = { id, workspaceId: place.ws.id, list: known ?? [] };
   }
 
   private drawMenu(): void {

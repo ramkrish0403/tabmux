@@ -17,6 +17,8 @@ const MAX_SHARES: usize = 100;
 const MAX_WATCHED: usize = 200;
 /// A long name on a narrow screen takes this many lines.
 const MAX_WRAPPED: usize = 4;
+/// Longer words are no paths. Looking at all of a very long one would take too long.
+const MAX_WORD: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedPreview {
@@ -169,6 +171,13 @@ fn try_existing_preview(raw: &str, candidate: &Path) -> Option<ResolvedPreview> 
 /// 3. Relative to ancestor directories up to the `.git` root (or 5 levels up)
 /// 4. Relative to `$HOME` (covers agents printing paths like `Sync/own_projects/...`)
 pub fn resolve_preview_path(raw: &str, base_cwd: &str) -> Option<ResolvedPreview> {
+    // Other devices send back the paths they got, and folders can have any name.
+    let literal = Path::new(raw);
+    if literal.is_absolute() {
+        if let Some(hit) = try_existing_preview(raw, literal) {
+            return Some(hit);
+        }
+    }
     let cleaned = clean_raw_path(raw);
     if cleaned.is_empty() {
         return None;
@@ -264,12 +273,13 @@ fn names_in(text: &str, found: &mut Vec<String>) {
         if after.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '/')) {
             continue;
         }
-        let before = &text[..at];
-        let start = before.rfind(|c| !is_name(c));
-        let start = start.map_or(0, |i| i + before[i..].chars().next().unwrap().len_utf8());
+        let ends_word = |c: char| c.is_whitespace() || "\"'`<>()[]".contains(c);
+        let Some(first) = start_of(&text[..at], ends_word) else {
+            continue;
+        };
+        let start = first + start_of(&text[first..at], |c| !is_name(c)).unwrap_or(0);
         let mut name = &text[start..end];
-        let word = before.rfind(|c: char| c.is_whitespace() || "\"'`<>()[]".contains(c));
-        let word = &text[word.map_or(0, |i| i + 1)..start];
+        let word = &text[first..start];
         if word.ends_with("file:") {
             name = name.strip_prefix("//").unwrap_or(name);
             name = name.strip_prefix("localhost").unwrap_or(name);
@@ -280,6 +290,21 @@ fn names_in(text: &str, found: &mut Vec<String>) {
             found.push(name.into());
         }
     }
+}
+
+/// Where the last word of a text starts. Nothing if it is too long to be a path.
+fn start_of(text: &str, ends_word: impl Fn(char) -> bool) -> Option<usize> {
+    let mut start = text.len();
+    for (at, c) in text.char_indices().rev() {
+        if ends_word(c) {
+            return Some(start);
+        }
+        if text.len() - at > MAX_WORD {
+            return None;
+        }
+        start = at;
+    }
+    Some(start)
 }
 
 /// When the file was saved, in milliseconds since 1970.
@@ -503,6 +528,43 @@ mod tests {
         assert_eq!(clean_raw_path("docs/plan.md."), "docs/plan.md");
         assert_eq!(clean_raw_path("docs/plan.md:"), "docs/plan.md");
         assert_eq!(clean_raw_path("[index.htm]"), "index.htm");
+    }
+
+    #[test]
+    fn finds_names_behind_any_kind_of_space() {
+        for space in ["\u{a0}", "\u{202f}", "\u{3000}"] {
+            assert_eq!(mentioned(&format!("❯{space}docs/a.md")), ["docs/a.md"]);
+        }
+        assert_eq!(mentioned("\u{3000}file:///a.md"), ["/a.md"]);
+        assert_eq!(mentioned("\u{3000}https://a.example/a.md"), [""; 0]);
+    }
+
+    #[test]
+    fn strange_output_does_not_take_long() {
+        for piece in [".md", "a.md/", "a.md ", "https://a.md?", "ä.md"] {
+            let started = std::time::Instant::now();
+            let names = mentioned(&piece.repeat(100_000 / piece.len()));
+            let bytes: usize = names.iter().map(String::len).sum();
+            let took = started.elapsed().as_secs();
+            assert!(
+                bytes < 100_000_000 && took < 5,
+                "{piece}: {bytes}, {took} s"
+            );
+        }
+    }
+
+    #[test]
+    fn a_path_that_exists_is_taken_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["C# projects", "100%25", "a:1"] {
+            let folder = dir.path().canonicalize().unwrap().join(name);
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join("plan.md");
+            fs::write(&file, "x").unwrap();
+            let file = file.to_str().unwrap();
+            let found = resolve_preview_path(file, "").unwrap();
+            assert_eq!(found.canonical_path, file);
+        }
     }
 
     #[test]

@@ -278,6 +278,13 @@ impl Desk {
         end
     }
 
+    /// Whether the device that uses this connection has not been forgotten.
+    pub fn is_allowed(&self, connection: u64) -> bool {
+        let mut connected = self.connected.iter();
+        let here = connected.find(|c| c.connection == connection);
+        here.is_some_and(|c| self.settings.devices.iter().any(|d| d.id == c.device))
+    }
+
     pub fn left(&mut self, connection: u64) {
         self.connected.retain(|c| c.connection != connection);
     }

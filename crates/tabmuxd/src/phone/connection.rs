@@ -6,6 +6,9 @@ use super::{Done, Outcome, Phone, Task};
 use crate::manager::Device;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
+use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::ResolvedPreview;
@@ -28,6 +31,8 @@ const MAX_MESSAGE: usize = 256 * 1024;
 /// A phone that is this many events behind gets the current screen instead.
 const TOO_FAR_BEHIND: usize = 150;
 const MAX_CHUNK: usize = 64 * 1024;
+/// About files, that wait for an answer.
+const MAX_QUESTIONS: usize = 8;
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -329,6 +334,63 @@ async fn recognise(
     }
 }
 
+/// What there is to say to a question about files.
+enum AboutFiles {
+    One(String, Result<SharedFile, String>),
+    /// Those of a workspace.
+    All(String, Vec<ListedFile>),
+    /// The names that are files.
+    Found(String, Vec<ResolvedPreview>),
+}
+
+impl AboutFiles {
+    fn as_message(&self) -> ToDevice<'_> {
+        match self {
+            Self::One(id, Ok(file)) => ToDevice::File { id, file },
+            Self::One(id, Err(reason)) => ToDevice::NoFile { id, reason },
+            Self::All(id, files) => ToDevice::Files { id, files },
+            Self::Found(id, files) => ToDevice::Found { id, files },
+        }
+    }
+}
+
+async fn about_files(
+    phone: Arc<Phone>,
+    question: FromDevice,
+    connection: u64,
+) -> Option<AboutFiles> {
+    Some(match question {
+        FromDevice::File {
+            id,
+            names,
+            tab_id,
+            beside,
+        } => {
+            let mut file = phone.file(names, tab_id, beside).await;
+            // Forgetting a device ends all shares. This one may have come just after that.
+            if !phone.desk().is_allowed(connection) {
+                phone.end_shares();
+                file = Err("This device is no longer allowed.".into());
+            }
+            AboutFiles::One(id, file)
+        }
+        FromDevice::Files { id, workspace_id } => {
+            let files = phone.files_of(&workspace_id).await;
+            AboutFiles::All(id, files.unwrap_or_default())
+        }
+        FromDevice::FindFiles {
+            id,
+            folder,
+            tab_id,
+            names,
+        } => {
+            let files = phone.find_files(names, folder, tab_id).await;
+            AboutFiles::Found(id, files.unwrap_or_default())
+        }
+        _ => return None,
+    })
+}
+
 struct Visit {
     phone: Arc<Phone>,
     socket: Socket,
@@ -363,11 +425,27 @@ impl Visit {
         };
         self.list(state, true).await?;
         let mut away: Option<Instant> = None;
+        // Files can be on a network drive that does not answer. Nothing waits for them,
+        // except other questions about files.
+        let mut questions = VecDeque::new();
+        let mut search: Option<Pin<Box<dyn Future<Output = Option<AboutFiles>> + Send>>> = None;
         let mut ticks = tokio::time::interval(TICK);
         ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            if search.is_none() {
+                search = questions.pop_front().map(|question| {
+                    let phone = Arc::clone(&phone);
+                    Box::pin(about_files(phone, question, self.connection)) as _
+                });
+            }
             tokio::select! {
                 _ = end.notified() => return Ok(()),
+                found = async { search.as_mut()?.await }, if search.is_some() => {
+                    search = None;
+                    if let Some(found) = found {
+                        self.socket.send(found.as_message()).await?;
+                    }
+                }
                 message = self.socket.receive() => {
                     self.heard = Instant::now();
                     let message = match message? {
@@ -392,6 +470,15 @@ impl Visit {
                         FromDevice::Leave => {
                             away = None;
                             self.leave().await;
+                        }
+                        FromDevice::File { .. }
+                        | FromDevice::Files { .. }
+                        | FromDevice::FindFiles { .. } => {
+                            questions.push_back(message);
+                            // The device asks again.
+                            if questions.len() > MAX_QUESTIONS {
+                                questions.pop_front();
+                            }
                         }
                         message => self.answer(message).await?,
                     }
@@ -427,9 +514,6 @@ impl Visit {
                 return Ok(());
             }
             FromDevice::Folder { id, path } => return self.show_folder(id, path).await,
-            FromDevice::File { .. } | FromDevice::Files { .. } | FromDevice::FindFiles { .. } => {
-                return self.show_files(message).await;
-            }
             FromDevice::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
             FromDevice::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
             FromDevice::Create { id, new } => (Some(id), Task::Open(new)),
@@ -542,47 +626,6 @@ impl Visit {
             Err(reason) => ToDevice::NoFolder { id, reason },
         };
         self.socket.send(answer).await
-    }
-
-    async fn show_files(&mut self, question: FromDevice) -> Result<(), Ended> {
-        match question {
-            FromDevice::File {
-                id,
-                names,
-                tab_id,
-                beside,
-            } => {
-                let file = self.phone.file(names, tab_id, beside).await;
-                let answer = match &file {
-                    Ok(file) => ToDevice::File { id: &id, file },
-                    Err(reason) => ToDevice::NoFile { id: &id, reason },
-                };
-                self.socket.send(answer).await
-            }
-            FromDevice::Files { id, workspace_id } => {
-                let files = self.phone.files_of(&workspace_id).await.unwrap_or_default();
-                let answer = ToDevice::Files {
-                    id: &id,
-                    files: &files,
-                };
-                self.socket.send(answer).await
-            }
-            FromDevice::FindFiles {
-                id,
-                folder,
-                tab_id,
-                names,
-            } => {
-                let files = self.phone.find_files(names, folder, tab_id).await;
-                let files = files.unwrap_or_default();
-                let answer = ToDevice::Found {
-                    id: &id,
-                    files: &files,
-                };
-                self.socket.send(answer).await
-            }
-            _ => Ok(()),
-        }
     }
 
     async fn report(&mut self, id: &str, outcome: Option<&Outcome>) -> Result<(), Ended> {

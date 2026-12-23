@@ -364,8 +364,13 @@ export class PreviewManager {
       entry.bodyEl.append(entry.page.element);
     }
     entry.page.element.hidden = false;
-    if (entry.isPageOld) entry.page.load(`${data.html_url}?v=${data.version}`);
+    if (!entry.isPageOld) return;
     entry.isPageOld = false;
+    entry.page.load(`${data.html_url}?v=${data.version}`, () => {}, () => {
+      // The next look at the file tries again.
+      entry.isPageOld = true;
+      entry.lastVersion = 0;
+    });
   }
 
   private closePage(entry: ManagedPreview): void {

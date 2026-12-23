@@ -233,3 +233,37 @@ async fn windows_hear_about_it_without_asking() {
     ask!(ClientRequest::Shutdown);
     let _ = daemon.await;
 }
+
+#[test]
+fn announces_what_somebody_else_saw_first() {
+    let fx = Fixture::new();
+    let (events, mut heard) = broadcast::channel(256);
+    let (data, cfg) = (fx.root.join("data"), fx.root.join("cfg"));
+    let mut mgr = SessionManager::new(data, cfg, events);
+    let tab = mgr.snapshot().workspaces[0].tabs[0].id.clone();
+    for (input, folder, code) in [("cd /\n", "/", None), ("exit 3\n", "/", Some(3))] {
+        mgr.write_input(&tab, input.as_bytes()).unwrap();
+        // Only the one who asks hears this.
+        wait("the change", || {
+            let state = mgr.snapshot();
+            let tab = &state.workspaces[0].tabs[0];
+            tab.cwd == folder && tab.exited_code == code
+        });
+        while heard.try_recv().is_ok() {}
+        mgr.notice_agents();
+        let mut announced = Vec::new();
+        while let Ok(event) = heard.try_recv() {
+            if let ServerEvent::StateChanged { state } = event {
+                let tab = &state.workspaces[0].tabs[0];
+                announced.push((tab.cwd.clone(), tab.exited_code));
+            }
+        }
+        assert_eq!(announced, [(folder.to_string(), code)]);
+        mgr.notice_agents();
+        assert!(!matches!(
+            heard.try_recv(),
+            Ok(ServerEvent::StateChanged { .. })
+        ));
+    }
+    mgr.shutdown_all();
+}

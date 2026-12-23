@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tabmux_protocol::files::label;
+use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout, Instant};
 
 /// A program gets it as one argument, and Linux allows 128 KiB for one.
@@ -14,6 +15,9 @@ const MAX_FIRST_MESSAGE: usize = 100 * 1024;
 const SHELL_START: Duration = Duration::from_secs(2);
 /// Network drives may not answer at all.
 const PATIENCE_WITH_DISKS: Duration = Duration::from_secs(5);
+/// Threads that wait for such a drive cannot be stopped. The rest of `tabmuxd` needs
+/// some too.
+static DISKS: Semaphore = Semaphore::const_new(32);
 const MAX_FOLDERS: usize = 1000;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -142,10 +146,18 @@ pub(super) struct Folder {
 pub(super) async fn on_disk<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, String> {
-    let work = tokio::task::spawn_blocking(work);
-    let done = timeout(PATIENCE_WITH_DISKS, work).await;
+    let done = async {
+        let place = DISKS.acquire().await.ok()?;
+        let work = tokio::task::spawn_blocking(move || {
+            let done = work();
+            drop(place);
+            done
+        });
+        work.await.ok()
+    };
+    let done = timeout(PATIENCE_WITH_DISKS, done).await;
     done.ok()
-        .and_then(Result::ok)
+        .flatten()
         .ok_or_else(|| "This folder does not answer.".into())
 }
 
@@ -192,6 +204,7 @@ fn read_folder(path: &Path) -> Result<Folder, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Condvar, Mutex};
 
     #[test]
     fn starts_agents_with_their_first_message() {
@@ -232,5 +245,23 @@ mod tests {
         assert_eq!(most_used(&folders[..2]), Some(path("work").into()));
         assert_eq!(most_used(&[path("gone/a")]), None);
         assert_eq!(most_used(&["/".into()]), None);
+    }
+
+    #[tokio::test]
+    async fn a_dead_drive_leaves_threads_for_the_rest() {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        for _ in 0..600 {
+            let gate = Arc::clone(&gate);
+            tokio::spawn(on_disk(move || {
+                let is_open = gate.0.lock().unwrap();
+                drop(gate.1.wait_while(is_open, |open| !*open).unwrap());
+            }));
+        }
+        sleep(Duration::from_millis(200)).await;
+        let other = tokio::task::spawn_blocking(|| "done");
+        let other = timeout(Duration::from_secs(2), other).await;
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+        assert_eq!(other.expect("no thread was left").unwrap(), "done");
     }
 }

@@ -547,16 +547,14 @@ impl PtySession {
         }
     }
 
-    /// What looks like the name of a file that can be previewed, in all that is known of
-    /// the terminal.
-    pub fn mentioned_names(&self) -> Vec<String> {
+    /// Names of files that were on the screen, and the text that may contain more.
+    pub fn mentions(&self) -> (Vec<String>, String) {
         let Ok(mut state) = self.state.lock() else {
-            return Vec::new();
+            return Default::default();
         };
         state.notice_names();
-        let mut names = files::mentioned(&state.snapshot_scrollback_text(SEARCHED_LINES));
-        names.extend(state.names.iter().cloned());
-        names
+        let names = state.names.iter().cloned().collect();
+        (names, state.snapshot_scrollback_text(SEARCHED_LINES))
     }
 
     pub fn working(&self) -> bool {
@@ -594,6 +592,11 @@ impl PtySession {
             }
             return Some(code);
         }
+        self.exited()
+    }
+
+    /// What was found out about the end of the shell so far.
+    pub fn exited(&self) -> Option<i32> {
         self.exited_code.lock().ok().and_then(|g| *g)
     }
 

@@ -207,8 +207,12 @@ impl Phone {
         forgotten: impl Future<Output = Result<(), String>>,
     ) -> Result<(), String> {
         let done = forgotten.await;
-        self.shares.clear();
+        self.end_shares();
         done
+    }
+
+    fn end_shares(&self) {
+        self.shares.clear();
     }
 
     async fn change(

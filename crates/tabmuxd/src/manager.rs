@@ -109,7 +109,12 @@ pub struct SessionManager {
     focus: phone::Focus,
     phone: PhoneState,
     laptops: laptops::Laptops,
+    /// What nobody reports by themselves, as everybody heard it last.
+    announced: Vec<Unreported>,
 }
+
+/// The agent in a tab, its folder, and how its shell ended.
+type Unreported = (Option<String>, String, Option<i32>);
 
 impl SessionManager {
     pub fn new(
@@ -127,6 +132,7 @@ impl SessionManager {
             data_dir,
             workspace_counter: 0,
             tab_counter: 0,
+            announced: Vec::new(),
             last_size: DEFAULT_SIZE,
             focus: phone::Focus::Unknown,
             phone: PhoneState::default(),
@@ -349,6 +355,7 @@ impl SessionManager {
 
     pub fn emit_state(&mut self) {
         let state = self.snapshot();
+        self.announced = self.unreported();
         let _ = self.events.send(ServerEvent::StateChanged { state });
     }
 
@@ -380,9 +387,8 @@ impl SessionManager {
     /// Agents that are started or ended by hand do not tell anyone, and neither does a
     /// shell that goes to another folder.
     pub fn notice_agents(&mut self) {
-        let before = self.agents_and_folders();
         self.refresh_metadata(false);
-        if self.agents_and_folders() != before {
+        if self.unreported() != self.announced {
             self.emit_state();
         }
     }
@@ -396,10 +402,14 @@ impl SessionManager {
         }
     }
 
-    fn agents_and_folders(&self) -> Vec<(Option<String>, String)> {
+    fn unreported(&self) -> Vec<Unreported> {
         let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
-        tabs.map(|t| (t.agent.as_ref().map(|a| a.tool.clone()), t.cwd.clone()))
-            .collect()
+        let of = |tab: &TabEntry| {
+            let agent = tab.agent.as_ref().map(|a| a.tool.clone());
+            let exited = tab.pty.as_ref().and_then(|p| p.exited());
+            (agent, tab.cwd.clone(), exited)
+        };
+        tabs.map(of).collect()
     }
 
     /// Takes back requests of programs that were stopped before they could do it.
