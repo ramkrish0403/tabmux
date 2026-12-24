@@ -5,6 +5,7 @@ import { fileKindOf } from "../paths";
 import { AGENTS } from "../tabIcons";
 import { agentActions, moreKeys } from "./agentActions";
 import { choices, type Choice } from "./choices";
+import { CopyView } from "./copyView";
 import { FileView } from "./fileView";
 import { Laptops, type Laptop } from "./laptops";
 import type { ListedFile } from "../types";
@@ -25,6 +26,7 @@ const CLOSED_KEY = "closed-workspaces";
 const READING_MS = 400;
 /** How long to say that a file was not found. */
 const MENTION_MISSING_MS = 5_000;
+const COPIED = "Copied";
 /** The colours of the bar and of the overview, for what the phone shows above them. */
 const [BAR_COLOUR, HOME_COLOUR] = ["#1c1e27", "#0f1015"];
 /** What keys send. The codes for arrows depend on the program. */
@@ -115,6 +117,8 @@ export class PhoneApp {
   private readonly tabView: HTMLElement;
   /** A file, in front of the terminal. */
   private readonly view: FileView;
+  /** The text of the terminal, to copy from. */
+  private readonly copying = new CopyView(() => this.say(COPIED));
   private readonly names: FileNames;
   /** The file that the user wants to see, and is not here yet. */
   private wanted: { id: string; file: SharedFile | null } | null = null;
@@ -145,7 +149,7 @@ export class PhoneApp {
       "section",
       { class: "tab" },
       h("header", { class: "head" }, h("button", { class: "back", "aria-label": "Back" }, icon("back"), this.others), this.title, this.more),
-      h("div", { class: "middle" }, this.stage, this.picks, this.keys, this.view.element),
+      h("div", { class: "middle" }, this.stage, this.picks, this.keys, this.copying.element, this.view.element),
       this.form,
       this.shade,
       this.menu,
@@ -189,6 +193,7 @@ export class PhoneApp {
         if (this.screen.isSmall) this.hold();
         else this.box.blur();
       },
+      onHold: (x, y) => this.copyText({ x, y }),
       onFile: (name) => this.askForFile(name),
       onNames: (names) => (this.openOn?.showsFiles ? this.names.see(names, performance.now()) : new Set()),
       onSwipe: (moved, speed, done) => this.swipe(moved, speed, done),
@@ -219,7 +224,7 @@ export class PhoneApp {
     const isTyping = (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
       && (field.value !== "" || hasKeyboard);
     return document.hidden || !this.laptops.own.isOpen || this.joining !== null || this.pressed || isTyping
-      || this.menuShows !== null || this.newTab.isOpen || this.view.isOpen;
+      || this.menuShows !== null || this.newTab.isOpen || this.view.isOpen || this.copying.isOpen;
   }
 
   private receive(laptop: Laptop, message: FromLaptop): void {
@@ -398,6 +403,10 @@ export class PhoneApp {
   }
 
   private goBack(): void {
+    if (this.copying.isOpen) {
+      this.copying.close();
+      return;
+    }
     // The phone's own back button does the same.
     if (history.state === "from home" || filesDeep() > 0) history.back();
     else if (this.view.isOpen) {
@@ -423,6 +432,13 @@ export class PhoneApp {
     if (instead && this.view.isOpen) history.replaceState(history.state, "", address);
     else history.pushState({ files: filesDeep() + 1 }, "", address);
     this.route();
+  }
+
+  private copyText(finger?: { x: number; y: number }): void {
+    const picked = this.screen.isLoading ? null : this.screen.pick(finger);
+    if (!picked) return;
+    if (finger) navigator.vibrate?.(10);
+    this.copying.open(picked);
   }
 
   /** Something that is only worth a moment. */
@@ -482,6 +498,7 @@ export class PhoneApp {
       this.closedReason = null;
       this.names.clear();
       this.view.close();
+      this.copying.close();
       this.screen.clear();
       this.box.blur();
       if (tabId) {
@@ -1107,7 +1124,11 @@ export class PhoneApp {
       const [name, about] = this.view.isSource ? ["Show the page", "As a browser shows it"] : ["Show the source", "The text of the file"];
       return [title, this.action(icon("file", 1.8), name!, about!, () => this.view.toggleSource()), chat];
     }
-    const actions = [h("h2", {}, "This tab"), this.action(icon("up", 1.8), "Jump to the top", "", () => this.screen.jump("top"))];
+    const actions = [
+      h("h2", {}, "This tab"),
+      this.action(icon("copy", 1.8), "Copy text", "Or hold a word in the terminal", () => this.copyText()),
+      this.action(icon("up", 1.8), "Jump to the top", "", () => this.screen.jump("top")),
+    ];
     // Versions that show files know this too.
     if (laptop.showsFiles) {
       actions.push(this.action(icon("pencil", 1.8), "Rename tab", tab.name, () => this.rename("tab")));
@@ -1188,7 +1209,7 @@ export class PhoneApp {
     const note = this.notes.get(this.openId);
     const text = waiting.length > 0 ? `Sending “${waiting[0]!.text}”` : (note ?? "");
     this.note.textContent = text;
-    this.note.classList.toggle("problem", waiting.length === 0 && !!note);
+    this.note.classList.toggle("problem", waiting.length === 0 && !!note && note !== COPIED);
     this.note.hidden = !text;
     const usable = this.openOn?.isOpen && !this.closedReason && !this.place()?.tab.ended;
     this.sendButton.disabled = !usable || this.box.value.trim() === "";

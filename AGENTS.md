@@ -61,6 +61,7 @@ Preserve these behaviors when modifying the codebase:
    - Preserve `viewportY` / `baseY` scroll position across terminal reflows (`computePreservedScrollLine`).
    - Allow only one attach per terminal at a time. Scroll to the bottom after xterm finishes parsing the initial snapshot. Preserve manual scrolling on subsequent tab switches.
    - Agents that redraw their history make the browser report scrolling nobody did, which xterm.js takes for the user's. `BottomKeeper` in `src/terminalScroll.ts` tells them apart. Full-screen programs keep their own history, so the jump buttons type keys for them (`jumpKeys`).
+   - Finding (`src/findBar.ts`) scrolls too. `search` tells the `BottomKeeper` that the user did it, or the view would follow what the agent writes.
    - xterm.js measures letters while it draws. In a hidden tab all are 0 wide, and it remembers that. So a tab that comes back is drawn again (`refresh`).
    - Programs such as Claude Code mark their links themselves (OSC 8), and `WebLinksAddon` never sees those. They need the terminal's own `linkHandler`, because the default one uses `confirm()` and `window.open()`, which do nothing here.
 4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
@@ -99,6 +100,9 @@ Preserve these behaviors when modifying the codebase:
    - On macOS `browser/macos.rs` adds what Tauri's web view lacks: dialogs, error pages, popups that close themselves, and telling links from scripts. Every call back from WebKit there must answer exactly once, or WebKit stops the app.
    - On Linux `accept_embedded_cookies` lets sites embedded in other pages stay signed in. Check this over HTTPS only: such cookies need `SameSite=None; Secure`. `httpbin.org` is no use for it, because it is on the public suffix list and no browser keeps its cookies.
    - Site icons (`browser/icons.rs`) come from a script that runs apart from the page's own ones. Its answer is still the page's word: check that the content is an image and within `MAX_ICON_BYTES`, and show it only through `<img>`. Fetch icons the page may not read without any logins.
+   - Pages open without the focus (`open_page`), or macOS puts tabmux in front of whatever the user works in. The interface gives them the keyboard itself.
+   - A page that shows one message after another could lock the window on macOS. `messages.rs` decides when it may be stopped.
+   - Pages have a use of their own for `Ctrl+Shift+F` and `Cmd+F`, so `page_shortcut` leaves it to them.
    - A focused page receives all keys. Add shortcuts to `src/shortcuts.ts` and `src-tauri/src/browser/shortcuts.rs`, and cover both in `src/shortcuts.cases.json`.
 
 9. **Agent status (`crates/tabmuxd/src/status.rs`, `src/attention.ts`):**
@@ -118,6 +122,7 @@ Preserve these behaviors when modifying the codebase:
    - Send phone requests only to daemons that report `phone` in their state, and `agent` in `CreateTab` only to those with `supports_agent_tabs`.
    - New tabs from the phone (`phone/new_tab.rs`) go through the same memory of IDs as messages, so none opens twice. An agent gets its first message as an argument, through `TABMUX_MESSAGE`: typed later, it could answer a question the agent asks at its start, and as part of the command the shell would read it.
    - The menu at the top is about the tab, the one beside the keys about the agent (`agentActions.ts`). `←` moves a chat of Claude Code to the background, so it is a named action there and no key, unless the agent asks something.
+   - Copying (`copyView.ts`) works in a still picture of the text, because what an agent writes would undo a selection. The page has no encrypted connection, so only `execCommand("copy")` works.
    - The keyboard and the answers of an agent take room from the terminal, which keeps its size meanwhile. `lift.ts` decides how far it moves up. `choices.ts` reads the answers from the screen, and a tap on one counts only after a moment, so nobody answers what has just appeared under the finger.
    - What is typed in the menu (`newTab.ts`, `rename.ts`) must survive news from the laptops, and the terminal must not change its size for the keyboard meanwhile (`drawMenu` and `settle` in `src/phone/app.ts`).
    - On the home screen the page stays open for days and has no reload button. After each new connection it compares its scripts and styles with those the laptop has now, and loads itself again (`pageUpdate.ts`). It waits while the user types or has something open (`isBusy` in `src/phone/app.ts`), so whatever a new page would lose or close has to be added there.

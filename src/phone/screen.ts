@@ -4,6 +4,8 @@ import { Terminal, type IBufferLine } from "@xterm/xterm";
 import { BottomKeeper, jumpKeys, type JumpTarget } from "../terminalScroll";
 import { findNames } from "../paths";
 import { THEME } from "../terminalTheme";
+import { joined } from "./copyText";
+import type { Picked } from "./copyView";
 import { isSideways } from "./swipe";
 import { lift, usedRows } from "./lift";
 import { Follower } from "./movement";
@@ -18,6 +20,8 @@ interface ScreenHooks {
   onKeys: (keys: string) => void;
   /** Tapped, but not on a link. */
   onTap: () => void;
+  /** Held a finger still at this place. */
+  onHold: (x: number, y: number) => void;
   /** Tapped on the name of a file. */
   onFile: (name: string) => void;
   /** These may be names of files. Returns the ones that are. */
@@ -32,7 +36,8 @@ const FONT_SIZE = 12;
 /** How much speed is left after each millisecond without the finger, as on iPhones. */
 const GLIDE = 0.998;
 const TAP_DISTANCE = 10;
-const TAP_MS = 500;
+/** Longer than that is no tap. */
+const HOLD_MS = 500;
 
 interface Shown {
   term: Terminal;
@@ -182,6 +187,34 @@ export class Screen {
     );
   }
 
+  /** The whole text, and where the user looks at in it: the place of a finger, or else
+   * the first line on the screen. */
+  public pick(finger?: { x: number; y: number }): Picked | null {
+    const cell = this.cell();
+    const surface = this.shown?.term.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+    if (!this.shown || !cell || !surface) return null;
+    const { term } = this.shown;
+    const { active } = term.buffer;
+    const lines = Array.from({ length: active.length }, (_, row) => active.getLine(row)!);
+    const { text, starts } = joined(lines.map((line) => ({ text: line.translateToString(), isWrapped: line.isWrapped })));
+    if (!text) return null;
+    // It may be drawn smaller, and partly above the top.
+    const scale = surface.width / (term.cols * cell.width);
+    const height = cell.height * scale;
+    const above = Math.max(0, Math.ceil((this.host.getBoundingClientRect().top - surface.top) / height));
+    const row = finger ? Math.min(term.rows - 1, Math.max(0, Math.floor((finger.y - surface.top) / height))) : above;
+    const column = finger ? Math.max(0, Math.floor((finger.x - surface.left) / (cell.width * scale))) : 0;
+    const line = active.viewportY + row;
+    const before = lines[line]?.translateToString(false, 0, column).length ?? 0;
+    return {
+      text,
+      at: Math.min((starts[line] ?? 0) + before, starts[line + 1] ?? text.length, text.length),
+      top: surface.top + row * height,
+      isPointed: finger !== undefined,
+      lineHeight: cell.height,
+    };
+  }
+
   /** The phone was turned, or its keyboard opened. Programs keep their size while the
    * user types, and the end of the screen stays visible. The same goes for what opens
    * `below` it for a while. */
@@ -289,6 +322,7 @@ export class Screen {
     let last = { along: 0, at: 0 };
     let speed = 0;
     let dragging: "up or down" | "sideways" | null = null;
+    let holding: number | undefined;
     const along = (ev: PointerEvent) => (dragging === "sideways" ? ev.clientX : ev.clientY);
     layer.addEventListener("pointerdown", (ev) => {
       if (!ev.isPrimary) return;
@@ -297,6 +331,13 @@ export class Screen {
       speed = 0;
       dragging = null;
       layer.setPointerCapture(ev.pointerId);
+      window.clearTimeout(holding);
+      holding = window.setTimeout(() => {
+        if (!start || dragging) return;
+        const { x, y } = start;
+        start = null;
+        this.hooks.onHold(x, y);
+      }, HOLD_MS);
     });
     layer.addEventListener("pointermove", (ev) => {
       if (!start || !ev.isPrimary) return;
@@ -316,12 +357,12 @@ export class Screen {
     });
     layer.addEventListener("pointerup", (ev) => {
       if (!start || !ev.isPrimary) return;
-      const quick = ev.timeStamp - start.at < TAP_MS;
+      window.clearTimeout(holding);
       const moved = ev.clientX - start.x;
       const paused = ev.timeStamp - last.at >= 60;
       start = null;
       if (!dragging) {
-        if (quick) this.tap(ev.clientX, ev.clientY);
+        this.tap(ev.clientX, ev.clientY);
       } else if (dragging === "sideways") {
         this.hooks.onSwipe(moved, paused ? 0 : speed, true);
       } else if (!paused && Math.abs(speed) > 0.2) {
@@ -329,6 +370,7 @@ export class Screen {
       }
     });
     layer.addEventListener("pointercancel", () => {
+      window.clearTimeout(holding);
       if (start && dragging === "sideways") this.hooks.onSwipe(0, 0, true);
       start = null;
     });

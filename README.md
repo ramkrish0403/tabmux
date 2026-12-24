@@ -97,6 +97,7 @@ The page shows which agents need you, and all your workspaces. Open a terminal t
 - **New tab** starts a terminal or an agent, with its first message if you like. Choose a workspace for it, or a folder on the computer that becomes a new one. The computer's screen stays where it is.
 - **Several laptops:** switch it on on each of them. They then show up on the same page, as **Connect** and their name. Tap that and choose **Allow** on that laptop. After that the page lists what needs you on all of them, and **New tab** asks for the laptop first. One that sleeps is greyed out, the others go on.
 - **⋯ at the top** is about the tab: new names for it and its workspace, and **Close tab**. That asks first, because whatever runs in the tab stops.
+- **Copying text:** hold a word in the terminal, or choose **Copy text** in the menu at the top. Then select as on any page. Long links are copied in one piece.
 - **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
 - **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.
 - **Stay awake while agents work** keeps the computer from sleeping until 30 minutes after the last agent finished. On Linux that includes a closed lid, so switch it off before you pack the laptop. A Mac always sleeps when its lid is closed.
