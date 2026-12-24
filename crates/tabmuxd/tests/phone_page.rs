@@ -1023,9 +1023,17 @@ async fn only_the_page_may_read_files_as_text() {
     let own = format!("http://{host}");
     let other = format!("http://macbook:{}", laptop.port);
     for origin in [&own, &other] {
-        let answer = laptop.get_from(&address, &host, Some(origin)).await;
         let allowed = format!("\r\nAccess-Control-Allow-Origin: {origin}\r\n");
-        assert!(answer.contains(&allowed), "{answer}");
+        let end = Instant::now() + PATIENCE;
+        loop {
+            let answer = laptop.get_from(&address, &host, Some(origin)).await;
+            if answer.contains(&allowed) {
+                break;
+            }
+            // Tailscale tells about the other laptop a moment later.
+            assert!(Instant::now() < end, "{answer}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
     // Pages that are shown have no origin.
     for origin in ["null", "http://evil.example"] {
