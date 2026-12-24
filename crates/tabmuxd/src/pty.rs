@@ -289,6 +289,10 @@ impl PtySession {
         #[cfg(target_os = "macos")]
         {
             cmd.arg("-l");
+            if let Some(cli_dir) = current_bundle_cli_dir() {
+                let path = append_dir_to_path(std::env::var_os("PATH").as_deref(), &cli_dir);
+                cmd.env("PATH", path);
+            }
         }
         if Path::new(cwd).is_dir() {
             cmd.cwd(cwd);
@@ -681,6 +685,40 @@ fn answer(terminal: &mut std::fs::File, times: usize) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn current_bundle_cli_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let resolved = std::fs::canonicalize(&exe).unwrap_or(exe);
+    bundle_cli_dir_from_exe(&resolved)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn bundle_cli_dir_from_exe(exe: &Path) -> Option<std::path::PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name() != Some(std::ffi::OsStr::new("MacOS")) {
+        return None;
+    }
+    if macos_dir.parent().and_then(Path::file_name) != Some(std::ffi::OsStr::new("Contents")) {
+        return None;
+    }
+    if !macos_dir.join("tabmux").is_file() {
+        return None;
+    }
+    Some(macos_dir.to_path_buf())
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn append_dir_to_path(current_path: Option<&std::ffi::OsStr>, dir: &Path) -> std::ffi::OsString {
+    let mut paths: Vec<std::path::PathBuf> = current_path
+        .filter(|p| !p.is_empty())
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    if !paths.iter().any(|existing| existing == dir) {
+        paths.push(dir.to_path_buf());
+    }
+    std::env::join_paths(paths).unwrap_or_else(|_| dir.as_os_str().to_os_string())
+}
+
 pub fn detect_user_shell() -> String {
     if let Ok(shell) = std::env::var("SHELL") {
         if !shell.trim().is_empty() && Path::new(&shell).exists() {
@@ -827,5 +865,68 @@ mod tests {
         state.process_output(b"\r\x1b[J> wide\r\n  hint");
         let saved = state.snapshot_scrollback_text(100);
         assert_eq!(saved, "$ agent\r\n> wide\r\n  hint");
+    }
+
+    #[test]
+    fn bundle_cli_dir_detects_macos_app_bundle_only() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let macos_dir = dir.path().join("tabmux.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos_dir).unwrap();
+        let tabmuxd = macos_dir.join("tabmuxd");
+        std::fs::write(&tabmuxd, b"").unwrap();
+
+        // Missing sibling `tabmux` binary -> None.
+        assert_eq!(bundle_cli_dir_from_exe(&tabmuxd), None);
+
+        // Present inside Contents/MacOS -> Some(Contents/MacOS).
+        std::fs::write(macos_dir.join("tabmux"), b"").unwrap();
+        assert_eq!(
+            bundle_cli_dir_from_exe(&tabmuxd).as_deref(),
+            Some(macos_dir.as_path())
+        );
+
+        // Non-bundle directory (e.g. target/debug) -> None even if sibling `tabmux` exists.
+        let dev_dir = dir.path().join("target/debug");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        let dev_daemon = dev_dir.join("tabmuxd");
+        std::fs::write(&dev_daemon, b"").unwrap();
+        std::fs::write(dev_dir.join("tabmux"), b"").unwrap();
+        assert_eq!(bundle_cli_dir_from_exe(&dev_daemon), None);
+    }
+
+    #[test]
+    fn append_dir_to_path_appends_once_and_preserves_order() {
+        let cli_dir = Path::new("/Applications/tabmux.app/Contents/MacOS");
+
+        let joined = append_dir_to_path(Some(std::ffi::OsStr::new("/usr/bin:/bin")), cli_dir);
+        let parts: Vec<std::path::PathBuf> = std::env::split_paths(&joined).collect();
+        assert_eq!(
+            parts,
+            vec![
+                std::path::PathBuf::from("/usr/bin"),
+                std::path::PathBuf::from("/bin"),
+                cli_dir.to_path_buf(),
+            ]
+        );
+
+        // Already present (including trailing slash) -> no duplicate.
+        let already = append_dir_to_path(
+            Some(std::ffi::OsStr::new(
+                "/usr/bin:/Applications/tabmux.app/Contents/MacOS/:/bin",
+            )),
+            cli_dir,
+        );
+        let already_parts: Vec<std::path::PathBuf> = std::env::split_paths(&already).collect();
+        assert_eq!(already_parts.len(), 3);
+
+        // None or empty PATH -> just the bundle dir.
+        assert_eq!(
+            append_dir_to_path(None, cli_dir),
+            cli_dir.as_os_str().to_os_string()
+        );
+        assert_eq!(
+            append_dir_to_path(Some(std::ffi::OsStr::new("")), cli_dir),
+            cli_dir.as_os_str().to_os_string()
+        );
     }
 }

@@ -65,6 +65,7 @@ Preserve these behaviors when modifying the codebase:
 5. **Cross-platform Linux & macOS parity:**
    - Guard OS-specific code cleanly with `#[cfg(target_os = "linux")]` / `#[cfg(target_os = "macos")]`.
    - On macOS, `libc::vnode_info_path::vip_path` is typed as `[[c_char; 32]; 32]`; always `.cast::<libc::c_char>()` before passing to `CStr::from_ptr`.
+   - On macOS a program started through a link gets the link as its own path (`current_exe`), and macOS finds no app around it. Resolve it before looking for anything beside it (`find_daemon_binary`), and the window leaves the link first (`cli_install::leave_link`).
    - Maintain platform-adapted keyboard shortcuts (`Cmd` on macOS, `Ctrl+Shift` on Linux).
 6. **Read-only preview tab isolation (`src-tauri/src/preview.rs`, `src/previewManager.ts`, `src/markdown.ts`):**
    - Preview tabs (`TabKind::Markdown`, `TabKind::Html`, `TabKind::Image`) spawn zero PTYs in `tabmuxd`, deduplicate per workspace, insert right beside the invoking tab, and persist across restarts/quits.

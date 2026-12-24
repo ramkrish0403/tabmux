@@ -6,6 +6,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu, WINDOW_SU
 use tauri::{AppHandle, Wry};
 
 pub const QUIT: &str = "full-quit";
+pub const INSTALL_CLI: &str = "install-cli";
 
 pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let tabmux = Submenu::with_items(
@@ -14,6 +15,14 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         true,
         &[
             &Item::about(app, None, None)?,
+            &Item::separator(app)?,
+            &MenuItem::with_id(
+                app,
+                INSTALL_CLI,
+                "Install 'tabmux' Command in PATH…",
+                true,
+                None::<&str>,
+            )?,
             &Item::separator(app)?,
             &Item::services(app, None)?,
             &Item::separator(app)?,

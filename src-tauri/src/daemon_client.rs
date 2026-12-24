@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -119,6 +119,27 @@ async fn write_requests(
     }
 }
 
+fn find_daemon_binary_from_exe(exe: &Path) -> Option<PathBuf> {
+    let resolved = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let dir = resolved.parent()?;
+
+    // 1. Sibling binary (packaged .app / .deb / release build)
+    let sibling = dir.join("tabmuxd");
+    if sibling.exists() {
+        return Some(sibling);
+    }
+    // 2. Cargo workspace root target/{release,debug}/tabmuxd during development
+    for ancestor in dir.ancestors().take(5) {
+        for profile in ["release", "debug"] {
+            let candidate = ancestor.join("target").join(profile).join("tabmuxd");
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn find_daemon_binary() -> Result<PathBuf, String> {
     if let Ok(explicit) = std::env::var("TABMUXD_BIN") {
         let p = PathBuf::from(explicit);
@@ -128,21 +149,8 @@ pub(crate) fn find_daemon_binary() -> Result<PathBuf, String> {
     }
 
     if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            // 1. Sibling binary (packaged .app / .deb / release build)
-            let sibling = dir.join("tabmuxd");
-            if sibling.exists() {
-                return Ok(sibling);
-            }
-            // 2. Cargo workspace root target/{release,debug}/tabmuxd during development
-            for ancestor in dir.ancestors().take(5) {
-                for profile in ["release", "debug"] {
-                    let candidate = ancestor.join("target").join(profile).join("tabmuxd");
-                    if candidate.exists() {
-                        return Ok(candidate);
-                    }
-                }
-            }
+        if let Some(found) = find_daemon_binary_from_exe(&exe) {
+            return Ok(found);
         }
     }
 
@@ -208,5 +216,25 @@ mod tests {
         let next: Option<RequestEnvelope> = read_frame(&mut daemon).await.unwrap();
         assert_eq!(next.map(|req| req.id), Some(2));
         assert!(answered.await.is_err(), "nothing waits for the lost one");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn find_daemon_binary_follows_symlinked_cli_executable() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let macos_dir = dir.path().join("tabmux.app/Contents/MacOS");
+        std::fs::create_dir_all(&macos_dir).unwrap();
+        let cli_bin = macos_dir.join("tabmux");
+        let daemon_bin = macos_dir.join("tabmuxd");
+        std::fs::write(&cli_bin, b"").unwrap();
+        std::fs::write(&daemon_bin, b"").unwrap();
+
+        let bin_dir = dir.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let symlink_path = bin_dir.join("tabmux");
+        std::os::unix::fs::symlink(&cli_bin, &symlink_path).unwrap();
+
+        let found = find_daemon_binary_from_exe(&symlink_path).unwrap();
+        assert_eq!(found, std::fs::canonicalize(&daemon_bin).unwrap());
     }
 }

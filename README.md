@@ -42,6 +42,7 @@ chmod +x tabmux_*_amd64.AppImage
    ```bash
    xattr -cr /Applications/tabmux.app
    ```
+3. Commands such as `tabmux open`, `tabmux hooks` and `tabmux update` work in the terminals of tabmux right away. To use them in other terminals too, choose **tabmux → Install 'tabmux' Command in PATH…** from the menu bar to link `/usr/local/bin/tabmux`.
 
 Intel Macs are not supported.
 

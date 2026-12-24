@@ -1,4 +1,6 @@
 mod browser;
+#[cfg(target_os = "macos")]
+mod cli_install;
 mod daemon_client;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -773,8 +775,35 @@ fn quits_app(window_label: &str) -> bool {
     window_label == "main"
 }
 
+/// Makes `tabmux` a command in every terminal, and tells how that went. macOS may ask for the
+/// password, so this must not hold up the window.
+#[cfg(target_os = "macos")]
+fn install_cli(app: AppHandle) {
+    use cli_install::InstallOutcome;
+    std::thread::spawn(move || {
+        let text = match cli_install::install_cli() {
+            Ok(InstallOutcome::Installed(path)) => {
+                format!("Shell command 'tabmux' installed at {}.", path.display())
+            }
+            Ok(InstallOutcome::AlreadyInstalled(path)) => {
+                format!("Shell command 'tabmux' is already installed at {}.", path.display())
+            }
+            Ok(InstallOutcome::Canceled) => return,
+            Err(err) => err,
+        };
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = handle.get_window("main") {
+                show_message(window, text);
+            }
+        });
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    cli_install::leave_link();
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder
@@ -783,6 +812,8 @@ pub fn run() {
         .on_menu_event(|app, event| {
             if event.id() == menu::QUIT {
                 tauri::async_runtime::spawn(full_quit(app.clone()));
+            } else if event.id() == menu::INSTALL_CLI {
+                install_cli(app.clone());
             }
         });
     builder
