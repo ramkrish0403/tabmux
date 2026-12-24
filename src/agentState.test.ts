@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { closeQuestion, detail, stateOf, sortByState, waitingText, words } from "./agentState";
+import { closeQuestion, detail, leaveQuestion, stateOf, sortByState, waitingText, words } from "./agentState";
 import type { Attention } from "./types";
 
 const wants = (reason: Attention["reason"], message?: string) => ({ attention: { reason, message, since_ms: 0 } });
@@ -61,5 +61,26 @@ describe("closing", () => {
   it("counts several", () => {
     const working = (name: string) => tab(name, { working: true });
     expect(closeQuestion(["a", "b"].map(working))).toBe("2 agents are not finished and would stop.");
+  });
+});
+
+describe("leaving", () => {
+  const plain = { onPhone: false, isOutdated: false };
+
+  it("counts the agents that are not finished", () => {
+    const title = (...tabs: object[]) => leaveQuestion(tabs, plain).title;
+    expect(title({}, wants("finished"), wants("error"))).toBe("Close tabmux?");
+    expect(title({ working: true }, {})).toBe("1 agent is still working");
+    expect(title({ working: true }, { working: true })).toBe("2 agents are still working");
+    expect(title(wants("permission"))).toBe("1 agent waits for you");
+    expect(title({ working: true }, wants("permission"))).toBe("2 agents are not finished");
+  });
+
+  it("says what each answer means", () => {
+    const text = (more: object) => leaveQuestion([], { ...plain, ...more }).text;
+    expect(text({})).toBe("Kept in the background, everything goes on. Stopping saves your tabs and ends all programs on this laptop.");
+    expect(text({ onPhone: true })).toContain("everything goes on and your phone can still reach it.");
+    expect(text({})).not.toContain("version");
+    expect(text({ isOutdated: true })).toContain("new version");
   });
 });

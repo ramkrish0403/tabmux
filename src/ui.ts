@@ -1,6 +1,7 @@
+import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ageText, closeQuestion, countMarks, detail, sign, sortByState, stateOf, waitingText, words } from "./agentState";
+import { ageText, closeQuestion, countMarks, detail, leaveQuestion, sign, sortByState, stateOf, waitingText, words } from "./agentState";
 import { PeekCard, waiting, type CardContent } from "./attention";
 import { backend, run } from "./backend";
 import { BrowserManager } from "./browserManager";
@@ -31,7 +32,7 @@ import { tabBar } from "./tabBar";
 import { AGENTS, TabIcons } from "./tabIcons";
 import { TerminalManager } from "./terminalManager";
 import type { BrowserProfile, LaptopDto, ListedFile, ResolvedPreview, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
-import { workspaceList } from "./workspaceList";
+import { computerIcon, workspaceList } from "./workspaceList";
 
 /** The laptops whose workspaces are folded away. */
 const FOLDED_KEY = "folded-laptops";
@@ -265,9 +266,13 @@ export class TabmuxApp {
     this.note.hidden = !laptop || (!isAway && tab !== null);
     if (!laptop || this.note.hidden) return;
     const [first, rest] = laptop.status === "asleep"
-      ? [`${laptop.name} is asleep.`, " Its agents pause until it wakes up."]
+      ? laptop.server
+        ? [`${laptop.name} does not answer.`, " It may be switched off. This window connects again by itself."]
+        : [`${laptop.name} is asleep.`, " Its agents pause until it wakes up."]
       : isAway
-        ? [`tabmux is closed on ${laptop.name}.`, " Open it there to go on."]
+        ? laptop.server
+          ? [`tabmux does not run on ${laptop.name}.`, " Start it there: tabmux server on"]
+          : [`tabmux is closed on ${laptop.name}.`, " Open it there to go on."]
         : ["No terminals in here.", " Press + to open one."];
     this.note.replaceChildren(h("b", {}, first), rest);
   }
@@ -403,7 +408,7 @@ export class TabmuxApp {
     this.whereEl.hidden = !laptop || this.sidebarCollapsed;
     if (laptop) {
       this.whereEl.title = `These tabs run on ${laptop.name}`;
-      this.whereEl.replaceChildren(icon("laptop", 2), `on ${laptop.name}`);
+      this.whereEl.replaceChildren(computerIcon(laptop), `on ${laptop.name}`);
     }
     // With the list hidden, its button is all that can say these things.
     const all = waiting(this.state);
@@ -533,7 +538,7 @@ export class TabmuxApp {
       command(this.sidebarCollapsed ? "Show the list" : "Hide the list", "side", () => this.toggleSidebar(), this.key("Hide the list")),
       command("Keyboard shortcuts", "keys", () => this.openShortcuts()),
       command("Restart the window", "again", () => void backend.restartUi()),
-      command("Quit tabmux", "close", () => void backend.fullQuit(), this.key("Quit")),
+      command(this.staysOn() ? "Close the window" : "Quit tabmux", "close", () => void this.leave(), this.key("Quit")),
     ];
   }
 
@@ -543,8 +548,36 @@ export class TabmuxApp {
       popup.choice({ text: "Restart the window", sub: "Programs keep running", icon: icon("again", 2), action: () => void backend.restartUi() }),
       popup.choice({ text: "Keyboard shortcuts", icon: icon("keys", 2), action: () => this.openShortcuts() }),
       separator(),
-      popup.choice({ text: "Quit tabmux", sub: "Programs stop, tabs stay", icon: icon("close", 2), key: this.key("Quit"), action: () => void backend.fullQuit() }),
+      popup.choice({
+        text: this.staysOn() ? "Close the window" : "Quit tabmux", sub: this.staysOn() ? "Programs keep running" : "",
+        icon: icon("close", 2), key: this.key("Quit"), action: () => void this.leave(),
+      }),
     ] });
+  }
+
+  /** Whether everything goes on without this window anyway (`tabmux server on`). */
+  private staysOn(): boolean {
+    return this.state.phone?.stays_on === true;
+  }
+
+  /** Closes the window. Asks first whether everything may go on without it. */
+  private async leave(): Promise<void> {
+    if (this.staysOn()) {
+      await backend.closeWindow();
+      return;
+    }
+    const { phone, version, workspaces } = this.state;
+    const newest = await getVersion().catch(() => version);
+    const question = leaveQuestion(workspaces.flatMap((ws) => ws.tabs), {
+      onPhone: phone?.enabled === true && phone.devices.some((device) => !device.laptop),
+      isOutdated: version !== newest,
+    });
+    const answer = await this.popup.choose(question, [
+      { text: "Stop everything", is: "stop" },
+      { text: "Keep running", className: "go", is: "keep" },
+    ]);
+    if (answer === "stop") await backend.fullQuit();
+    if (answer === "keep") await backend.closeWindow();
   }
 
   private openShortcuts(): void {
@@ -627,7 +660,7 @@ export class TabmuxApp {
     const disconnect = async () => {
       const yes = await popup.ask({
         title: `Disconnect ${laptop.name}?`, confirm: "Disconnect",
-        text: "The two laptops no longer see each other's terminals. What runs there goes on.",
+        text: "The two no longer see each other's terminals. What runs there goes on.",
       });
       if (yes) await backend.forgetLaptop(laptop.id);
     };
@@ -788,6 +821,11 @@ export class TabmuxApp {
     });
     // Keys pressed while a web page has the keyboard.
     void listen<AppAction>("app-shortcut", (event) => this.runAction(event.payload));
+    // The button of the window, or the menu bar.
+    void listen("close-window", () => {
+      void backend.asksBeforeClosing();
+      void this.leave();
+    });
   }
 
   /** Runs a shortcut. Returns false when there was nothing for it to act on. */
@@ -817,8 +855,7 @@ export class TabmuxApp {
         this.toggleSidebar();
         return true;
       case "full-quit":
-        // Saves everything and stops the daemon.
-        void backend.fullQuit();
+        void this.leave();
         return true;
       case "address-bar":
         if (tab?.kind === "browser") this.browser.focusAddress();

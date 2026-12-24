@@ -1,6 +1,7 @@
 //! The menu bar on macOS. It has no "Close Window", because macOS runs a menu's
-//! `Cmd` keys whenever nothing else uses them, and closing the window stops every
-//! shell. "Quit" is our own, because the standard one leaves `tabmuxd` running.
+//! `Cmd` keys whenever nothing else uses them, and closing the window
+//! belongs to the whole app. "Quit" is our own, because the standard one does not ask
+//! whether the shells go on.
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem as Item, Submenu, WINDOW_SUBMENU_ID};
 use tauri::{AppHandle, Wry};

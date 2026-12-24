@@ -146,6 +146,9 @@ pub struct WorkspaceDto {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateSnapshot {
+    /// Of `tabmuxd`, which can be older than the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     #[serde(default)]
     pub supports_workspace_folders: bool,
     #[serde(default)]
@@ -594,14 +597,17 @@ pub fn default_socket_path() -> PathBuf {
             return PathBuf::from(p);
         }
     }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(runtime) = std::env::var("XDG_RUNTIME_DIR") {
-            if !runtime.trim().is_empty() {
-                return PathBuf::from(runtime).join("tabmux.sock");
-            }
-        }
+    if cfg!(target_os = "linux") {
+        // Small systems have no such folder. Everybody may write to the temporary one there,
+        // so somebody else could wait at a name that is easy to guess.
+        let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_default();
+        let folder = match runtime.trim() {
+            "" => default_data_dir(),
+            _ => PathBuf::from(runtime),
+        };
+        return folder.join("tabmux.sock");
     }
+    // The temporary folder belongs to the user on a Mac.
     let user = std::env::var("USER").unwrap_or_else(|_| "user".to_string());
     std::env::temp_dir().join(format!("tabmux-{user}.sock"))
 }

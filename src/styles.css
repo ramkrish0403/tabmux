@@ -1321,6 +1321,14 @@ b {
   overflow-wrap: anywhere;
 }
 
+.laptop-panel code {
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: var(--on);
+  color: var(--ink);
+  font: 11px var(--mono);
+}
+
 .devices .problem {
   color: var(--needs);
 }
@@ -1392,6 +1400,10 @@ b {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.device span small {
+  display: block;
 }
 
 .device small,

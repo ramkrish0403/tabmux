@@ -11,3 +11,11 @@ it("tells how far connecting a laptop has come", () => {
   expect(connecting(null, "mac", true)?.over).toBe(true);
   expect(connecting(laptop("open"), "mac", true)).toBeNull();
 });
+
+it("says where to answer on a server", () => {
+  const server: LaptopDto = { id: "s", name: "box", status: "asking", code: "80 71", workspaces: [], server: true };
+  expect(connecting(server, "box", true)?.text).toContain("type y");
+  expect(connecting(server, "box", true)?.command).toBe("tabmux server allow");
+  expect(connecting({ ...server, server: false }, "box", true)?.text).toContain("choose Allow");
+  expect(connecting({ ...server, server: false }, "box", true)?.command).toBeUndefined();
+});

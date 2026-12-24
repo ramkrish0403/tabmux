@@ -64,6 +64,10 @@ fn update(arguments: &[String]) -> Result<(), String> {
     println!("Updated tabmux to {}.", release.tag_name);
 
     if !server_command::is_running() {
+        // Asked with sudo, it belongs to somebody else.
+        if std::env::var_os("SUDO_USER").is_some() {
+            println!("If it runs, restart it without sudo: tabmux server restart");
+        }
         return Ok(());
     }
     let question = "Restart it now? Chats go on where they were, other programs end.";

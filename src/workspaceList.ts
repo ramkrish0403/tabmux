@@ -29,7 +29,7 @@ export interface WorkspaceListView {
 
 /** The workspaces under the names of their computers. */
 export function workspaceList(state: StateSnapshot, view: WorkspaceListView, hooks: WorkspaceListHooks): HTMLElement[] {
-  const own = heading(state.computer ?? "This laptop", addButton(state.computer ?? "this laptop", () => hooks.newWorkspace(null)));
+  const own = heading(null, state.computer ?? "This laptop", addButton(state.computer ?? "this laptop", () => hooks.newWorkspace(null)));
   const rows = (laptop: LaptopDto | null) =>
     (laptop ?? state).workspaces.map((ws) => workspaceRow(state, ws, laptop, view, hooks));
   const others = (state.laptops ?? []).flatMap((laptop) => {
@@ -39,8 +39,14 @@ export function workspaceList(state: StateSnapshot, view: WorkspaceListView, hoo
   return [own, ...rows(null), ...others];
 }
 
-function heading(name: string, ...more: (Node | null | false)[]): HTMLElement {
-  return h("div", { class: "computer" }, icon("laptop", 2), h("b", {}, name), ...more);
+/** `laptop` is null for this one. */
+function heading(laptop: LaptopDto | null, name: string, ...more: (Node | null | false)[]): HTMLElement {
+  return h("div", { class: "computer" }, computerIcon(laptop), h("b", {}, name), ...more);
+}
+
+/** The sign of a computer: a server has no window. */
+export function computerIcon(laptop: LaptopDto | null): SVGElement {
+  return icon(laptop?.server ? "server" : "laptop", 2);
 }
 
 function addButton(name: string, action: () => void): HTMLElement {
@@ -56,9 +62,11 @@ function addButton(name: string, action: () => void): HTMLElement {
 function laptopHeading(state: StateSnapshot, laptop: LaptopDto, view: WorkspaceListView, hooks: WorkspaceListHooks): HTMLElement {
   const isFolded = view.folded.has(laptop.id);
   const isAway = isAwayFrom(laptop);
-  const status = { asleep: "asleep", closed: "closed", connecting: "connecting…" }[laptop.status as string];
+  const status = laptop.server
+    ? { asleep: "no answer", closed: "stopped", connecting: "connecting…" }[laptop.status as string]
+    : { asleep: "asleep", closed: "closed", connecting: "connecting…" }[laptop.status as string];
   const activeId = getActiveWorkspace(state)?.id;
-  const row = heading(laptop.name,
+  const row = heading(laptop, laptop.name,
     status ? h("small", {}, status) : null,
     isFolded && numbers(laptop.workspaces.flatMap((ws) => telling(state, ws))),
     !isAway && addButton(laptop.name, () => hooks.newWorkspace(laptop)),
@@ -84,7 +92,7 @@ function laptopToConnect(laptop: LaptopDto, hooks: WorkspaceListHooks): HTMLElem
     asking: `Waiting for ${laptop.name}…`,
     too_old: `Update tabmux on ${laptop.name}`,
   }[laptop.status as "found" | "asking" | "too_old"];
-  const row = h("button", { class: "laptop-connect", "data-laptop": laptop.id }, icon("laptop", 2), h("span", {}, text));
+  const row = h("button", { class: "laptop-connect", "data-laptop": laptop.id }, computerIcon(laptop), h("span", {}, text));
   row.addEventListener("click", () => hooks.connect(laptop));
   return row;
 }

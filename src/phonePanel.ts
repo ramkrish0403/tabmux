@@ -141,7 +141,7 @@ export class PhonePanel {
     if (phone.problem) return [...devices, h("p", { class: "problem" }, phone.problem), ...this.fix(phone)];
     const [address, other] = phone.addresses;
     if (!address) return [...devices, h("p", {}, "Starting…")];
-    const intro = h("p", {}, "Your phone and your other laptops, over Tailscale.");
+    const intro = h("p", {}, "Your phone, your other laptops and your servers, over Tailscale.");
     // Whoever asks has already found the page.
     if (phone.requests.length > 0) return [intro, ...devices];
     if (!this.adding) {
@@ -157,7 +157,7 @@ export class PhonePanel {
       this.act(this.copied ? "Copied" : address, "address", () => this.copy(address), "Copy the address"),
       h("p", {}, "Scan this with the phone. Tailscale has to be on there too, with the same account.",
         other && ` If it does not open: ${other}`),
-      h("p", {}, "Another laptop shows up in the list by itself once you switch this on there too."),
+      h("p", {}, "Another laptop shows up in the list by itself once you switch this on there too, and a server after tabmux server on."),
     ];
   }
 
@@ -173,8 +173,8 @@ export class PhonePanel {
 
   private device(device: PhoneState["devices"][number]): HTMLElement {
     return h("div", { class: "device" },
-      icon(device.laptop ? "laptop" : "phone", 2),
-      h("span", {}, device.name),
+      icon(device.server ? "server" : device.laptop ? "laptop" : "phone", 2),
+      h("span", {}, device.name, device.server && h("small", {}, "Runs without a window")),
       h("small", {}, device.connected ? "connected" : "not connected"),
       this.act("Remove", "link", () => run(backend.forgetPhone(device.id))),
     );

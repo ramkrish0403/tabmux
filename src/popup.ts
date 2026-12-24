@@ -1,4 +1,5 @@
 import { h } from "./dom";
+import { keyPress } from "./shortcuts";
 
 interface Opening {
   /** Opening the same thing again closes it. */
@@ -30,7 +31,12 @@ interface Choice {
 interface Question {
   title: string;
   text: string;
-  confirm: string;
+}
+
+interface Answer<T> {
+  text: string;
+  className?: "bad" | "go";
+  is: T;
 }
 
 interface PopupHooks {
@@ -47,7 +53,7 @@ export class Popup {
   public readonly element = h("div", { class: "pop", hidden: true });
   private opening: Opening | null = null;
   private anchor: DOMRect | null = null;
-  private answer: ((yes: boolean) => void) | null = null;
+  private answer: ((index: number | null) => void) | null = null;
   private isPressed = false;
   /** What to do once the mouse button is up again. */
   private later: (() => void) | null = null;
@@ -142,27 +148,32 @@ export class Popup {
   }
 
   /** Asks before something that cannot be undone. */
-  public ask({ title, text, confirm }: Question): Promise<boolean> {
-    const no = h("button", { class: "button" }, "Cancel");
-    const yes = h("button", { class: "button bad" }, confirm);
+  public async ask({ confirm, ...question }: Question & { confirm: string }): Promise<boolean> {
+    return (await this.choose(question, [{ text: confirm, className: "bad", is: true }])) === true;
+  }
+
+  /** Asks for one of these answers. The last one has the keyboard. Null means none of them. */
+  public async choose<T>({ title, text }: Question, answers: Answer<T>[]): Promise<T | null> {
+    const cancel = h("button", { class: "button" }, "Cancel");
+    const buttons = answers.map((answer) => h("button", { class: `button ${answer.className ?? ""}` }, answer.text));
     this.open({
       name: "question",
       className: "question",
-      content: [h("h2", {}, title), h("p", {}, text), h("footer", {}, no, yes)],
+      content: [h("h2", {}, title), h("p", {}, text), h("footer", {}, cancel, ...buttons)],
     });
-    const answered = new Promise<boolean>((resolve) => { this.answer = resolve; });
-    const finish = (answer: boolean) => {
-      this.settle(answer);
+    const answered = new Promise<number | null>((resolve) => { this.answer = resolve; });
+    cancel.addEventListener("click", () => this.close());
+    buttons.forEach((button, index) => button.addEventListener("click", () => {
+      this.settle(index);
       this.close();
-    };
-    no.addEventListener("click", () => finish(false));
-    yes.addEventListener("click", () => finish(true));
-    yes.focus();
-    return answered;
+    }));
+    buttons[buttons.length - 1]?.focus();
+    const index = await answered;
+    return index === null ? null : answers[index].is;
   }
 
-  private settle(answer: boolean): void {
-    this.answer?.(answer);
+  private settle(index: number | null): void {
+    this.answer?.(index);
     this.answer = null;
   }
 
@@ -172,7 +183,7 @@ export class Popup {
     this.opening = null;
     if (opening.at instanceof HTMLElement) opening.at.classList.remove("open");
     this.element.hidden = true;
-    this.settle(false);
+    this.settle(null);
     opening.closed?.();
   }
 
@@ -218,11 +229,13 @@ export class Popup {
       return;
     }
     if (this.answer) {
-      // Only its two buttons can be used, and Enter takes the one with the keyboard.
-      if (["Tab", "ArrowLeft", "ArrowRight"].includes(ev.key)) {
+      // Only its buttons can be used, and Enter takes the one with the keyboard.
+      if (["Tab", "ArrowLeft", "ArrowRight"].includes(keyPress(ev).key)) {
         handled();
         const buttons = [...this.element.querySelectorAll("button")];
-        buttons.find((button) => button !== document.activeElement)?.focus();
+        const isBack = ev.key === "ArrowLeft" || ev.shiftKey;
+        const now = buttons.findIndex((button) => button === document.activeElement);
+        buttons[(now + (isBack ? buttons.length - 1 : 1)) % buttons.length].focus();
       } else if (["Enter", " "].includes(ev.key)) ev.stopPropagation();
       else handled();
       return;

@@ -341,6 +341,7 @@ impl SessionManager {
         self.mark_viewed_tabs_seen();
         self.laptops.set_on_screen(self.focus != phone::Focus::Off);
         StateSnapshot {
+            version: Some(env!("CARGO_PKG_VERSION").into()),
             supports_workspace_folders: true,
             supports_session_binding: true,
             supports_browser_tabs: true,

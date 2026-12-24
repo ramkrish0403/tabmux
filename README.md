@@ -10,9 +10,11 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 - **Browser tabs** beside your terminals. Each one stays in its workspace, while logins are shared by every workspace. Add profiles to stay signed in to several accounts at once. Needs macOS 14 or newer on a Mac. [More below](#browser-tabs).
 - **Low RAM architecture:**
   - **Restart the window (⋯ at the bottom of the list):** Restarts the GUI window while `tabmuxd` (from about 5 MB RAM, growing with the history of your tabs) keeps every shell and running process alive, reattaching immediately with clean `vt100` screen replay + `SIGWINCH` repaint.
-  - **Full Quit (Close Window `×` or `Ctrl+Shift+Q` / `Cmd+Q`):** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
+  - **Closing the window (`×` or `Ctrl+Shift+Q` / `Cmd+Q`)** asks first. **Keep running** closes only the window, and your phone can still reach everything.
+  - **Stop everything:** Atomically snapshots workspaces, tabs, working directories, scrollback contents, and active coding-agent sessions, then shuts down `tabmuxd` cleanly (**0 MB RAM**).
 - **Marks for agents that need you.** Each workspace shows how many of its agents wait for you, failed or have finished. [More below](#agents-that-need-you).
 - **Your terminals on your phone**, in its browser, over Tailscale. Answer an agent from anywhere. [More below](#on-your-phone).
+- **Without a window**, on a server or in the background of a laptop. Your phone and your laptops use its terminals. [More below](#on-a-server).
 - **Your other laptops in the sidebar.** Use their terminals and agents from here, and the other way round. [More below](#on-your-other-laptops).
 - **Coding-agent session restore** remembers identified chats for `claude`, `codex`, `agy`, and `pi` after a full quit or OS reboot. Configure resume rules in `~/.config/tabmux/config.json`.
 
@@ -46,6 +48,13 @@ chmod +x tabmux_*_amd64.AppImage
 
 Intel Macs are not supported.
 
+### A server, without a window
+```bash
+curl -fL https://github.com/ramkrish0403/tabmux/releases/latest/download/tabmux-server-linux-$(uname -m).tar.gz | sudo tar -xz -C /usr/local/bin
+tabmux server on
+```
+It is a single file for any Linux, on Intel, AMD and ARM. [More below](#on-a-server).
+
 ## CLI Commands
 ```bash
 tabmux hooks status      # inspect integration files without changing them
@@ -53,6 +62,7 @@ tabmux hooks install     # set up all four agents, or specify names such as code
 tabmux hooks remove      # remove Tabmux integrations for all or selected agents
 tabmux open <path>       # open a Markdown, HTML or image file as a preview tab
 tabmux open <url>        # open an http(s) address in a browser tab
+tabmux server on         # run without the window and start with the computer, see "On a server"
 tabmux update            # download and install latest release (prompts to restart if running)
 tabmux update --restart  # update and restart tabmuxd + GUI automatically
 tabmux update --check    # check for updates without installing
@@ -99,7 +109,7 @@ The page shows which agents need you, and all your workspaces. Open a terminal t
 - **Who can open it:** only devices signed in to your own Tailscale account, and only those you allowed. Tailscale encrypts the connection. The phone's browser may still say "not secure", because it cannot know that.
 - On a Mac, the firewall may ask whether `tabmuxd` may accept connections. Allow it.
 
-After updating from a version without the phone page, close the window once and open tabmux again. **Restart the window** alone keeps the old background program running. The page on your phone changes to the new version by itself, once you are not in the middle of something.
+After updating from a version without the phone page, close the window once with **Stop everything** and open tabmux again. **Restart the window** alone keeps the old background program running. The page on your phone changes to the new version by itself, once you are not in the middle of something.
 
 ## On your other laptops
 
@@ -112,12 +122,38 @@ Switch on **Devices** on each of them, as above. They then find each other.
 - **Always clear where you type:** the laptop's name stands beside its tabs.
 - **New, renamed, closed:** click **+** next to the name to open one of its folders as a workspace. The menus of tabs and workspaces work there too.
 - **Same terminal, two screens:** it has the size of the screen you used last. Click or type on the other one to use it there.
-- **Asleep or closed:** the laptop is greyed out and comes back by itself. Its agents pause while it sleeps.
+- **Asleep or closed:** the laptop is greyed out and comes back by itself. Its agents pause while it sleeps. To close only the window there, choose **Keep running**.
 - **Designs, documents and images:** `Ctrl+Click` (`Cmd+Click` on macOS) a Markdown, HTML or image file in its terminals, as in your own. The file stays there and you see it here.
 - **Browser tabs** stay on their laptop. Links in its terminals open in your default browser.
 - To end it, right-click the name and choose **Disconnect**.
 
-Both laptops need a version with this feature. After updating, close the window once and open tabmux again.
+Both laptops need a version with this feature. After updating, close the window once with **Stop everything** and open tabmux again.
+
+## On a server
+
+Your chats go on there while every laptop sleeps, and your phone and your laptops use them as if they ran on one of yours.
+
+1. Install tabmux on it, as [above](#a-server-without-a-window), and the agents you use. A computer that has tabmux with a window already has everything.
+2. Install [Tailscale](https://tailscale.com) and sign in with `sudo tailscale up`, to the same account as on your phone. Do not give the server a tag: it would no longer count as yours.
+3. Run `tabmux server on`. It shows an address. Open that on your phone, compare the number, and type `y`.
+
+| Command | |
+|---|---|
+| `tabmux server` | Whether it runs, its address, and who may use it |
+| `tabmux server allow` | Let another phone or laptop in |
+| `tabmux server remove <name>` | Take that back, for example for a lost phone |
+| `tabmux server restart` | Start again, for example after an update |
+| `tabmux server off` | No longer start with the computer |
+
+- **A laptop** shows the server in its list by itself. Click **Connect** there, and answer with `tabmux server allow` on the server.
+- **It starts with the computer**, also while nobody is signed in. On Linux systemd does that, as a service of your user. If your system does not let you switch that on yourself, the command says what to run once. On a Mac it starts when you sign in.
+- **Signing in to the agents** works as usual: start one in a tab and follow what it says. The link opens on your phone.
+- **After a restart** your tabs are back, and known chats go on where they were.
+- **An ended shell** can be started again from the phone.
+- **Update** with `sudo tabmux update`, then `tabmux server restart`.
+- **Web pages** need a window, so browser tabs stay on your laptops.
+
+**On a laptop** the same commands work beside the window. Closing the window then never stops anything, and does not ask.
 
 ## Browser tabs
 
@@ -183,7 +219,7 @@ Shared servers can hide the conversation ID from the terminal. To associate a ch
 | Address bar, or a new browser tab | `Ctrl+Shift+L` | `Cmd+L` |
 | Font zoom, or page zoom in a browser tab | `Ctrl` + `+` / `-` / `0` | `Cmd` + `+` / `-` / `0` |
 | **Restart the window (shells go on)** | **⋯** at the bottom of the list | **⋯** at the bottom of the list |
-| **Full Quit (save & stop all)** | Close window (`×`) or `Ctrl+Shift+Q` | Close window (`×`) or `Cmd+Q` |
+| **Close (asks whether everything goes on)** | Close window (`×`) or `Ctrl+Shift+Q` | Close window (`×`) or `Cmd+Q` |
 
 ## Build from Source
 

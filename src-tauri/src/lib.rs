@@ -11,13 +11,15 @@ use daemon_client::DaemonClient;
 use preview::{PreviewFileContent, PreviewHttpServer};
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tabmux_protocol::files::{resolve_preview_path, ResolvedPreview};
 use tabmux_protocol::{
     ClientRequest, FileDto, FolderDto, ListedFile, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto,
     WorkspaceDto,
 };
-use tauri::{ipc::Channel, AppHandle, Manager, State};
+use tauri::{ipc::Channel, AppHandle, Emitter, EventTarget, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
@@ -32,6 +34,8 @@ pub fn run_daemon_command(args: &[String]) -> Result<std::process::ExitStatus, S
 struct AppState {
     client: Arc<Mutex<Option<Arc<DaemonClient>>>>,
     preview_server: PreviewHttpServer,
+    /// The window should close, and nobody has said yet that it asks the user first.
+    is_closing: AtomicBool,
 }
 
 impl AppState {
@@ -761,6 +765,34 @@ async fn full_quit(app: AppHandle) {
     app.exit(0);
 }
 
+/// Closes the window and nothing else. `tabmuxd` and everything in the terminals goes on.
+#[tauri::command]
+fn close_window(app: AppHandle) {
+    app.exit(0);
+}
+
+/// Lets the interface ask whether everything may go on without the window. If it does not
+/// react, only the window closes: that loses nothing.
+async fn ask_to_close(app: AppHandle) {
+    let is_closing = &app.state::<AppState>().is_closing;
+    is_closing.store(true, Ordering::Relaxed);
+    if let Some(window) = app.get_window("main") {
+        // From the menu bar or a dock it can be asked while nobody sees it.
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    let _ = app.emit_to(EventTarget::webview("main"), "close-window", ());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    if is_closing.load(Ordering::Relaxed) {
+        app.exit(0);
+    }
+}
+
+#[tauri::command]
+fn asks_before_closing(state: State<'_, AppState>) {
+    state.is_closing.store(false, Ordering::Relaxed);
+}
+
 fn expect_ok(resp: ResponsePayload) -> Result<(), String> {
     match resp {
         ResponsePayload::Ok => Ok(()),
@@ -769,7 +801,7 @@ fn expect_ok(resp: ResponsePayload) -> Result<(), String> {
     }
 }
 
-/// Whether closing this window quits the app and stops every shell. Login
+/// Whether closing this window closes the app, after asking about the shells. Login
 /// popups are windows too, and closing one must only close that popup.
 fn quits_app(window_label: &str) -> bool {
     window_label == "main"
@@ -811,7 +843,7 @@ pub fn run() {
         .menu(menu::build)
         .on_menu_event(|app, event| {
             if event.id() == menu::QUIT {
-                tauri::async_runtime::spawn(full_quit(app.clone()));
+                tauri::async_runtime::spawn(ask_to_close(app.clone()));
             } else if event.id() == menu::INSTALL_CLI {
                 install_cli(app.clone());
             }
@@ -822,6 +854,7 @@ pub fn run() {
         .manage(AppState {
             client: Arc::new(Mutex::new(None)),
             preview_server: PreviewHttpServer::default(),
+            is_closing: AtomicBool::new(false),
         })
         .manage(browser::Browser::new(
             tabmux_protocol::default_data_dir().join("browser"),
@@ -833,7 +866,7 @@ pub fn run() {
             }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                tauri::async_runtime::spawn(full_quit(window.app_handle().clone()));
+                tauri::async_runtime::spawn(ask_to_close(window.app_handle().clone()));
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -875,6 +908,8 @@ pub fn run() {
             write_clipboard,
             restart_ui,
             full_quit,
+            close_window,
+            asks_before_closing,
             browser::browser_availability,
             browser::browser_show,
             browser::browser_set_rect,

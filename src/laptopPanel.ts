@@ -15,18 +15,29 @@ type Shown =
   | { what: "connect"; laptop: LaptopDto; asked: boolean }
   | { what: "folder"; laptop: LaptopDto; folder: FolderDto | null; problem: string };
 
+interface Connecting {
+  text: string;
+  code?: string;
+  /** Shows the number there, if nothing does yet. */
+  command?: string;
+  over?: boolean;
+}
+
 /** What to say while a laptop is being connected, or null once that is over. */
-export function connecting(laptop: LaptopDto | null, name: string, asked: boolean): { text: string; code?: string; over?: boolean } | null {
+export function connecting(laptop: LaptopDto | null, name: string, asked: boolean): Connecting | null {
   switch (laptop?.status) {
     case undefined:
-      return { text: `${name} does not answer. Is tabmux still open there?`, over: true };
+      return { text: `${name} does not answer. Is tabmux still running there?`, over: true };
     case "found":
       return asked ? { text: `${name} did not allow it.`, over: true } : { text: `Asking ${name}…` };
     case "asking":
       if (!laptop.code) return { text: `Asking ${name}…` };
       return {
-        text: `Check that ${name} shows the same number, then choose Allow there. You only do this once, and it works in both directions.`,
+        text: `${laptop.server
+          ? `Check that the terminal of ${name} shows the same number, then type y there.`
+          : `Check that ${name} shows the same number, then choose Allow there.`} You only do this once, and it works in both directions.`,
         code: laptop.code,
+        ...(laptop.server ? { command: "tabmux server allow" } : {}),
       };
     default:
       return null;
@@ -130,6 +141,7 @@ export class LaptopPanel {
       h("h2", {}, `Connect ${laptop.name}`),
       h("p", {}, state.text),
       ...(state.code ? [h("strong", {}, state.code)] : []),
+      ...(state.command ? [h("p", {}, "No number there? Run ", h("code", {}, state.command), " on it.")] : []),
       h("footer", {}, button(state.over ? "Close" : "Not now", "button", stop)),
     ];
   }

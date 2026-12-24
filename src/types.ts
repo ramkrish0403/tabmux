@@ -42,11 +42,13 @@ export interface PhoneState {
   enabled: boolean;
   keep_awake: boolean;
   awake: boolean;
+  /** It also runs without this window, and starts with the computer. */
+  stays_on?: boolean;
   addresses: string[];
   problem?: string | null;
   /** What helps: a command for a terminal, or a website. */
   fix?: { run: string } | { open: string } | null;
-  devices: { id: string; name: string; connected: boolean; laptop?: boolean }[];
+  devices: { id: string; name: string; connected: boolean; laptop?: boolean; server?: boolean }[];
   requests: PhoneRequest[];
 }
 
@@ -69,6 +71,8 @@ export interface LaptopDto {
   workspaces: WorkspaceDto[];
   /** Missing if its version cannot show its files here. */
   shows_files?: boolean;
+  /** It has no window, so somebody has to answer in a terminal there. */
+  server?: boolean;
 }
 
 /** A folder of another laptop. */
@@ -143,6 +147,8 @@ export interface WorkspaceDto {
 }
 
 export interface StateSnapshot {
+  /** Of the daemon, which can be older than the window. Missing before 0.1.21. */
+  version?: string | null;
   supports_workspace_folders?: boolean;
   supports_session_binding?: boolean;
   supports_browser_tabs?: boolean;

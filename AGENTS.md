@@ -18,10 +18,11 @@ Core UI scope is intentionally minimal:
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
 - `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML/image path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
 - `crates/tabmuxd/src/laptops/` — The connection to `tabmuxd` on the user's other laptops, whose terminals the window can use too.
+- `crates/tabmuxd/src/{server_command,service,background,package}.rs` — Running without a window: `tabmux server`, the service of the system, and the package for servers.
 - `src/phone/` — The page for the user's phone, built separately (`npm run build:phone`) into `crates/tabmuxd/dist` and served by `tabmuxd` (`crates/tabmuxd/src/phone/`).
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
 - `docs/superpowers/specs/` — Architecture & design specs.
-- `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri.
+- `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri, and `build-server.sh` for the package for servers.
 
 ## Build, Test & Verification Commands
 
@@ -46,8 +47,10 @@ When running or bundling Tauri, `tabmuxd` must be staged at `src-tauri/binaries/
 
 Preserve these behaviors when modifying the codebase:
 
-1. **Two distinct exit modes:**
-   - **Window close (`×`) / `Ctrl+Shift+Q` / `Cmd+Q` → Full Quit:** Saves `session.json` atomically (workspaces, tabs, `cwd`, scrollback, detected `claude`/`codex`/`agy`/`pi` sessions), gracefully shuts down `tabmuxd` (`SIGHUP` → `SIGTERM` → `SIGKILL` so agents flush state to disk), and exits to 0 MB RAM.
+1. **Three ways out of the window:**
+   - **Closing it (`×`, `Ctrl+Shift+Q`, `Cmd+Q`, Quit in the menus) asks** (`leave` in `src/ui.ts`). Nothing else may close it without asking. With `tabmux server on` it does not ask, because everything goes on anyway.
+   - **Keep running** exits only the window (`close_window`). **Stop everything** (`full_quit`) saves `session.json` atomically (workspaces, tabs, `cwd`, scrollback, detected `claude`/`codex`/`agy`/`pi` sessions), gracefully shuts down `tabmuxd` (`SIGHUP` → `SIGTERM` → `SIGKILL` so agents flush state to disk), and exits to 0 MB RAM.
+   - An interface that does not react within 2 seconds cannot ask (`ask_to_close`). Then only the window closes, because that loses nothing.
    - **`Restart the window` in the app menu → Live UI Restart:** Relaunches the binary on disk (stripping Linux's ` (deleted)` suffix from `/proc/self/exe` so in-place package upgrades work) and exits only the GUI, leaving `tabmuxd` and all live shells/agents running.
    - **Daemon EOF closes GUI:** If `tabmuxd` closes the Unix socket (e.g., via `tabmux update --restart`), `DaemonClient` exits the old GUI cleanly so disconnected/duplicate windows do not linger.
 2. **Alternate-screen TUI integrity (`crates/tabmuxd/src/pty.rs`):**
@@ -87,7 +90,7 @@ Preserve these behaviors when modifying the codebase:
    - Pages are native child webviews of the main window and cover the interface. Hide them before showing anything else in their place. Whatever opens above the content goes through `Popup` (`src/popup.ts`) or asks for room itself (`BrowserManager.makeRoom`), one thing at a time. Call `popup.place()` when its size changes, or pages cover the rest. `tabmuxd` only stores each tab's address, title and profile ID.
    - Pages choose their own address and title and change them at any time. Keep the `MAX_BROWSER_URL_LEN` checks, because every state message carries all addresses and must fit in one frame. In `src/ui.ts`, redraw the lists through `drawLists`, which waits while a name is typed or an item is pressed.
    - Pages never get app access. `capabilities/default.json` lists the `main` webview only. Tauri and its plugins also inject scripts into every webview, which hijack links and make `confirm()` always say yes. `remove_injected_scripts` (`macos::prepare` on macOS) must run on every page and popup, and again when a plugin is added.
-   - Only the main window may quit the app (`quits_app`). Closing a sign-in popup must not stop `tabmuxd`.
+   - Only the main window may close the app (`quits_app`). Closing a sign-in popup must not stop `tabmuxd`.
    - A profile never silently falls back to another one. A tab whose profile is missing shows a message and opens no page. New tabs opened by the interface pass the workspace's profile explicitly.
    - Send browser requests only to daemons that report `supports_browser_tabs`. Older ones drop the connection on an unknown request, which closes the GUI.
    - `Browser::release` must run before `Restart` starts the new window, because just one process at a time may use the profile folders.
@@ -136,6 +139,15 @@ Preserve these behaviors when modifying the codebase:
    - Send requests about laptops only to daemons that report `laptops` in their state. Laptops may run different versions: ignore what is unknown and make new fields optional.
    - `tests/laptops.rs` runs two real daemons, at `127.0.0.1` and `::1`, because macOS has no other loopback addresses.
 
+12. **Without a window (`docs/superpowers/specs/2026-12-24-server-design.md`):**
+   - The file of the service is the only place that says whether it is on (`service::is_on`). Never keep a second one.
+   - The service runs `tabmuxd serve`, a window starts plain `tabmuxd`. If the service is on, plain `tabmuxd` lets the system start it instead and ends.
+   - Tests must never reach the real systemd, launchd or Tailscale of whoever runs them. `find_the_socket` finds the user's own folder even with an empty environment, so `tests/server_mode.rs` puts stand-ins first in the `PATH` and always sets `TABMUX_SOCKET`.
+   - `tabmux server restart` may be typed in a terminal that ends with it. The part that waits and starts again is a process of its own.
+   - On `SIGTERM` `tabmuxd` saves everything and ends programs gently. The service gives it a minute for that.
+   - In the package for servers `tabmuxd` itself is called `tabmux` (`package::is_this`). It must work without any library of the system, so build it with `scripts/build-server.sh` (musl) after adding a dependency.
+   - Its archives are called `tabmux-server-linux-<arch>.tar.gz`, because `tabmux update` looks for that name. Never add a second `.deb` or `.rpm` to a release: `tabmux update` with a window takes the first one.
+
 ## Release & Versioning Checklist
 
 When cutting a release (`vX.Y.Z`), keep the version synchronized across all manifests and lockfiles before tagging:
@@ -143,4 +155,4 @@ When cutting a release (`vX.Y.Z`), keep the version synchronized across all mani
 - `package.json` and `package-lock.json`
 - `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` `.dmg`, no Intel) installers to the GitHub Release.
+Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` `.dmg`, no Intel) installers to the GitHub Release, and then the packages for servers (`publish-server`).

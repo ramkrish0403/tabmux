@@ -91,6 +91,30 @@ export function closeQuestion(tabs: readonly (Reporting & { name: string; agentN
     : `${tab.agentName} waits for your answer in “${tab.name}” and would stop.`;
 }
 
+/** What to ask before the window closes: whether everything may go on without it. */
+export function leaveQuestion(
+  tabs: readonly Reporting[],
+  { onPhone, isOutdated }: { onPhone: boolean; isOutdated: boolean },
+): { title: string; text: string } {
+  const states = tabs.map(stateOf);
+  const works = states.filter((state) => state === "work").length;
+  const waits = states.filter((state) => state === "needs").length;
+  const count = works + waits;
+  const [agents, one] = [`${count} agent${count === 1 ? "" : "s"}`, count === 1];
+  const title = count === 0 ? "Close tabmux?"
+    : waits === 0 ? `${agents} ${one ? "is" : "are"} still working`
+      : works === 0 ? `${agents} ${one ? "waits" : "wait"} for you`
+        : `${agents} are not finished`;
+  return {
+    title,
+    text: [
+      `Kept in the background, everything goes on${onPhone ? " and your phone can still reach it" : ""}.`,
+      "Stopping saves your tabs and ends all programs on this laptop.",
+      ...(isOutdated ? ["The new version of tabmux starts after that."] : []),
+    ].join(" "),
+  };
+}
+
 /** The round sign of a state: shape and colour, for those who do not see the colours. */
 export function sign(state: State | null): HTMLElement | null {
   if (!state) return null;

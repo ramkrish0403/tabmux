@@ -22,6 +22,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_tabmuxd");
 const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "systemctl $*" >> "$HOME/asked"
 [ -e "$HOME/no-systemd" ] && { echo "Failed to connect to bus" >&2; exit 1; }
+case "$*" in *" start "*) [ -e "$HOME/still-ends" ] && rm "$HOME/still-ends" && exit 0 ;; esac
 case "$*" in
   *show-environment) echo WAYLAND_DISPLAY=wayland-7; echo SECRET=no ;;
   *--now*|*" start "*) eval "set -- $(sed -n 's/^ExecStart=//p' "$HOME/.config/systemd/user/tabmux.service")"
@@ -41,6 +42,7 @@ esac
 const LAUNCHCTL: &str = r#"#!/bin/sh
 echo "launchctl $*" >> "$HOME/asked"
 case "$1" in bootstrap|kickstart) ;; *) exit 0 ;; esac
+[ "$1" = kickstart ] && [ -e "$HOME/still-ends" ] && rm "$HOME/still-ends" && exit 0
 set -- "$1" "$2" "$HOME/Library/LaunchAgents/dev.tabmux.server.plist"
 program=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$3")
 argument=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:1" "$3")
@@ -490,6 +492,21 @@ fn starts_again_even_from_its_own_terminal() {
         (!second.is_empty() && second != first).then_some(())
     });
     assert!(computer.told(&["restart"]).0);
+    assert!(computer.runs());
+}
+
+#[test]
+fn the_service_starts_it_again_even_if_the_old_one_takes_long_to_end() {
+    let computer = Computer::new();
+    computer.told(&["on"]);
+    // The system thinks that it still runs, and does nothing.
+    computer.write("still-ends", "");
+    computer.write("asked", "");
+    assert!(computer.told(&["restart"]).0);
+    assert!(!computer.path("still-ends").exists());
+    let asked = computer.read("asked");
+    let starts = asked.matches(" start ").count() + asked.matches("kickstart").count();
+    assert_eq!(starts, 2, "{asked}");
     assert!(computer.runs());
 }
 

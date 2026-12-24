@@ -22,7 +22,7 @@ USAGE:
   tabmux server off             No longer start with this computer";
 
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
-const SOON: Duration = Duration::from_secs(3);
+const SOON: Duration = Duration::from_secs(10);
 /// It ends programs one by one, and gives each a moment to save its chat.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -286,7 +286,17 @@ pub fn is_running() -> bool {
 /// Lets the system start it, if the user switched that on.
 pub fn start_service() -> bool {
     find_the_socket();
-    service::is_on() && service::start().is_ok() && runs_soon(SOON)
+    if !service::is_on() {
+        return false;
+    }
+    let end = Instant::now() + SOON;
+    // While an old one still ends, the system thinks that it runs and does nothing.
+    while Instant::now() < end && service::start().is_ok() {
+        if runs_soon(Duration::from_millis(500)) {
+            return true;
+        }
+    }
+    false
 }
 
 fn start(program: &Path) -> Result<(), String> {

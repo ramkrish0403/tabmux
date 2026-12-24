@@ -279,6 +279,17 @@ export const backend = {
     return invoke<void>("restart_ui");
   },
 
+  /** Closes the window. `tabmuxd` and everything in the terminals goes on. */
+  closeWindow(): Promise<void> {
+    return invoke<void>("close_window");
+  },
+
+  /** Tells that the window asks before it closes. It would close by itself otherwise. */
+  asksBeforeClosing(): Promise<void> {
+    return invoke<void>("asks_before_closing");
+  },
+
+  /** Saves everything and stops `tabmuxd` and all programs too. */
   fullQuit(): Promise<void> {
     return invoke<void>("full_quit");
   },
