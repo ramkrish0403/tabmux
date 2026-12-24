@@ -1,5 +1,7 @@
 //! The phone page from the outside: a real `tabmuxd`, a stand-in for the `tailscale`
 //! program, and clients that talk like the page does.
+mod common;
+
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -41,8 +43,7 @@ impl Laptop {
     /// A laptop where the phone page is still switched off.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = port.local_addr().unwrap().port();
+        let port = common::free_port();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         for (name, script) in [("tailscale", TAILSCALE), ("claude", AGENT), ("agy", AGENT)] {

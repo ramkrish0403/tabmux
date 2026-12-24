@@ -1,5 +1,8 @@
 //! Two laptops that use each other's terminals: two real `tabmuxd`, each with a stand-in
 //! for the `tailscale` program, and a window for each.
+mod common;
+
+use common::free_port;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::net::{Ipv6Addr, TcpListener};
@@ -294,17 +297,6 @@ fn find<'a>(state: &'a Value, tab: &str) -> &'a Value {
 
 fn status(state: &Value) -> &Value {
     &state["laptops"][0]["status"]
-}
-
-/// A port that is free at both addresses.
-fn free_port() -> u16 {
-    loop {
-        let v4 = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = v4.local_addr().unwrap().port();
-        if TcpListener::bind((Ipv6Addr::LOCALHOST, port)).is_ok() {
-            return port;
-        }
-    }
 }
 
 fn strangers() -> (Laptop, Laptop) {
