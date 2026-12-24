@@ -596,6 +596,9 @@ fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Page, String> {
         WebviewBuilder::new(label, WebviewUrl::External(url)),
         origin
     )
+    // The interface gives it the keyboard. On a Mac a focused page also brings tabmux
+    // in front of other programs, even if an agent opened it with `tabmux open`.
+    .focused(false)
     .on_document_title_changed(move |_, title| {
         titled.page_changed(PageChange {
             title: Some(title),

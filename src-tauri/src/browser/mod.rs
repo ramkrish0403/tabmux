@@ -3,6 +3,8 @@
 mod icons;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod messages;
 mod pages;
 mod policy;
 mod profiles;

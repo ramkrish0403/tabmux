@@ -1,5 +1,6 @@
 //! The parts of browser tabs that talk to macOS directly.
 
+use super::messages::{Decision, Messages};
 use super::pages::{tab_url, Go, Origin};
 use super::policy::{error_page, safari_user_agent};
 use super::throttle::PageChange;
@@ -9,12 +10,12 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel};
 use objc2::{define_class, ffi, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSEventModifierFlags, NSModalResponse, NSTextField,
-    NSUserInterfaceItemIdentification,
+    NSAlert, NSAlertFirstButtonReturn, NSControlStateValueOn, NSEventModifierFlags,
+    NSModalResponse, NSTextField, NSUserInterfaceItemIdentification,
 };
 use objc2_foundation::{
     ns_string, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
-    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSSize, NSString,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSSize, NSString, NSTimer,
     NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
 };
 use objc2_web_kit::{
@@ -24,8 +25,10 @@ use objc2_web_kit::{
 use std::cell::Cell;
 use std::ffi::{c_void, CStr};
 use std::process::Command;
+use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock};
+use std::time::Instant;
 use tauri::webview::PlatformWebview;
 use tauri::{AppHandle, Manager};
 
@@ -509,6 +512,8 @@ impl Drop for Question {
     }
 }
 
+static MESSAGES: LazyLock<Mutex<Messages>> = LazyLock::new(Mutex::default);
+
 fn ask(
     view: &WKWebView,
     frame: &WKFrameInfo,
@@ -522,8 +527,25 @@ fn ask(
         .window()
         .filter(|_| !view.isHiddenOrHasHiddenAncestor());
     let Some(window) = window else { return };
+    let page = view.identifier().map(|label| label.to_string());
+    let page = page.unwrap_or_default();
+    let decision = MESSAGES.lock().unwrap().next(&page, Instant::now());
+    let Decision::Show { may_stop } = decision else {
+        // Not at once, or a page that asks without end would keep the window busy.
+        let question = Cell::new(Some(question));
+        let later = RcBlock::new(move |_: NonNull<NSTimer>| drop(question.take()));
+        // SAFETY: It runs on this thread, where the timer is made.
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.5, false, &later) };
+        return;
+    };
     let mtm = view.mtm();
     let alert = NSAlert::new(mtm);
+    alert.setShowsSuppressionButton(may_stop);
+    // Not the alert itself, which holds on to what runs when it is done.
+    let stop = alert.suppressionButton().filter(|_| may_stop);
+    if let Some(stop) = &stop {
+        stop.setTitle(ns_string!("Stop this page from showing messages"));
+    }
     let site = unsafe { frame.securityOrigin().host() }.to_string();
     let site = if site.is_empty() { "This page" } else { &site };
     alert.setMessageText(&NSString::from_str(&format!("{site} says")));
@@ -544,6 +566,10 @@ fn ask(
         _ => None,
     };
     let done = RcBlock::new(move |button: NSModalResponse| {
+        let stops = stop
+            .as_ref()
+            .is_some_and(|stop| stop.state() == NSControlStateValueOn);
+        MESSAGES.lock().unwrap().closed(&page, stops, Instant::now());
         let typed = || {
             field
                 .as_ref()
