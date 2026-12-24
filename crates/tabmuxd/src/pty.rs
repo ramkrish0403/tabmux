@@ -297,6 +297,7 @@ impl PtySession {
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TABMUX_TAB_ID", &tab_id);
         cmd.env("TABMUX_SOCKET", tabmux_protocol::default_socket_path());
+        fit_to_every_screen(&mut cmd);
         match begin.message {
             Some(message) => cmd.env(MESSAGE_VARIABLE, message),
             None => cmd.env_remove(MESSAGE_VARIABLE),
@@ -691,9 +692,32 @@ pub fn detect_user_shell() -> String {
     }
 }
 
+const CLAUDE_SCROLLS_SIDEWAYS: &str = "CLAUDE_CODE_HORIZONTAL_SCROLL";
+
+/// Claude Code draws wide tables and code past the edge and scrolls them with the mouse,
+/// which phones do not have. Without this it fits them to the screen. The user's own
+/// setting wins.
+fn fit_to_every_screen(cmd: &mut CommandBuilder) {
+    if cmd.get_env(CLAUDE_SCROLLS_SIDEWAYS).is_none() {
+        cmd.env(CLAUDE_SCROLLS_SIDEWAYS, "0");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_fits_wide_tables_to_the_screen() {
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.env_remove(CLAUDE_SCROLLS_SIDEWAYS);
+        fit_to_every_screen(&mut cmd);
+        assert_eq!(cmd.get_env(CLAUDE_SCROLLS_SIDEWAYS), Some("0".as_ref()));
+
+        cmd.env(CLAUDE_SCROLLS_SIDEWAYS, "1");
+        fit_to_every_screen(&mut cmd);
+        assert_eq!(cmd.get_env(CLAUDE_SCROLLS_SIDEWAYS), Some("1".as_ref()));
+    }
 
     #[test]
     fn reattach_in_alt_screen_restores_clean_normal_screen_on_exit() {
