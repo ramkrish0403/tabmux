@@ -7,9 +7,10 @@ Guidance for coding agents working in the `tabmux` repository.
 `tabmux` is a lightweight, cross-platform (Linux & macOS) terminal workspace multiplexer built with **Tauri v2**, **`xterm.js`**, and a standalone headless Rust PTY daemon (**`tabmuxd`**).
 
 Core UI scope is intentionally minimal:
-- Left vertical sidebar of renameable **workspaces** (each showing its name and currently selected tab).
+- Left vertical sidebar of renameable **workspaces** under the names of their computers (each showing its name and what is going on in it).
 - Top horizontal bar of renameable **tabs** for the active workspace (terminal tabs, browser tabs + read-only Markdown/HTML/image preview tabs, no split panes).
-- New workspaces use a native folder picker. Workspace and tab context menus act on the item that was right-clicked, even when it is inactive.
+- New workspaces use a native folder picker. Workspace and tab menus act on the item they were opened on, even when it is inactive.
+- The rules for how things look are in `docs/superpowers/specs/2026-12-24-redesign-design.md`. `src/look.css` holds what the window and the phone have in common.
 
 ## Repository Layout
 
@@ -47,7 +48,7 @@ Preserve these behaviors when modifying the codebase:
 
 1. **Two distinct exit modes:**
    - **Window close (`×`) / `Ctrl+Shift+Q` / `Cmd+Q` → Full Quit:** Saves `session.json` atomically (workspaces, tabs, `cwd`, scrollback, detected `claude`/`codex`/`agy`/`pi` sessions), gracefully shuts down `tabmuxd` (`SIGHUP` → `SIGTERM` → `SIGKILL` so agents flush state to disk), and exits to 0 MB RAM.
-   - **Sidebar `Restart` button → Live UI Restart:** Relaunches the binary on disk (stripping Linux's ` (deleted)` suffix from `/proc/self/exe` so in-place package upgrades work) and exits only the GUI, leaving `tabmuxd` and all live shells/agents running.
+   - **`Restart the window` in the app menu → Live UI Restart:** Relaunches the binary on disk (stripping Linux's ` (deleted)` suffix from `/proc/self/exe` so in-place package upgrades work) and exits only the GUI, leaving `tabmuxd` and all live shells/agents running.
    - **Daemon EOF closes GUI:** If `tabmuxd` closes the Unix socket (e.g., via `tabmux update --restart`), `DaemonClient` exits the old GUI cleanly so disconnected/duplicate windows do not linger.
 2. **Alternate-screen TUI integrity (`crates/tabmuxd/src/pty.rs`):**
    - Keep `normal_history` strictly free of alternate-screen TUI frames (`\x1b[?1049h`..`\x1b[?1049l`).
@@ -57,6 +58,7 @@ Preserve these behaviors when modifying the codebase:
    - Preserve `viewportY` / `baseY` scroll position across terminal reflows (`computePreservedScrollLine`).
    - Allow only one attach per terminal at a time. Scroll to the bottom after xterm finishes parsing the initial snapshot. Preserve manual scrolling on subsequent tab switches.
    - Agents that redraw their history make the browser report scrolling nobody did, which xterm.js takes for the user's. `BottomKeeper` in `src/terminalScroll.ts` tells them apart. Full-screen programs keep their own history, so the jump buttons type keys for them (`jumpKeys`).
+   - xterm.js measures letters while it draws. In a hidden tab all are 0 wide, and it remembers that. So a tab that comes back is drawn again (`refresh`).
    - Programs such as Claude Code mark their links themselves (OSC 8), and `WebLinksAddon` never sees those. They need the terminal's own `linkHandler`, because the default one uses `confirm()` and `window.open()`, which do nothing here.
 4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
    - Do not rely on browser `navigator.clipboard.readText()` as primary paste — WebKitGTK rejects it silently without permissions. Keep native `read_clipboard`/`write_clipboard` commands (`gtk::Clipboard` on Linux, `pbpaste`/`pbcopy` on macOS) paired with `ev.preventDefault()` and `term.paste(text)` for single bracketed paste.
@@ -70,6 +72,7 @@ Preserve these behaviors when modifying the codebase:
    - The code for finding, sharing and reading files is in `crates/tabmux-protocol/src/files.rs`, used by the window for own files and by `tabmuxd` for other devices. `src/pageFrame.ts` shows HTML pages in both interfaces. It loads a new version behind the old one, and `place.js`, which the servers add to each page, keeps the place.
    - HTML preview iframes must keep `sandbox="allow-scripts"` **without** `allow-same-origin` so previewed pages never gain access to Tauri IPC, and `renderMarkdown()` must escape all raw HTML and reject `javascript:`/`vbscript:`/`data:` link schemes.
    - Show images only through `<img>` (`src/images.ts`), where SVGs run no scripts. A text may load only images in its own folder (`imageAddress`).
+   - Lists of files start with the last three that somebody opened, then the newest (`listed_files`). `tabmuxd` puts them in order and remembers what was opened. Ask the daemon for them only if it reports `supports_file_lists`.
    - Older versions drop the connection on a tab kind they do not know, which closes the GUI. Send `image` only to daemons that report `supports_images`, and mention images only to devices that said `images` in their `hello` (`Reader` in `crates/tabmuxd/src/phone/messages.rs`). A new kind of tab needs the same.
 
 7. **Workspace folders and session restore (`crates/tabmuxd/src/manager.rs`):**
@@ -80,7 +83,7 @@ Preserve these behaviors when modifying the codebase:
    - Claude Code moves a chat to the background when `←` is pressed in an empty prompt. It goes on under a new ID, while the client in the tab keeps reporting the old one, marked with `parkedJobId`. The old chat's file names the new ID (`continued-in`). Follow that, and nothing else. Hooks of background chats run below the client too, but in terminals of their own, so they do not count for the tab.
 
 8. **Browser tabs (`src-tauri/src/browser/`, `src/browserManager.ts`, `crates/tabmuxd/src/manager/browser.rs`):**
-   - Pages are native child webviews of the main window and cover the interface. Hide them before showing anything else in their place, and use native menus and dialogs. `tabmuxd` only stores each tab's address, title and profile ID.
+   - Pages are native child webviews of the main window and cover the interface. Hide them before showing anything else in their place. Whatever opens above the content goes through `Popup` (`src/popup.ts`) or asks for room itself (`BrowserManager.makeRoom`), one thing at a time. Call `popup.place()` when its size changes, or pages cover the rest. `tabmuxd` only stores each tab's address, title and profile ID.
    - Pages choose their own address and title and change them at any time. Keep the `MAX_BROWSER_URL_LEN` checks, because every state message carries all addresses and must fit in one frame. In `src/ui.ts`, redraw the lists through `drawLists`, which waits while a name is typed or an item is pressed.
    - Pages never get app access. `capabilities/default.json` lists the `main` webview only. Tauri and its plugins also inject scripts into every webview, which hijack links and make `confirm()` always say yes. `remove_injected_scripts` (`macos::prepare` on macOS) must run on every page and popup, and again when a plugin is added.
    - Only the main window may quit the app (`quits_app`). Closing a sign-in popup must not stop `tabmuxd`.
@@ -98,6 +101,7 @@ Preserve these behaviors when modifying the codebase:
    - Reports are untrusted text. Keep the limits, and show messages only as text. `tabmuxd` never repeats anything from a report back to a program, and never saves one.
    - Programs that report nothing are noticed too: `notice_agents` looks every 2 seconds which agents run.
    - `tabmuxd` decides what is seen: finished and failed marks go when their tab is on screen, requests only when the program takes them back or ends. The interface just hides the mark of the tab on screen.
+   - `src/agentState.ts` has the four states (needs, failed, done, work), their order, words and signs, for the window and the phone. Colour never stands alone: each has a shape too.
    - The card with details opens beside the sidebar, where pages would cover it. `BrowserManager.makeRoom` keeps it visible: on Linux pages leave a hole for it, both when they paint and for the mouse, and on macOS they step aside. Check this with a page on screen and look at the picture, because the mouse can reach a card that nobody sees.
 
 10. **Phone page (`crates/tabmuxd/src/phone/`, `src/phone/`, `src/phonePanel.ts`):**
@@ -106,8 +110,10 @@ Preserve these behaviors when modifying the codebase:
    - While a phone has a terminal, `resizeTab` only tells `tabmuxd` the size of the window. Only real keys, clicks and pastes take the terminal back (`useTabHere`), never what xterm.js answers by itself.
    - A message has an ID and is typed once. After an unclear result the page says so. It must never send again on its own what may have arrived.
    - `tabmuxd` types one message at a time, and never holds the manager's lock while it waits for a phone or for Tailscale.
-   - Send phone requests only to daemons that report `phone` in their state.
+   - Send phone requests only to daemons that report `phone` in their state, and `agent` in `CreateTab` only to those with `supports_agent_tabs`.
    - New tabs from the phone (`phone/new_tab.rs`) go through the same memory of IDs as messages, so none opens twice. An agent gets its first message as an argument, through `TABMUX_MESSAGE`: typed later, it could answer a question the agent asks at its start, and as part of the command the shell would read it.
+   - The menu at the top is about the tab, the one beside the keys about the agent (`agentActions.ts`). `←` moves a chat of Claude Code to the background, so it is a named action there and no key, unless the agent asks something.
+   - The keyboard and the answers of an agent take room from the terminal, which keeps its size meanwhile. `lift.ts` decides how far it moves up. `choices.ts` reads the answers from the screen, and a tap on one counts only after a moment, so nobody answers what has just appeared under the finger.
    - What is typed in the menu (`newTab.ts`, `rename.ts`) must survive news from the laptops, and the terminal must not change its size for the keyboard meanwhile (`drawMenu` and `settle` in `src/phone/app.ts`).
    - On the home screen the page stays open for days and has no reload button. After each new connection it compares its scripts and styles with those the laptop has now, and loads itself again (`pageUpdate.ts`). It waits while the user types or has something open (`isBusy` in `src/phone/app.ts`), so whatever a new page would lose or close has to be added there.
    - Closing a tab from the phone needs no answer, because the list tells when it is gone. After a lost connection the page must not ask again on its own: somebody may use the tab by then.
