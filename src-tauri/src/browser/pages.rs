@@ -832,6 +832,17 @@ fn watch_popup(window: &WebviewWindow, _: Origin) {
 mod tests {
     use super::*;
 
+    /// Otherwise macOS lets the content of the window begin under the title bar. The
+    /// interface starts below it and pages do not, so they cover their toolbar.
+    #[test]
+    fn pages_and_the_interface_measure_from_the_same_place_on_a_mac() {
+        let config = include_str!("../../tauri.conf.json");
+        let config: tauri::Config = serde_json::from_str(config).unwrap();
+        for window in config.app.windows {
+            assert_eq!(window.title_bar_style, tauri::TitleBarStyle::Transparent);
+        }
+    }
+
     #[test]
     #[cfg(target_os = "linux")]
     fn a_page_leaves_out_the_card_but_not_its_round_corners() {

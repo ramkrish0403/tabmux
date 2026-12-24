@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "tabmux",
+        "titleBarStyle": "Transparent",
         "width": 1240,
         "height": 800,
         "minWidth": 680,
