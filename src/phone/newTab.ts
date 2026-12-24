@@ -61,7 +61,7 @@ export class NewTab {
   private pending: { request: Create; laptop: Laptop; startId: string } | null = null;
 
   private readonly laptopChips = h("div", { class: "chips" });
-  private readonly laptopPart = h("div", {}, h("h2", {}, "Laptop"), this.laptopChips);
+  private readonly laptopPart = h("div", {}, h("h2", {}, "Where"), this.laptopChips);
   private readonly chips = h("div", { class: "chips" });
   private readonly path = h("button", { type: "button", class: "path" });
   private readonly folders = h("div", { class: "folders" });
@@ -237,7 +237,7 @@ export class NewTab {
     const laptops = this.laptops.filter((l) => l.isOpen || l === this.laptop);
     this.laptopPart.hidden = laptops.length < 2;
     this.laptopChips.replaceChildren(
-      ...laptops.map((l) => chip([h("i", { class: l.isOpen ? "dot up" : "dot" }), h("span", {}, l.name)], l === this.laptop, () => this.choose(l, null))),
+      ...laptops.map((l) => chip([h("span", {}, l.name)], l === this.laptop, () => this.choose(l, null))),
     );
     this.chips.replaceChildren(
       ...this.workspaces.map((ws) => chip([h("span", {}, ws.name)], ws.id === this.workspaceId, () => { this.workspaceId = ws.id; })),

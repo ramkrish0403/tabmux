@@ -23,6 +23,7 @@ pub async fn send(
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("png") => "image/png",
+        Some("woff2") => "font/woff2",
         Some("webmanifest") => "application/manifest+json",
         _ => "application/octet-stream",
     };
@@ -39,7 +40,7 @@ pub async fn send(
     let (sockets, files) = (all("ws://", ""), all("http://", files::PATH));
     let policy = format!(
         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data: {files}; manifest-src 'self'; connect-src 'self' {sockets} {files}; \
+         font-src 'self'; img-src 'self' data: {files}; manifest-src 'self'; connect-src 'self' {sockets} {files}; \
          frame-src {files}; \
          base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     );

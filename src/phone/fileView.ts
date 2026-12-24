@@ -34,6 +34,8 @@ export class FileView {
   private page: PageFrame | null = null;
   private image: ImageFrame | null = null;
   private laptop: Laptop | null = null;
+  /** The workspace it was opened in, until the laptop knows that. */
+  private openedIn: string | null = null;
   private asked: { id: string; at: number } | null = null;
   private updatedAt = -MENTION_UPDATE_MS;
   /** What is on the screen, and what is on its way there or there already. */
@@ -73,19 +75,22 @@ export class FileView {
   }
 
   /** `file` is what the laptop said about it, if it was asked already. */
-  public open(laptop: Laptop | null, path: string, file: SharedFile | null): void {
+  public open(laptop: Laptop | null, path: string, file: SharedFile | null, workspaceId: string | null): void {
     this.close();
     this.element.hidden = false;
     this.laptop = laptop;
     this.path = path;
     this.about.replaceChildren(h("i", { class: "busy" }));
     if (file) this.show(file);
-    else this.look();
+    else {
+      this.openedIn = workspaceId;
+      this.look();
+    }
   }
 
   public close(): void {
     this.element.hidden = true;
-    this.path = this.file = this.asked = null;
+    this.path = this.file = this.asked = this.openedIn = null;
     this.page?.close();
     this.image?.close();
     this.page = this.image = null;
@@ -101,8 +106,10 @@ export class FileView {
     if (this.path === null || document.hidden) return;
     if (this.asked && performance.now() - this.asked.at < PATIENCE_MS) return;
     const id = newId();
-    const isSent = this.laptop?.link.send({ type: "file", id, names: [this.path] });
+    const news = this.openedIn && { opened_in: this.openedIn };
+    const isSent = this.laptop?.link.send({ type: "file", id, names: [this.path], ...news });
     this.asked = isSent ? { id, at: performance.now() } : null;
+    if (isSent) this.openedIn = null;
   }
 
   /** There is a new connection, so nothing from before will be answered. */

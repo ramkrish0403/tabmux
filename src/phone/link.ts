@@ -1,5 +1,5 @@
 import type { PreviewKind } from "../previewKinds";
-import type { Attention } from "../types";
+import type { Attention, ListedFile } from "../types";
 import type { NewTabAnswer } from "./newTab";
 import type { Answer } from "./outbox";
 
@@ -9,6 +9,8 @@ export interface PhoneTab {
   agent: string | null;
   attention: Attention | null;
   working: boolean;
+  /** What it says it is working on. */
+  doing?: string | null;
   ended: boolean;
   /** The last answer of the agent, if it reports them. */
   said?: string;
@@ -45,8 +47,6 @@ export interface SharedFile {
   /** Where it is on that laptop's server. */
   address: string;
 }
-
-export type ListedFile = Pick<SharedFile, "path" | "name" | "folder" | "kind"> & { modified_ms: number };
 
 export type FileAnswer =
   | ({ type: "file"; id: string } & SharedFile)

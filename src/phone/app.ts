@@ -1,11 +1,14 @@
-import { ageText, words, type Mark } from "../agentState";
+import { ageText, closeQuestion, countMarks, detail, MARKS, numbers, sign, stateOf } from "../agentState";
 import { h, icon } from "../dom";
+import { fileGroups } from "../files";
 import { fileKindOf } from "../paths";
 import { AGENTS } from "../tabIcons";
-import { choices } from "./choices";
+import { agentActions, moreKeys } from "./agentActions";
+import { choices, type Choice } from "./choices";
 import { FileView } from "./fileView";
 import { Laptops, type Laptop } from "./laptops";
-import type { FromLaptop, ListedFile, PhoneTab, PhoneWorkspace, SharedFile } from "./link";
+import type { ListedFile } from "../types";
+import type { FromLaptop, PhoneTab, PhoneWorkspace, SharedFile } from "./link";
 import { FileNames } from "./names";
 import { NewTab } from "./newTab";
 import { newId } from "./outbox";
@@ -18,22 +21,28 @@ import { swipedTo } from "./swipe";
 const MENTION_LOSS_MS = 1_500;
 const PROBABLY_ASLEEP_MS = 12_000;
 const CLOSED_KEY = "closed-workspaces";
-/** The second tap of a quick double tap must not answer a question nobody has read. */
+/** A tap must not answer a question that has only just appeared below the finger. */
 const READING_MS = 400;
 /** How long to say that a file was not found. */
 const MENTION_MISSING_MS = 5_000;
-const LEFT = "←";
-const RIGHT = "→";
+/** The colours of the bar and of the overview, for what the phone shows above them. */
+const [BAR_COLOUR, HOME_COLOUR] = ["#1c1e27", "#0f1015"];
+/** What keys send. The codes for arrows depend on the program. */
+const KEYS: Record<string, string | "A" | "B" | "C" | "D"> = {
+  Esc: "\x1b", "↑": "A", "↓": "B", "→": "C", "←": "D", Enter: "\r", Tab: "\t", "⇧Tab": "\x1b[Z",
+  "⌫": "\x7f", "/": "/", "Ctrl C": "\x03", "Ctrl O": "\x0f",
+};
+const ARROWS: Record<string, "up" | "down" | "left" | "right"> = { "↑": "up", "↓": "down", "←": "left", "→": "right" };
+const KEY_ROW = ["Esc", "↑", "↓", "Enter", "Tab", "⇧Tab"];
+/** These are often needed several times in a row. */
+const REPEATED = ["←", "→", "⌫"];
+
+type MenuKind = "tabs" | "files" | "more" | "agent" | "close" | "rename";
 
 interface Place {
   laptop: Laptop;
   ws: PhoneWorkspace;
   tab: PhoneTab;
-}
-
-function markOf(tab: PhoneTab): Mark | null {
-  if (!tab.attention) return null;
-  return tab.attention.reason === "finished" ? "done" : "needs";
 }
 
 /** The part of the page's address that opens a tab. */
@@ -72,10 +81,10 @@ export class PhoneApp {
   private readonly banner = h("div", { class: "banner", role: "status", hidden: true });
   private readonly title = h("button", { class: "title", "aria-haspopup": "true" });
   private readonly more = h("button", { class: "more", "aria-label": "More", "aria-haspopup": "true" }, icon("more", 3.4));
-  /** Opens below the bar at the top: other tabs, or what is rarely needed. */
+  /** Opens below the bar at the top, or above the keys if it is about the agent. */
   private readonly menu = h("div", { class: "menu scroll" });
   private readonly shade = h("div", { class: "shade" });
-  private menuShows: "tabs" | "more" | "close" | "rename" | null = null;
+  private menuShows: MenuKind | null = null;
   private readonly renaming = new Rename();
   /** The last request for another name. */
   private renameId = "";
@@ -83,7 +92,7 @@ export class PhoneApp {
   /** This page asked to close the open tab. After a lost connection only the list
    * tells whether that arrived. */
   private closing: "asked" | "unsure" | "left" | null = null;
-  private readonly others = h("i", { class: "n needs" });
+  private readonly others = h("span", { class: "number needs" });
   private readonly terminal = h("div", { class: "terminals" });
   private readonly touch = h("div", { class: "touch" });
   private readonly small = h("div", { class: "pill small" }, "Laptop size. Tap to fit your phone");
@@ -94,8 +103,10 @@ export class PhoneApp {
   /** The tab that was open last, for each workspace. */
   private readonly lastTabs = new Map<string, string>();
   private readonly keys = h("div", { class: "keys" });
-  private readonly picks = h("span", { class: "picks" });
-  private readonly sideways: HTMLElement[] = [];
+  private readonly agentMore = h("button", { type: "button", class: "agent-more", "aria-haspopup": "true" }, icon("more", 3.4));
+  /** The answers to choose from, while the program waits for one. */
+  private readonly picks = h("div", { class: "picks", hidden: true });
+  private picksSince = 0;
   private readonly note = h("div", { class: "note", role: "status" });
   private readonly box = h("textarea", { rows: "1", "aria-label": "Message", autocapitalize: "sentences" });
   private readonly sendButton = h("button", { class: "send", type: "submit", "aria-label": "Send" }, icon("send", 2.4));
@@ -107,7 +118,7 @@ export class PhoneApp {
   private readonly names: FileNames;
   /** The file that the user wants to see, and is not here yet. */
   private wanted: { id: string; file: SharedFile | null } | null = null;
-  /** What the menu lists below the tabs. */
+  /** What the menu lists beside the tabs. */
   private files: { id: string; workspaceId: string; list: ListedFile[] } | null = null;
   private readonly plus = h("button", { class: "plus" }, icon("plus", 2.6), "New tab");
   private readonly newTab: NewTab;
@@ -134,7 +145,7 @@ export class PhoneApp {
       "section",
       { class: "tab" },
       h("header", { class: "head" }, h("button", { class: "back", "aria-label": "Back" }, icon("back"), this.others), this.title, this.more),
-      h("div", { class: "middle" }, this.stage, this.keys, this.view.element),
+      h("div", { class: "middle" }, this.stage, this.picks, this.keys, this.view.element),
       this.form,
       this.shade,
       this.menu,
@@ -317,8 +328,9 @@ export class PhoneApp {
     this.root.addEventListener("click", (ev) => this.clicked(ev.target as Element));
     this.down.addEventListener("click", () => this.screen.jump("bottom"));
     this.plus.addEventListener("click", () => this.askForTab());
-    this.title.addEventListener("click", () => this.openMenu("tabs"));
+    this.title.addEventListener("click", () => this.openMenu(this.lists ? null : this.view.isOpen && this.hasFiles ? "files" : "tabs"));
     this.more.addEventListener("click", () => this.openMenu("more"));
+    this.agentMore.addEventListener("click", () => this.openMenu("agent"));
     this.shade.addEventListener("click", () => this.openMenu(null));
     this.view.said.addEventListener("click", () => this.openId && this.goTo(this.openId));
     this.form.addEventListener("submit", (ev) => {
@@ -337,7 +349,7 @@ export class PhoneApp {
       this.drawForm();
     });
     // Keeps the phone's keyboard open.
-    for (const row of [this.keys, this.sendButton, this.down]) {
+    for (const row of [this.keys, this.picks, this.sendButton, this.down]) {
       row.addEventListener("mousedown", (ev) => ev.preventDefault());
     }
     const settle = () => this.settle();
@@ -395,7 +407,8 @@ export class PhoneApp {
   private askForFile(name: string, beside: string | null = null): void {
     const id = newId();
     const from = beside === null ? { tab_id: this.openId } : { beside };
-    if (this.openOn?.link.send({ type: "file", id, names: [name], ...from })) this.wanted = { id, file: null };
+    const opened_in = this.place()?.ws.id;
+    if (this.openOn?.link.send({ type: "file", id, names: [name], opened_in, ...from })) this.wanted = { id, file: null };
   }
 
   /** `instead` of the file that is open. "Back" would lead to that one otherwise. */
@@ -485,7 +498,9 @@ export class PhoneApp {
     const file = this.wanted?.file ?? null;
     this.wanted = null;
     if (path === null) this.view.close();
-    else if (path !== this.view.path) this.view.open(this.openOn, path, file?.path === path ? file : null);
+    else if (path !== this.view.path) {
+      this.view.open(this.openOn, path, file?.path === path ? file : null, this.place()?.ws.id ?? null);
+    }
     // It has to be readable in front of both.
     (this.view.isOpen ? this.view.body : this.stage).append(this.note);
   }
@@ -595,7 +610,7 @@ export class PhoneApp {
     }
     if (this.menuShows === "rename") return;
     const before = this.screen.fits();
-    this.screen.layOut(document.activeElement === this.box);
+    this.screen.layOut(document.activeElement === this.box, this.picks.offsetHeight);
     const after = this.screen.fits();
     if (!this.holds || !after || (before?.cols === after.cols && before.rows === after.rows)) return;
     // The keyboard slides, and every step in between would redraw the program.
@@ -608,26 +623,23 @@ export class PhoneApp {
   // ---- Typing -------------------------------------------------------------
 
   private buildKeys(): void {
-    const keys: [string, () => string][] = [
-      ["Esc", () => "\x1b"],
-      ["↑", () => this.screen.arrow("A")],
-      ["↓", () => this.screen.arrow("B")],
-      ["Enter", () => "\r"],
-      ["Tab", () => "\t"],
-      ["⇧Tab", () => "\x1b[Z"],
-      [LEFT, () => this.screen.arrow("D")],
-      [RIGHT, () => this.screen.arrow("C")],
-      ["/", () => "/"],
-      ["⌫", () => "\x7f"],
-      ["Ctrl+C", () => "\x03"],
-    ];
-    this.keys.append(this.picks);
-    for (const [label, data] of keys) {
-      const button = h("button", { type: "button" }, label);
-      button.addEventListener("click", () => this.press(data()));
-      this.keys.append(button);
-      if (label === LEFT || label === RIGHT) this.sideways.push(button);
-    }
+    this.keys.append(...KEY_ROW.map((name) => this.key(name)), this.agentMore);
+  }
+
+  private key(name: string): HTMLElement {
+    // Not every phone has good letters for these.
+    const arrow = ARROWS[name];
+    const button = h("button", { type: "button", "aria-label": arrow ?? false }, arrow ? icon(arrow) : name);
+    button.addEventListener("click", () => {
+      if (this.menuShows && !REPEATED.includes(name)) this.openMenu(null);
+      this.pressKey(name);
+    });
+    return button;
+  }
+
+  private pressKey(name: string): void {
+    const code = KEYS[name]!;
+    this.press("ABCD".includes(code) ? this.screen.arrow(code as "A" | "B" | "C" | "D") : code);
   }
 
   private press(data: string): void {
@@ -635,6 +647,17 @@ export class PhoneApp {
     navigator.vibrate?.(8);
     this.notes.delete(this.openId);
     if (this.openOn?.outbox.submit(this.openId, data, true)) this.hold();
+  }
+
+  /** Sends a message that the user has not typed. */
+  private tell(text: string): void {
+    if (!this.openId) return;
+    this.notes.delete(this.openId);
+    if (this.openOn?.outbox.submit(this.openId, text)) {
+      this.hold();
+      this.screen.jump("bottom");
+    }
+    this.drawForm();
   }
 
   private submit(): void {
@@ -686,12 +709,10 @@ export class PhoneApp {
     if (gate) this.drawGate(gate);
     else if (this.openId) this.drawTab();
     else this.drawHome();
-    const needs = this.count("needs");
+    const { needs } = countMarks(this.places().map(({ tab }) => tab));
     document.title = needs > 0 ? `(${needs}) tabmux` : "tabmux";
-  }
-
-  private count(mark: Mark, except: string | null = null): number {
-    return this.places().filter(({ tab }) => tab.id !== except && markOf(tab) === mark).length;
+    const colour = this.tabView.hidden ? HOME_COLOUR : BAR_COLOUR;
+    document.querySelector("meta[name=theme-color]")?.setAttribute("content", colour);
   }
 
   private drawBanner(gate: Laptop | null): void {
@@ -759,7 +780,7 @@ export class PhoneApp {
       "div",
       { class: "top" },
       "tabmux",
-      !several && own.name && h("small", {}, h("i", { class: own.isOpen ? "dot up" : "dot" }), own.name),
+      !several && own.name && h("small", {}, icon("laptop", 1.8), own.name),
     );
     const laptops = (only ? [only] : this.laptops.shown).filter((l) => l.workspaces);
     const chips = this.laptops.shown.length > 1 && this.chips(only);
@@ -768,17 +789,15 @@ export class PhoneApp {
       return;
     }
     const places = this.places(laptops);
-    const needs = places.filter((p) => markOf(p.tab) === "needs");
-    const done = places.filter((p) => markOf(p.tab) === "done");
+    const waiting = MARKS.flatMap((mark) => places.filter(({ tab }) => stateOf(tab) === mark));
     const closed = this.closedWorkspaces();
     this.home.replaceChildren(
       top,
       chips || "",
-      h("h2", {}, needs.length > 0 ? "Needs you" : "Nothing needs you right now"),
-      ...needs.map((p) => this.item(p, "ask")),
-      ...(done.length > 0 ? [h("h2", {}, "Finished"), ...done.map((p) => this.item(p, "row"))] : []),
+      h("h2", {}, waiting.length > 0 ? "Waiting for you" : "Nothing waits for you"),
+      ...waiting.map((place) => this.waitingRow(place)),
       ...laptops.flatMap((laptop) => [
-        h("h2", {}, several ? `Workspaces on ${laptop.name}` : "Workspaces"),
+        several ? h("h2", {}, icon("laptop", 1.8), laptop.name) : h("h2", {}, "Workspaces"),
         ...laptop.workspaces!.map((ws) => this.workspace(laptop, ws, !closed.includes(ws.id))),
       ]),
     );
@@ -805,7 +824,6 @@ export class PhoneApp {
       const chip = h(
         "button",
         { class: "chip only", "data-laptop": laptop.id, "aria-pressed": String(laptop === only) },
-        h("i", { class: laptop.isOpen ? "dot up" : "dot" }),
         h("span", {}, laptop.name + about),
       );
       chip.disabled = !laptop.workspaces;
@@ -814,25 +832,20 @@ export class PhoneApp {
     return h("div", { class: "chips" }, all, ...rest);
   }
 
-  private item({ laptop, ws, tab }: Place, kind: "ask" | "row"): HTMLElement {
-    const attention = tab.attention!;
+  private waitingRow({ laptop, ws, tab }: Place): HTMLElement {
+    const where = [ws.name, this.hasSeveral && laptop.name, ageText(tab.attention!.since_ms, Date.now())];
     return h(
       "button",
-      { class: laptop.isOpen ? kind : `${kind} stale`, "data-tab": tab.id },
+      { class: laptop.isOpen ? "row ask" : "row ask stale", "data-tab": tab.id },
+      this.logo(tab),
       h(
         "span",
-        { class: "r" },
-        this.logo(tab),
+        { class: "about" },
         h("b", {}, tab.name),
-        h("time", {}, ageText(attention.since_ms, Date.now())),
-        h("span", { class: "where" }, this.hasSeveral ? `${laptop.name} · ${ws.name}` : ws.name),
-        h(
-          "span",
-          { class: "why" },
-          h("em", { class: markOf(tab)! }, words({ attention: { reason: attention.reason } })),
-          attention.message && ` · ${attention.message}`,
-        ),
+        h("small", {}, where.filter(Boolean).join(" · ")),
+        h("small", { class: `why says-${stateOf(tab)}` }, detail(tab)),
       ),
+      sign(stateOf(tab)),
     );
   }
 
@@ -840,38 +853,27 @@ export class PhoneApp {
     const head = h(
       "button",
       { class: open ? "ws open" : "ws", "data-ws": ws.id, "aria-expanded": String(open) },
-      icon("chevron", 3),
       h("b", {}, ws.name),
-      h("span", {}, open ? "" : ws.tabs.length === 1 ? "1 tab" : `${ws.tabs.length} tabs`),
-      ...this.numbers(ws),
+      !open && h("small", {}, ws.tabs.length === 1 ? "1 tab" : `${ws.tabs.length} tabs`),
+      !open && numbers(ws.tabs),
+      icon("chevron", 2.4),
     );
     return h("div", { class: laptop.isOpen ? "group" : "group stale" }, head, open && this.tabs(ws));
   }
 
   private tabs(ws: PhoneWorkspace): HTMLElement {
-    const rows = ws.tabs.map((tab) =>
-      h(
+    const rows = ws.tabs.map((tab) => {
+      const says = tab.ended ? "Ended" : detail(tab);
+      return h(
         "button",
         { class: "row", "data-tab": tab.id, "aria-current": tab.id === this.openId && !this.view.isOpen && "true" },
-        h("span", { class: "r" }, this.logo(tab), h("b", {}, tab.name), this.state(tab)),
-      ),
-    );
+        this.logo(tab),
+        h("span", { class: "about" }, h("b", {}, tab.name), says && h("small", { class: `says-${stateOf(tab)}` }, says)),
+        sign(stateOf(tab)),
+      );
+    });
     const empty = rows.length === 0 && h("p", { class: "empty" }, "No terminals here");
     return h("div", { class: "tabs" }, ...rows, empty);
-  }
-
-  private numbers(ws: PhoneWorkspace): (HTMLElement | false)[] {
-    return (["needs", "done"] as const).map((mark) => {
-      const n = ws.tabs.filter((t) => markOf(t) === mark).length;
-      return n > 0 && h("i", { class: `n ${mark}` }, String(n));
-    });
-  }
-
-  private state(tab: PhoneTab): HTMLElement | null {
-    if (tab.ended) return h("span", { class: "state" }, "ended");
-    if (tab.working) return h("span", { class: "state" }, h("i", { class: "busy" }), "working");
-    const mark = markOf(tab);
-    return mark && h("i", { class: `mark ${mark}`, "aria-label": words(tab) });
   }
 
   private logo(tab: PhoneTab): Node {
@@ -893,19 +895,18 @@ export class PhoneApp {
 
   private drawTab(): void {
     const place = this.place();
-    const others = this.count("needs", this.openId);
-    this.others.textContent = others > 0 ? String(others) : "";
-    this.others.hidden = others === 0;
+    const others = countMarks(this.places().filter(({ tab }) => tab.id !== this.openId).map(({ tab }) => tab));
+    this.others.textContent = String(others.needs);
+    this.others.hidden = others.needs === 0;
     // While the list is still on its way, nothing is known about the tab.
     const gone = !place && (this.openOn === null || this.openOn.workspaces !== null);
     const isForgotten = this.openOn?.status.state === "found";
     if (place) {
       const { tab, ws } = place;
       this.lastTabs.set(ws.id, tab.id);
-      // Claude Code moves the chat to the background with the left one, which is too
-      // easily pressed. That is in the menu instead.
-      for (const key of this.sideways) key.hidden = tab.agent === "claude";
+      if (this.files?.workspaceId !== ws.id) this.askForFiles();
       const agent = tab.agent ? AGENTS[tab.agent]?.name : undefined;
+      this.agentMore.setAttribute("aria-label", agent ? `More for ${agent}` : "More keys");
       this.box.placeholder = agent ? `Message ${agent}` : "Type a command";
       this.box.enterKeyHint = agent ? "enter" : "send";
     }
@@ -921,18 +922,19 @@ export class PhoneApp {
       this.over.dataset.shows = over;
       this.over.replaceChildren(over === "loading" ? h("i", { class: "busy" }) : over && h("p", {}, over));
     }
-    this.title.disabled = this.more.disabled = !place;
+    this.title.disabled = this.more.disabled = this.agentMore.disabled = !place;
     this.drawStage();
     this.drawForm();
     this.drawMenu();
   }
 
   private drawTitle({ laptop, tab, ws }: Place): void {
-    const key = JSON.stringify([tab.name, tab.agent, tab.working, tab.ended, tab.attention, ws.name, laptop.name]);
+    const key = JSON.stringify([tab.name, tab.agent, stateOf(tab), ws.name, laptop.name]);
     if (this.title.dataset.shows === key) return;
     this.title.dataset.shows = key;
-    const name = h("span", { class: "names" }, h("b", {}, tab.name), h("span", {}, [laptop.name, ws.name].filter(Boolean).join(" · ")));
-    this.title.replaceChildren(this.logo(tab), name, this.state(tab) ?? "", icon("chevron", 3));
+    const where = [ws.name, laptop.name].filter(Boolean).join(" · ");
+    const name = h("span", { class: "about" }, h("b", {}, tab.name), h("small", {}, where));
+    this.title.replaceChildren(this.logo(tab), name, sign(stateOf(tab)) ?? "", icon("chevron", 2.4));
   }
 
   /** The bar above a file, and what its agent says below it. */
@@ -942,26 +944,24 @@ export class PhoneApp {
     if (this.title.dataset.shows !== title) {
       this.title.dataset.shows = title;
       const about = isUpdated
-        ? h("span", { class: "new-now", role: "status" }, "Updated")
-        : h("span", {}, [file?.folder, this.openOn?.name].filter(Boolean).join(" · "));
+        ? h("small", { class: "new-now", role: "status" }, "Updated")
+        : h("small", {}, [file?.folder, this.openOn?.name].filter(Boolean).join(" · "));
       const name = path!.split("/").pop()!;
-      this.title.replaceChildren(fileIcon(name), h("span", { class: "names" }, h("b", {}, name), about), icon("chevron", 3));
+      this.title.replaceChildren(fileIcon(name), h("span", { class: "about" }, h("b", {}, name), about), icon("chevron", 2.4));
     }
     const { said } = this.view;
     const tab = place?.tab;
-    const mark = tab ? markOf(tab) : null;
-    const isAsking = mark === "needs";
+    const isAsking = tab !== undefined && stateOf(tab) === "needs";
     const key = JSON.stringify([tab?.agent, tab?.working, isAsking && tab?.attention, tab?.said]);
     if (said.dataset.shows === key) return;
     said.dataset.shows = key;
     const agent = (tab?.agent && AGENTS[tab.agent]?.name) || "The agent";
     said.disabled = true;
-    if (tab && isAsking) {
-      const { reason, message } = tab.attention!;
+    if (isAsking) {
       said.disabled = false;
-      said.replaceChildren(this.logo(tab), h("span", {}, h("em", { class: "needs" }, words({ attention: { reason } })), message && ` · ${message}`));
+      said.replaceChildren(this.logo(tab), h("span", { class: "says-needs" }, detail(tab)));
     } else if (tab?.working) {
-      said.replaceChildren(h("i", { class: "busy" }), h("span", {}, `${agent} is working…`));
+      said.replaceChildren(sign("work")!, h("span", {}, `${agent} is working…`));
     } else if (tab?.said) {
       said.disabled = false;
       said.replaceChildren(this.logo(tab), h("span", {}, tab.said));
@@ -973,10 +973,22 @@ export class PhoneApp {
     this.menuSince = performance.now();
     this.pressed = false;
     if (this.menuShows) this.box.blur();
-    if (this.menuShows === "tabs") this.askForFiles();
+    if (this.lists) this.askForFiles();
     this.drawMenu();
-    this.menu.scrollTop = 0;
+    // The own workspace comes first, and the tab in it that is open has to be there too.
+    const here = this.menu.querySelector<HTMLElement>("[data-here]");
+    const sides = this.menu.querySelector<HTMLElement>(".sides");
+    this.menu.scrollTop = here ? here.offsetTop - (sides?.offsetHeight ?? 0) - 6 : 0;
     this.menu.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+  }
+
+  /** The menu shows what else can be opened. */
+  private get lists(): boolean {
+    return this.menuShows === "tabs" || this.menuShows === "files";
+  }
+
+  private get hasFiles(): boolean {
+    return (this.files?.list.length ?? 0) > 0;
   }
 
   private askForFiles(): void {
@@ -994,8 +1006,10 @@ export class PhoneApp {
     const place = this.place();
     if (!place) this.menuShows = null;
     this.menu.hidden = this.shade.hidden = this.menuShows === null;
-    this.title.setAttribute("aria-expanded", String(this.menuShows === "tabs"));
-    this.more.setAttribute("aria-expanded", String(this.menuShows !== null && this.menuShows !== "tabs"));
+    this.title.setAttribute("aria-expanded", String(this.lists));
+    this.agentMore.setAttribute("aria-expanded", String(this.menuShows === "agent"));
+    this.more.setAttribute("aria-expanded", String(this.menuShows !== null && this.menuShows !== "agent" && !this.lists));
+    this.menu.classList.toggle("up", this.menuShows === "agent");
     if (!place || !this.menuShows) {
       delete this.menu.dataset.shows;
       return;
@@ -1013,11 +1027,26 @@ export class PhoneApp {
     this.menu.dataset.shows = key;
     const { scrollTop } = this.menu;
     this.menu.replaceChildren(
-      ...(this.menuShows === "tabs" ? this.allTabs()
-        : this.menuShows === "more" ? this.rareActions(place)
-          : [this.closeQuestion(place)]),
+      ...(this.menuShows === "more" ? this.tabActions(place)
+        : this.menuShows === "agent" ? this.agentMenu(place)
+          : this.menuShows === "close" ? [this.closeQuestion(place)]
+            : [this.sides(), ...(this.menuShows === "files" ? this.listed() : this.allTabs())]),
     );
     this.menu.scrollTop = scrollTop;
+  }
+
+  /** Files get a side of their own, because they would push the workspaces away. */
+  private sides(): Node | string {
+    if (!this.hasFiles) return "";
+    const side = (kind: "tabs" | "files", ...content: (Node | string)[]) => {
+      const button = h("button", { "aria-pressed": String(this.menuShows === kind) }, ...content);
+      button.addEventListener("click", () => {
+        if (this.menuShows !== kind) this.openMenu(kind);
+      });
+      return button;
+    };
+    const count = h("small", {}, String(this.files!.list.length));
+    return h("div", { class: "sides" }, side("tabs", "Tabs"), side("files", "Files", count));
   }
 
   private allTabs(): HTMLElement[] {
@@ -1025,70 +1054,85 @@ export class PhoneApp {
     const laptops = this.laptops.all.filter((l) => l.isOpen || l === this.openOn);
     const workspaces = laptops.flatMap((laptop) =>
       (laptop.workspaces ?? []).filter((ws) => ws.tabs.length > 0).map((ws) => ({ laptop, ws })));
+    const here = this.place()?.ws.id;
     const add = h("button", { class: "add" }, icon("plus", 2.4), "New tab");
     add.addEventListener("click", () => this.askForTab());
     return [
       ...workspaces.flatMap(({ laptop, ws }) => [
-        h("h2", {}, ws.name, several && h("small", {}, ` · ${laptop.name}`)),
+        h("h2", { "data-here": ws.id === here }, ws.name, several && h("small", {}, laptop.name)),
         this.tabs(ws),
-        ...(ws.id === this.files?.workspaceId ? this.listed(this.files.list) : []),
       ]),
       add,
     ];
   }
 
-  private listed(files: ListedFile[]): HTMLElement[] {
-    if (files.length === 0) return [];
-    const rows = files.map((file) => h(
+  private listed(): HTMLElement[] {
+    const row = (file: ListedFile) => h(
       "button",
       { class: "row", "data-file": file.path, "aria-current": file.path === this.view.path && "true" },
-      h(
-        "span",
-        { class: "r" },
-        fileIcon(file.name),
-        h("b", {}, file.name),
-        h("time", {}, ageText(file.modified_ms, Date.now())),
-        h("span", { class: "where" }, file.folder),
-      ),
-    ));
-    return [h("h2", {}, "Files ", h("small", {}, "newest first")), h("div", { class: "tabs" }, ...rows)];
+      fileIcon(file.name),
+      h("span", { class: "about" }, h("b", {}, file.name), h("small", {}, file.folder)),
+      h("time", {}, ageText(file.modified_ms, Date.now())),
+    );
+    return fileGroups(this.files?.list ?? []).flatMap(([title, files]) =>
+      [h("h2", {}, title), h("div", { class: "tabs" }, ...files.map(row))]);
   }
 
-  private rareActions({ laptop, tab, ws }: Place): HTMLElement[] {
-    const action = (name: string, about: string, run: () => void) => {
-      const button = h("button", { class: "action" }, h("b", {}, name), about && h("span", {}, about));
-      button.addEventListener("click", () => {
-        this.openMenu(null);
-        run();
-      });
-      return button;
-    };
+  private action(picture: Node | null, name: string, about: string, run: () => void): HTMLButtonElement {
+    const words = h("span", { class: "about" }, h("b", {}, name), about && h("small", {}, about));
+    const button = h("button", { class: "row action" }, picture, words);
+    button.addEventListener("click", () => {
+      this.openMenu(null);
+      run();
+    });
+    return button;
+  }
+
+  /** What concerns the tab itself, or the file in front of it. */
+  private tabActions({ laptop, tab, ws }: Place): HTMLElement[] {
     if (this.view.isOpen) {
-      const terminal = action("Go to the terminal", tab.name, () => this.goTo(tab.id));
-      if (!this.view.file || this.view.file.kind === "image") return [terminal];
+      const title = h("h2", {}, "This file");
+      const chat = this.action(this.logo(tab), tab.agent ? "Go to the chat" : "Go to the terminal", tab.name, () => this.goTo(tab.id));
+      if (!this.view.file || this.view.file.kind === "image") return [title, chat];
       const [name, about] = this.view.isSource ? ["Show the page", "As a browser shows it"] : ["Show the source", "The text of the file"];
-      return [action(name!, about!, () => this.view.toggleSource()), terminal];
+      return [title, this.action(icon("file", 1.8), name!, about!, () => this.view.toggleSource()), chat];
     }
-    const actions = [action("Jump to the top", "", () => this.screen.jump("top"))];
+    const actions = [h("h2", {}, "This tab"), this.action(icon("up", 1.8), "Jump to the top", "", () => this.screen.jump("top"))];
     // Versions that show files know this too.
     if (laptop.showsFiles) {
-      actions.push(action("Rename tab", tab.name, () => this.rename("tab")));
-      actions.push(action("Rename workspace", ws.name, () => this.rename("workspace")));
+      actions.push(this.action(icon("pencil", 1.8), "Rename tab", tab.name, () => this.rename("tab")));
+      actions.push(this.action(icon("folder", 1.8), "Rename workspace", ws.name, () => this.rename("workspace")));
     }
-    if (tab.agent === "claude") {
-      const about = "Shows Claude’s list of chats. This one keeps running, and Enter opens it again.";
-      actions.push(action("Move to the background", about, () => this.press(this.screen.arrow("D"))));
-    }
-    const close = action("Close tab", "", () => this.openMenu("close"));
+    const close = this.action(icon("close", 1.8), "Close tab", "", () => this.openMenu("close"));
     close.classList.add("stop");
     return [...actions, close];
+  }
+
+  /** How to work with the agent in the tab, and the keys that have no room in the row. */
+  private agentMenu({ tab }: Place): HTMLElement[] {
+    const isAsking = stateOf(tab) === "needs";
+    const actions = agentActions(tab.agent).map(({ name, about, does, isKey }) => {
+      const button = this.action(null, name, about, () => (isKey ? this.pressKey(does) : this.tell(does)));
+      // What is typed now would answer the question.
+      button.disabled = isAsking;
+      return button;
+    });
+    const keys = h("div", { class: "keys" }, ...moreKeys(tab.agent, isAsking).map((name) => this.key(name)));
+    if (actions.length === 0) return [h("h2", {}, "More keys"), keys];
+    return [
+      h("h1", {}, AGENTS[tab.agent!]!.name),
+      h("p", {}, isAsking ? "Answer its question first, then these work again" : "How you work with it"),
+      ...actions,
+      h("h2", {}, "More keys"),
+      keys,
+    ];
   }
 
   private closeQuestion({ laptop, ws, tab }: Place): HTMLElement {
     const agent = tab.agent ? AGENTS[tab.agent]?.name : undefined;
     let about = agent ? `${agent} stops.` : "Whatever runs in it stops.";
     if (tab.ended) about = "Its program has ended already.";
-    else if (tab.working) about = `${agent ?? "Its program"} is still working and would stop.`;
+    else about = closeQuestion([{ ...tab, agentName: agent ?? "Its program" }]) ?? about;
     if (tab.closes_workspace) about += ` The workspace “${ws.name}” closes too, because this is its only tab.`;
     if (!laptop.isOpen) about = "That needs a connection to the laptop. It comes back by itself.";
     const keep = h("button", { class: "keep" }, "Keep it");
@@ -1107,20 +1151,25 @@ export class PhoneApp {
     this.drawPicks();
   }
 
-  /** The numbers to choose from, while the program waits for an answer. */
   private drawPicks(): void {
     const tab = this.place()?.tab;
-    const numbers = tab && markOf(tab) === "needs" ? choices(this.screen.lines()) : [];
-    if (this.picks.dataset.shows === numbers.join()) return;
-    this.picks.dataset.shows = numbers.join();
+    const isAsking = tab !== undefined && stateOf(tab) === "needs";
+    const answers: Choice[] = isAsking ? choices(this.screen.lines(), this.screen.cols) : [];
+    const key = JSON.stringify(answers);
+    if ((this.picks.dataset.shows ?? "[]") === key) return;
+    this.picks.dataset.shows = key;
+    this.picksSince = performance.now();
+    this.picks.hidden = answers.length === 0;
     this.picks.replaceChildren(
-      ...numbers.map((n) => {
-        const button = h("button", { type: "button", class: "hit" }, String(n));
-        button.addEventListener("click", () => this.press(String(n)));
+      ...answers.map(({ number, text }) => {
+        const button = h("button", { type: "button", class: "hit" }, h("b", {}, String(number)), h("span", {}, text));
+        button.addEventListener("click", () => {
+          if (performance.now() - this.picksSince > READING_MS) this.press(String(number));
+        });
         return button;
       }),
     );
-    if (numbers.length > 0) this.keys.scrollLeft = 0;
+    this.picks.scrollTop = this.picks.scrollLeft = 0;
   }
 
   private drawForm(): void {

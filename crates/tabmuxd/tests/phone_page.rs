@@ -413,6 +413,8 @@ async fn the_page_is_off_until_it_is_switched_on() {
         page.starts_with("HTTP/1.1 200") && page.contains("Content-Security-Policy"),
         "{page}"
     );
+    // Its letters come from the laptop too, and nothing else may load any.
+    assert!(page.contains("font-src 'self';"), "{page}");
 
     let mut open = laptop.page().await;
     laptop.ask(json!({"set_phone": {"enabled": false}}));

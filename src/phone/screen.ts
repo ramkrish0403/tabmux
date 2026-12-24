@@ -5,6 +5,7 @@ import { BottomKeeper, jumpKeys, type JumpTarget } from "../terminalScroll";
 import { findNames } from "../paths";
 import { THEME } from "../terminalTheme";
 import { isSideways } from "./swipe";
+import { lift, usedRows } from "./lift";
 import { Follower } from "./movement";
 
 export interface Size {
@@ -59,6 +60,9 @@ export class Screen {
   /** The room for the terminal while the keyboard is closed. */
   private fullHeight = 0;
   private fullWidth = 0;
+  private below = 0;
+  /** How high the part for the terminal is now. */
+  private room = 0;
   private turning = false;
   /** What the program gets to hear about the turns of the wheel. */
   private turned = "";
@@ -163,6 +167,10 @@ export class Screen {
     return (this.shown?.term.modes.applicationCursorKeysMode ? "\x1bO" : "\x1b[") + letter;
   }
 
+  public get cols(): number {
+    return this.shown?.term.cols ?? 0;
+  }
+
   /** The text on the screen, without the history. */
   public lines(): string[] {
     if (!this.shown) return [];
@@ -175,22 +183,41 @@ export class Screen {
   }
 
   /** The phone was turned, or its keyboard opened. Programs keep their size while the
-   * user types, and the end of the screen stays visible. */
-  public layOut(typing = false): void {
+   * user types, and the end of the screen stays visible. The same goes for what opens
+   * `below` it for a while. */
+  public layOut(typing = false, below = this.below): void {
+    this.below = below;
     const { clientWidth: width, clientHeight: height } = this.host;
     if (width === 0) return;
     if (!typing || width !== this.fullWidth) {
       this.fullWidth = width;
-      this.fullHeight = height;
+      this.fullHeight = height + below;
     }
     const cell = this.cell();
     if (!this.shown || !cell) return;
-    const { term, box } = this.shown;
-    const scale = Math.min(1, width / (term.cols * cell.width));
-    const drawn = term.rows * cell.height * scale;
-    box.style.width = `${term.cols * cell.width}px`;
-    box.style.transform = `translateY(${this.isSmall ? Math.min(0, height - drawn) : height - drawn}px) scale(${scale})`;
+    this.room = height;
+    this.shown.box.style.width = `${this.shown.term.cols * cell.width}px`;
+    this.place();
     this.hooks.onChanged();
+  }
+
+  /** Moves the terminal to where the end of its text is visible. */
+  private place(): void {
+    const cell = this.cell();
+    if (!this.shown || !cell || this.fullWidth === 0) return;
+    const { term, box } = this.shown;
+    const { active } = term.buffer;
+    const scale = Math.min(1, this.fullWidth / (term.cols * cell.width));
+    const row = cell.height * scale;
+    const drawn = term.rows * row;
+    const isScrolled = active.viewportY < active.baseY;
+    // Whoever scrolls up has to get to the first line too.
+    const used = isScrolled
+      ? Math.min(drawn, this.room + active.viewportY * row)
+      : usedRows(this.lines(), active.cursorY) * row;
+    const top = lift({ drawn, used, room: this.room });
+    const transform = `translateY(${this.isSmall ? Math.min(0, top) : top}px) scale(${scale})`;
+    if (box.style.transform !== transform) box.style.transform = transform;
   }
 
   private cell(): { width: number; height: number } | null {
@@ -228,6 +255,7 @@ export class Screen {
     const keeper = new BottomKeeper(term);
     const scrolled = () => {
       keeper.scrolled(performance.now());
+      if (this.shown?.term === term) this.place();
       this.hooks.onChanged();
     };
     box.querySelector(".xterm-viewport")?.addEventListener("scroll", scrolled);
@@ -243,7 +271,9 @@ export class Screen {
     term.onWriteParsed(() => {
       keeper.keep();
       if (this.shown === shown) follower.drawn();
-      if (this.shown?.term === term) this.hooks.onChanged();
+      if (this.shown?.term !== term) return;
+      this.place();
+      this.hooks.onChanged();
     });
     return shown;
   }

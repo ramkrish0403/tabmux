@@ -3,7 +3,7 @@
   "short_name": "tabmux",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#101117",
-  "theme_color": "#101117",
+  "background_color": "#0f1015",
+  "theme_color": "#0f1015",
   "icons": [{ "src": "/app-icon.png", "sizes": "256x256", "type": "image/png" }]
 }
