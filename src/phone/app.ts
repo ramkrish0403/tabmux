@@ -10,6 +10,7 @@ import type { FromLaptop, ListedFile, PhoneTab, PhoneWorkspace, SharedFile } fro
 import { FileNames } from "./names";
 import { NewTab } from "./newTab";
 import { newId } from "./outbox";
+import { PageUpdate } from "./pageUpdate";
 import { Rename } from "./rename";
 import { Screen } from "./screen";
 import { swipedTo } from "./swipe";
@@ -111,6 +112,14 @@ export class PhoneApp {
   private files: { id: string; workspaceId: string; list: ListedFile[] } | null = null;
   private readonly plus = h("button", { class: "plus" }, icon("plus", 2.6), "New tab");
   private readonly newTab: NewTab;
+  private readonly update = new PageUpdate({
+    loaded: [...document.querySelectorAll("script[src], link[rel=stylesheet]")]
+      .map((e) => e.getAttribute("src") ?? e.getAttribute("href")!),
+    fetchPage: () => fetch("/", { cache: "no-store" }).then((answer) => (answer.ok ? answer.text() : ""), () => null),
+    isBusy: () => this.isBusy,
+    reload: () => location.reload(),
+    storage: sessionStorage,
+  });
   /** The tab that opens as soon as the sheet or the files in front of it are gone. */
   private nextId: string | null = null;
 
@@ -145,6 +154,7 @@ export class PhoneApp {
         if (laptop === this.openOn && this.openId) this.ask();
         this.view.connected(laptop);
         if (laptop === this.joining) history.back();
+        if (laptop === this.laptops.own) void this.update.look();
       },
       onMessage: (laptop, message) => this.receive(laptop, message),
       onOutput: (laptop, bytes) => {
@@ -186,7 +196,20 @@ export class PhoneApp {
       this.draw();
       // Agents name files before they write them.
       if (!document.hidden) this.screen.markFiles();
+      void this.update.tick();
     }, 1000);
+  }
+
+  /** The user is in the middle of something that would be gone or closed on a new page.
+   * Drafts are saved, but the keyboard would close. */
+  private get isBusy(): boolean {
+    const field = document.activeElement;
+    const view = window.visualViewport;
+    const hasKeyboard = view !== null && window.innerHeight - view.height * view.scale > 100;
+    const isTyping = (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
+      && (field.value !== "" || hasKeyboard);
+    return document.hidden || !this.laptops.own.isOpen || this.joining !== null || this.pressed || isTyping
+      || this.menuShows !== null || this.newTab.isOpen || this.view.isOpen;
   }
 
   private receive(laptop: Laptop, message: FromLaptop): void {

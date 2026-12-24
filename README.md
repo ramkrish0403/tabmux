@@ -96,7 +96,7 @@ The page shows which agents need you, and all your workspaces. Open a terminal t
 - **Who can open it:** only devices signed in to your own Tailscale account, and only those you allowed. Tailscale encrypts the connection. The phone's browser may still say "not secure", because it cannot know that.
 - On a Mac, the firewall may ask whether `tabmuxd` may accept connections. Allow it.
 
-After updating from a version without the phone page, close the window once and open tabmux again. **Restart** alone keeps the old background program running.
+After updating from a version without the phone page, close the window once and open tabmux again. **Restart** alone keeps the old background program running. The page on your phone changes to the new version by itself, once you are not in the middle of something.
 
 ## On your other laptops
 
