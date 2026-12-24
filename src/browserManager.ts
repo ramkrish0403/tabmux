@@ -12,9 +12,6 @@ const ZOOM_STEPS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 const icon = (size: number, width: number, paths: string) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
-export const globeIcon = (size: number) =>
-  icon(size, size < 12 ? 1.5 : 1.4, '<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.4 2.4 2.4 9.6 0 12M8 2c-2.4 2.4-2.4 9.6 0 12"/>');
-
 const RELOAD = icon(13, 1.5, '<path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.67M13.5 2.5v3h-3"/>');
 const STOP = icon(13, 1.5, '<path d="M4 4l8 8M12 4l-8 8"/>');
 
