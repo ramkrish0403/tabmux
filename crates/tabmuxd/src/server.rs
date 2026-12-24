@@ -10,6 +10,7 @@ use tabmux_protocol::{
     ServerEvent, ServerMessage,
 };
 use tokio::net::{UnixListener, UnixStream};
+use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::{broadcast, mpsc, Mutex, Notify};
 
 pub async fn run_daemon(
@@ -33,6 +34,10 @@ pub async fn run_daemon(
     if let Some(parent) = socket_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
+
+    // The system stops a service this way, and everything when it shuts down.
+    let mut terminated = signal(SignalKind::terminate())?;
+    let mut interrupted = signal(SignalKind::interrupt())?;
 
     let listener = UnixListener::bind(&socket_path)?;
     #[cfg(unix)]
@@ -124,7 +129,13 @@ pub async fn run_daemon(
                     }
                 }
             }
-            _ = shutdown_notify.notified() => {
+            _ = shutdown_notify.notified() => break,
+            _ = terminated.recv() => {
+                manager.lock().await.shutdown_all();
+                break;
+            }
+            _ = interrupted.recv() => {
+                manager.lock().await.shutdown_all();
                 break;
             }
         }

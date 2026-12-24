@@ -2,9 +2,9 @@
 //! program, and clients that talk like the page does.
 mod common;
 
+use common::{ask, connect, PATIENCE};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -14,8 +14,6 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
-
-const PATIENCE: Duration = Duration::from_secs(12);
 
 /// Answers from two files, so that tests can change what it says.
 const TAILSCALE: &str = r#"#!/bin/sh
@@ -348,45 +346,6 @@ impl Page {
 /// The size of a phone.
 fn narrow() -> Value {
     json!({"type": "hold", "cols": 50, "rows": 30})
-}
-
-fn connect(socket: &Path) -> UnixStream {
-    let end = Instant::now() + PATIENCE;
-    loop {
-        if let Ok(stream) = UnixStream::connect(socket) {
-            stream.set_read_timeout(Some(PATIENCE)).unwrap();
-            return stream;
-        }
-        assert!(Instant::now() < end, "tabmuxd did not start");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-/// `request` is a name, or a name with what belongs to it.
-fn ask(window: &mut UnixStream, request: Value) -> Value {
-    let request = match request.as_object().and_then(|r| r.iter().next()) {
-        Some((name, rest)) => {
-            let mut request = rest.clone();
-            request["type"] = json!(name);
-            request
-        }
-        None => json!({"type": request}),
-    };
-    let request = json!({"id": 1, "request": request}).to_string();
-    window
-        .write_all(&(request.len() as u32).to_be_bytes())
-        .unwrap();
-    window.write_all(request.as_bytes()).unwrap();
-    loop {
-        let mut len = [0; 4];
-        window.read_exact(&mut len).unwrap();
-        let mut data = vec![0; u32::from_be_bytes(len) as usize];
-        window.read_exact(&mut data).unwrap();
-        let message: Value = serde_json::from_slice(&data).unwrap();
-        if message["kind"] == "response" {
-            return message["payload"].clone();
-        }
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
