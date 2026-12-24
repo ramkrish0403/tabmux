@@ -507,6 +507,12 @@ fn opens_renames_and_closes_there() {
         "stays selected"
     );
 
+    let agent = linux.ask(json!({"create_tab": {"workspace_id": ws, "agent": "claude"}}));
+    let agent = id(&agent["tab"]);
+    show(&mut linux, &agent, 120);
+    linux.window.sees(&agent, "started");
+    linux.ask(json!({"close_tab": {"tab_id": agent}}));
+
     assert_eq!(
         linux.ask(json!({"rename_tab": {"tab_id": tab, "name": "tests"}}))["type"],
         "ok"

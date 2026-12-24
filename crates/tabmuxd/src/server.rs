@@ -235,6 +235,15 @@ async fn handle_client(
                 });
                 continue;
             }
+            ClientRequest::CreateTab {
+                workspace_id,
+                name,
+                agent: Some(agent),
+                ..
+            } => match phone.open_agent(&workspace_id, name, &agent).await {
+                Ok(tab) => ResponsePayload::TabCreated { workspace_id, tab },
+                Err(message) => ResponsePayload::Error { message },
+            },
             ClientRequest::SetPhone {
                 enabled,
                 keep_awake,
@@ -307,6 +316,7 @@ async fn handle_client(
                         workspace_id,
                         name,
                         cwd,
+                        ..
                     } => match mgr.create_tab(&workspace_id, name, cwd) {
                         Ok(tab) => {
                             let _ = mgr.save_session();

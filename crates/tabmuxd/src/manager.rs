@@ -346,6 +346,7 @@ impl SessionManager {
             supports_browser_tabs: true,
             supports_images: true,
             supports_file_lists: true,
+            supports_agent_tabs: true,
             computer: self.computer.clone(),
             phone: Some(self.phone.clone()),
             laptops: Some(self.laptops.listed()),

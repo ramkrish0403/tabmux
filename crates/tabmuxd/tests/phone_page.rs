@@ -1156,6 +1156,28 @@ async fn lists_the_files_of_a_workspace() {
     assert_eq!(page.hears("files").await["files"], json!([]));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_window_opens_a_tab_with_an_agent() {
+    let mut laptop = Laptop::switched_on();
+    assert_eq!(laptop.state()["supports_agent_tabs"], true);
+    let (mut page, _) = laptop.allowed().await;
+    let ws = laptop.state()["workspaces"][0]["id"].clone();
+    let open =
+        |agent: &str| json!({"create_tab": {"workspace_id": ws, "name": "Codex", "agent": agent}});
+    let opened = laptop.ask(open("claude"));
+    assert_eq!(
+        (&opened["type"], &opened["tab"]["name"]),
+        (&json!("tab_created"), &json!("Codex")),
+        "{opened}"
+    );
+    let tab = opened["tab"]["id"].as_str().unwrap().to_string();
+    assert_eq!(laptop.state()["workspaces"][0]["active_tab_id"], tab);
+    page.open(&tab).await;
+    page.sees("claude in ").await;
+    assert_eq!(laptop.ask(open("rm -rf"))["type"], "error");
+    assert_eq!(laptop.tabs().len(), 2);
+}
+
 #[tokio::test]
 async fn the_files_opened_last_come_first() {
     let mut laptop = Laptop::switched_on();

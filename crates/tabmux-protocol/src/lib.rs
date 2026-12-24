@@ -155,6 +155,8 @@ pub struct StateSnapshot {
     pub supports_images: bool,
     #[serde(default)]
     pub supports_file_lists: bool,
+    #[serde(default)]
+    pub supports_agent_tabs: bool,
     /// What this computer is called.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
@@ -342,6 +344,9 @@ pub enum ClientRequest {
         workspace_id: String,
         name: Option<String>,
         cwd: Option<String>,
+        /// Starts this agent in it. Needs `supports_agent_tabs`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     OpenPreviewTab {
         #[serde(default)]

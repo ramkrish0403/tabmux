@@ -4,8 +4,10 @@ use crate::manager::Place;
 use crate::pty::MESSAGE_VARIABLE;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::label;
+use tabmux_protocol::TabDto;
 use tokio::sync::Semaphore;
 use tokio::time::{sleep, timeout, Instant};
 
@@ -103,11 +105,35 @@ impl Phone {
             manager.open_for_phone(place, new.name, start.message.as_deref())?
         };
         if !start.command.is_empty() {
-            self.until_shell_reads(&tab_id).await;
-            // The tab is there, and shows what became of its shell.
-            let _ = self.type_message(&tab_id, &start.command).await;
+            self.run_first(&tab_id, &start.command).await;
         }
         Ok(tab_id)
+    }
+
+    async fn run_first(&self, tab_id: &str, command: &str) {
+        self.until_shell_reads(tab_id).await;
+        // The tab is there, and shows what became of its shell.
+        let _ = self.type_message(tab_id, command).await;
+    }
+
+    /// Opens a tab with an agent for the window, and selects it.
+    pub(crate) async fn open_agent(
+        self: &Arc<Self>,
+        workspace_id: &str,
+        name: Option<String>,
+        agent: &str,
+    ) -> Result<TabDto, String> {
+        let command = start(Some(agent), "")?.command;
+        let tab = {
+            let mut manager = self.manager.lock().await;
+            let tab = manager.create_tab(workspace_id, name, None)?;
+            let _ = manager.save_session();
+            tab
+        };
+        // The window shows the tab meanwhile.
+        let (phone, tab_id) = (Arc::clone(self), tab.id.clone());
+        tokio::spawn(async move { phone.run_first(&tab_id, &command).await });
+        Ok(tab)
     }
 
     /// What is typed earlier shows up twice.
@@ -204,7 +230,7 @@ fn read_folder(path: &Path) -> Result<Folder, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::sync::{Condvar, Mutex};
 
     #[test]
     fn starts_agents_with_their_first_message() {

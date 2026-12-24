@@ -200,7 +200,8 @@ async fn windows_hear_about_it_without_asking() {
     ask!(ClientRequest::CreateTab {
         workspace_id,
         name: None,
-        cwd: None
+        cwd: None,
+        agent: None,
     });
     let mut wait_for = async |input: &str, ready: &dyn Fn(&StateSnapshot) -> bool| {
         ask!(ClientRequest::WriteInput {

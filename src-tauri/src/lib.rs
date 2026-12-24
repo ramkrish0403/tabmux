@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tabmux_protocol::files::{resolve_preview_path, ResolvedPreview};
 use tabmux_protocol::{
-    ClientRequest, FileDto, FolderDto, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto,
+    ClientRequest, FileDto, FolderDto, ListedFile, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto,
     WorkspaceDto,
 };
 use tauri::{ipc::Channel, AppHandle, Manager, State};
@@ -265,6 +265,7 @@ async fn create_tab(
     workspace_id: String,
     name: Option<String>,
     cwd: Option<String>,
+    agent: Option<String>,
 ) -> Result<TabDto, String> {
     let client = state.client(&app).await?;
     match client
@@ -272,6 +273,7 @@ async fn create_tab(
             workspace_id,
             name,
             cwd,
+            agent,
         })
         .await?
     {
@@ -575,6 +577,21 @@ async fn forget_laptop(
     expect_ok(client.request(request).await?)
 }
 
+/// The files to show in a workspace, those opened last first.
+#[tauri::command]
+async fn list_files(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<ListedFile>, String> {
+    let client = state.client(&app).await?;
+    match client.request(ClientRequest::ListFiles { workspace_id }).await? {
+        ResponsePayload::ListedFiles { files } => Ok(files),
+        ResponsePayload::Error { message } => Err(message),
+        _ => Err("unexpected daemon response".into()),
+    }
+}
+
 #[tauri::command]
 async fn list_folder(
     app: AppHandle,
@@ -822,6 +839,7 @@ pub fn run() {
             stop_connecting,
             forget_laptop,
             list_folder,
+            list_files,
             read_clipboard,
             write_clipboard,
             restart_ui,

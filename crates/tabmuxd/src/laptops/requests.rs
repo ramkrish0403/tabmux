@@ -254,12 +254,16 @@ impl Laptops {
                 (laptop, FromDevice::Restart { id, tab_id })
             }
             ClientRequest::CreateTab {
-                workspace_id, name, ..
+                workspace_id,
+                name,
+                agent,
+                ..
             } => {
                 let (laptop, workspace) = own(&workspace_id)?;
                 let new = NewTab {
                     workspace_id: Some(workspace),
                     name,
+                    agent,
                     ..NewTab::default()
                 };
                 let id = id.clone();
