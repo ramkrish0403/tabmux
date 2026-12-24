@@ -146,10 +146,17 @@ pub fn clean_raw_path(raw: &str) -> String {
 
 /// The path as people write it, if it is text.
 pub fn label(path: &Path) -> Option<String> {
+    label_in(path, dirs::home_dir().as_deref())
+}
+
+fn label_in(path: &Path, home: Option<&Path>) -> Option<String> {
     let text = |path: &Path| path.to_str().map(str::to_string);
-    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok()) {
+    // Files are found by their real path, and the home folder may be behind a link.
+    let below = |home: &Path| path.strip_prefix(home).ok().map(Path::to_path_buf);
+    let rest = home.and_then(|home| below(home).or_else(|| below(&home.canonicalize().ok()?)));
+    match rest {
         Some(rest) if rest.as_os_str().is_empty() => Some("~".into()),
-        Some(rest) => text(rest).map(|rest| format!("~/{rest}")),
+        Some(rest) => text(&rest).map(|rest| format!("~/{rest}")),
         None => text(path),
     }
 }
@@ -512,6 +519,18 @@ mod tests {
             fs::write(root.join(file), file).unwrap();
         }
         (dir, root)
+    }
+
+    #[test]
+    fn shortens_paths_in_a_home_folder_behind_a_link() {
+        let (_dir, root) = folder(&["real/site/index.html"]);
+        let home = root.join("home");
+        std::os::unix::fs::symlink(root.join("real"), &home).unwrap();
+        let short = |path: PathBuf| label_in(&path, Some(&home)).unwrap();
+        assert_eq!(short(home.join("site")), "~/site");
+        assert_eq!(short(root.join("real/site")), "~/site");
+        assert_eq!(short(root.join("real")), "~");
+        assert_eq!(short("/etc/hosts".into()), "/etc/hosts");
     }
 
     /// As if the file had been saved this many seconds later.
