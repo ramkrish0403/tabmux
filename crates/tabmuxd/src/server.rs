@@ -104,6 +104,9 @@ pub async fn run_daemon(
         });
     }
 
+    // Listens all the time. Otherwise it would miss this while somebody connects.
+    let shutdown = shutdown_notify.notified();
+    tokio::pin!(shutdown);
     loop {
         tokio::select! {
             accept_res = listener.accept() => {
@@ -129,7 +132,7 @@ pub async fn run_daemon(
                     }
                 }
             }
-            _ = shutdown_notify.notified() => break,
+            () = &mut shutdown => break,
             _ = terminated.recv() => {
                 manager.lock().await.shutdown_all();
                 break;

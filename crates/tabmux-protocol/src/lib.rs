@@ -272,6 +272,9 @@ pub struct PhoneState {
     pub fix: Option<PhoneFix>,
     pub devices: Vec<PhoneDevice>,
     pub requests: Vec<PhoneRequest>,
+    /// It also runs without a window, so closing the window stops nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stays_on: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

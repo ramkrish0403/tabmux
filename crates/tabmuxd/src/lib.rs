@@ -1,3 +1,4 @@
+pub mod background;
 pub mod config;
 pub mod history;
 pub mod laptops;
@@ -8,5 +9,6 @@ pub mod phone;
 pub mod process;
 pub mod pty;
 pub mod server;
+pub mod service;
 mod session_id;
 pub mod status;

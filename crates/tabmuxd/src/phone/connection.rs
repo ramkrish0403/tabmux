@@ -3,6 +3,7 @@
 use super::messages::{listed, FromDevice, Reader, SharedFile, Workspace};
 use super::tailscale::Peer;
 use super::{Done, Outcome, Phone, Task};
+use crate::background::is_server;
 use crate::manager::Device;
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
@@ -41,6 +42,9 @@ enum ToDevice<'a> {
     Compare {
         code: &'a str,
         laptop: &'a str,
+        /// Somebody has to answer in a terminal there.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        server: bool,
     },
     Refused,
     Allowed {
@@ -51,6 +55,9 @@ enum ToDevice<'a> {
         laptop: &'a str,
         /// It can be asked for files.
         files: bool,
+        /// It has no window.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        server: bool,
     },
     State {
         workspaces: &'a [Workspace],
@@ -305,6 +312,7 @@ async fn recognise(
         .send(ToDevice::Compare {
             code: &code,
             laptop,
+            server: is_server(),
         })
         .await?;
     let deadline = Instant::now() + PATIENCE_WITH_USER;
@@ -425,6 +433,7 @@ impl Visit {
             start_id,
             laptop,
             files: true,
+            server: is_server(),
         };
         self.socket.send(welcome).await?;
         let (mut events, state) = {

@@ -117,6 +117,7 @@ impl Desk {
             fix: self.problem.as_ref().and_then(|p| p.fix.clone()),
             devices: devices.collect(),
             requests: self.waiting.iter().map(|w| w.request.clone()).collect(),
+            stays_on: crate::service::is_on(),
         }
     }
 

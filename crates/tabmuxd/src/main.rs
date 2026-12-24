@@ -2,6 +2,7 @@ use tabmux_protocol::{default_config_dir, default_data_dir, default_socket_path}
 use tracing_subscriber::EnvFilter;
 
 mod hook;
+mod server_command;
 mod setup;
 
 fn main() {
@@ -20,6 +21,16 @@ fn main() {
                 eprintln!("{err}");
                 std::process::exit(1);
             }
+        }
+        Some("server") => {
+            if let Err(err) = server_command::run(&args.collect::<Vec<_>>()) {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+        Some("serve") => {
+            tabmuxd::background::start();
+            run();
         }
         None => run(),
         _ => std::process::exit(2),

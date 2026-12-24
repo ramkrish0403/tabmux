@@ -286,13 +286,13 @@ impl PtySession {
 
         let shell = detect_user_shell();
         let mut cmd = CommandBuilder::new(&shell);
-        #[cfg(target_os = "macos")]
-        {
+        if crate::background::starts_login_shells() {
             cmd.arg("-l");
-            if let Some(cli_dir) = current_bundle_cli_dir() {
-                let path = append_dir_to_path(std::env::var_os("PATH").as_deref(), &cli_dir);
-                cmd.env("PATH", path);
-            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(cli_dir) = current_bundle_cli_dir() {
+            let path = append_dir_to_path(std::env::var_os("PATH").as_deref(), &cli_dir);
+            cmd.env("PATH", path);
         }
         if Path::new(cwd).is_dir() {
             cmd.cwd(cwd);
