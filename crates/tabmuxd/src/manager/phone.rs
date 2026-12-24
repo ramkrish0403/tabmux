@@ -153,6 +153,7 @@ impl SessionManager {
         let ptys = ws.tabs.iter().filter_map(|t| Some((t, t.pty.as_ref()?)));
         Traces {
             open: ws.tabs.iter().filter_map(|t| t.file_path.clone()).collect(),
+            opened: ws.opened_files.clone(),
             terminals: ptys
                 .map(|(tab, pty)| {
                     let (names, text) = pty.mentions();

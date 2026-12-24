@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::ResolvedPreview;
 use tabmux_protocol::{
-    far_id, split_far_id, ClientRequest, FileDto, FolderDto, LaptopStatus, ResponsePayload,
-    TermSize,
+    far_id, split_far_id, ClientRequest, FileDto, FolderDto, LaptopStatus, ListedFile,
+    ResponsePayload, TermSize,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -32,6 +32,7 @@ pub(super) enum Success {
     Folder(FolderDto),
     File(SharedFile),
     Files(Vec<ResolvedPreview>),
+    Listed(Vec<ListedFile>),
 }
 
 /// Which question this answers, and how.
@@ -59,6 +60,7 @@ pub(super) fn answer(heard: FromLaptop) -> Option<(String, Result<Success, Strin
         FromLaptop::File { id, file } => (id, Ok(Success::File(file))),
         FromLaptop::NoFile { id, reason } => (id, Err(reason)),
         FromLaptop::Found { id, files } => (id, Ok(Success::Files(files))),
+        FromLaptop::Files { id, files } => (id, Ok(Success::Listed(files))),
         _ => return None,
     })
 }
@@ -101,6 +103,7 @@ impl Errand {
             RenameWorkspace { workspace_id, .. }
             | CloseWorkspace { workspace_id }
             | CreateTab { workspace_id, .. }
+            | ListFiles { workspace_id }
                 if is_far(workspace_id) =>
             {
                 Ok(Self::Slow(request))
@@ -308,12 +311,18 @@ impl Laptops {
                 };
                 (laptop_id, message)
             }
+            ClientRequest::ListFiles { workspace_id } => {
+                let (laptop, workspace_id) = own(&workspace_id)?;
+                let id = id.clone();
+                (laptop, FromDevice::Files { id, workspace_id })
+            }
             ClientRequest::GetFile { laptop_id, path } => {
                 let message = FromDevice::File {
                     id: id.clone(),
                     names: vec![path],
                     tab_id: None,
                     beside: None,
+                    opened_in: None,
                 };
                 (laptop_id, message)
             }
@@ -336,6 +345,7 @@ impl Laptops {
             }
             Success::Folder(folder) => Ok(ResponsePayload::Folder { folder }),
             Success::Files(files) => Ok(ResponsePayload::Files { files }),
+            Success::Listed(files) => Ok(ResponsePayload::ListedFiles { files }),
             Success::File(file) => {
                 let goal = self
                     .goal(&laptop)
@@ -358,7 +368,10 @@ impl Laptops {
     async fn ask(&self, laptop: &str, id: String, message: FromDevice) -> Result<Success, String> {
         let is_about_files = matches!(
             message,
-            FromDevice::File { .. } | FromDevice::FindFiles { .. } | FromDevice::Preview { .. }
+            FromDevice::File { .. }
+                | FromDevice::Files { .. }
+                | FromDevice::FindFiles { .. }
+                | FromDevice::Preview { .. }
         );
         let (answer, answered) = oneshot::channel();
         let question = Question {

@@ -87,6 +87,16 @@ impl Laptop {
         laptop
     }
 
+    /// What the window lists: names, and whether they were opened last.
+    fn files(&mut self, workspace: &Value) -> Vec<(String, bool)> {
+        let answer = self.ask(json!({"list_files": {"workspace_id": workspace}}));
+        assert_eq!(answer["type"], "listed_files", "{answer}");
+        let files = answer["files"].as_array().unwrap().iter();
+        files
+            .map(|f| (f["name"].as_str().unwrap().into(), f["opened"] == true))
+            .collect()
+    }
+
     fn switched_on() -> Self {
         let mut laptop = Self::new();
         laptop.ask(json!({"set_phone": {"enabled": true}}));
@@ -1118,15 +1128,18 @@ async fn lists_the_files_of_a_workspace() {
     assert_eq!(files["id"], "1");
     let files = files["files"].as_array().unwrap();
     let names: Vec<_> = files.iter().map(|f| f["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["new.html", "plan.md", "open.md", "old.md"]);
-    let new = &files[0];
+    // What was opened comes first.
+    assert_eq!(names, ["open.md", "new.html", "plan.md", "old.md"]);
+    let opened: Vec<_> = files.iter().map(|f| f["opened"] == true).collect();
+    assert_eq!(opened, [true, false, false, false]);
+    let new = &files[1];
     assert_eq!(
         (&new["folder"], &new["kind"]),
         (&json!("~/shown"), &json!("html"))
     );
     let path = laptop.saved("shown/new.html").canonicalize().unwrap();
     assert_eq!(new["path"], path.to_str().unwrap());
-    assert!(new["modified_ms"].as_u64() > files[1]["modified_ms"].as_u64());
+    assert!(new["modified_ms"].as_u64() > files[2]["modified_ms"].as_u64());
     // The page only marks names on its screen that lead somewhere.
     page.say(json!({"type": "find_files", "id": "3", "tab_id": tab, "names": ["gone.md", "shown/new.html:3"]}))
         .await;
@@ -1141,6 +1154,67 @@ async fn lists_the_files_of_a_workspace() {
     page.say(json!({"type": "files", "id": "2", "workspace_id": "gone"}))
         .await;
     assert_eq!(page.hears("files").await["files"], json!([]));
+}
+
+#[tokio::test]
+async fn the_files_opened_last_come_first() {
+    let mut laptop = Laptop::switched_on();
+    for (age, name) in ["a.md", "b.md", "c.md", "d.md", "e.md"].iter().enumerate() {
+        laptop.write(name, name, 10 * age as u64 + 10);
+    }
+    let (mut page, _) = laptop.allowed().await;
+    let tab = laptop.tab.clone();
+    page.open(&tab).await;
+    page.say(
+        json!({"type": "keys", "tab_id": tab, "data": "echo a.md b.md c.md d.md e.md do''ne\n"}),
+    )
+    .await;
+    page.sees("done").await;
+    let workspace = laptop.state()["workspaces"][0]["id"].clone();
+    let mut listed = Vec::new();
+    // Asking for news of a file is not opening it.
+    for (name, place) in [
+        ("e.md", Some(&workspace)),
+        ("b.md", None),
+        ("c.md", Some(&workspace)),
+        ("d.md", Some(&workspace)),
+        ("a.md", Some(&workspace)),
+        ("c.md", Some(&workspace)),
+    ] {
+        page.say(
+            json!({"type": "file", "id": name, "names": [name], "tab_id": tab, "opened_in": place}),
+        )
+        .await;
+        page.hears("file").await;
+        listed = laptop.files(&workspace);
+    }
+    let shown = |name: &str, opened: bool| (name.to_string(), opened);
+    let expected = [
+        shown("c.md", true),
+        shown("a.md", true),
+        shown("d.md", true),
+        shown("b.md", false),
+        shown("e.md", false),
+    ];
+    assert_eq!(listed, expected);
+    // The window's previews count too.
+    let b = laptop.saved("b.md").canonicalize().unwrap();
+    laptop.ask(
+        json!({"open_preview_tab": {"file_path": b, "kind": "markdown", "source_tab_id": tab}}),
+    );
+    assert_eq!(
+        laptop.files(&workspace)[..2],
+        [shown("b.md", true), shown("c.md", true)]
+    );
+    // A file that is gone makes room for the one before it.
+    std::fs::remove_file(&b).unwrap();
+    assert_eq!(
+        laptop.files(&workspace),
+        expected
+            .into_iter()
+            .filter(|(n, _)| n != "b.md")
+            .collect::<Vec<_>>()
+    );
 }
 
 /// Pages from before there were images would show them as text.
@@ -1227,4 +1301,10 @@ async fn keeps_the_last_answer_of_an_agent() {
     page.say(report("state=working")).await;
     let state = page.hears_that("state", |s| said(s).is_null()).await;
     assert_eq!(state["workspaces"][0]["tabs"][0]["working"], true);
+    let doing = |state: &Value| state["workspaces"][0]["tabs"][0]["doing"].clone();
+    assert!(doing(&state).is_null());
+    page.say(report("state=working:msg=UnVubmluZyB0aGUgdGVzdHM="))
+        .await;
+    page.hears_that("state", |s| doing(s) == "Running the tests")
+        .await;
 }

@@ -110,6 +110,9 @@ pub struct TabDto {
     /// A program in the tab reported that it is working.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub working: bool,
+    /// What it said it is working on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doing: Option<String>,
     /// Missing for tabs without a terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<TermSize>,
@@ -150,6 +153,11 @@ pub struct StateSnapshot {
     pub supports_browser_tabs: bool,
     #[serde(default)]
     pub supports_images: bool,
+    #[serde(default)]
+    pub supports_file_lists: bool,
+    /// What this computer is called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer: Option<String>,
     /// Missing from a daemon that cannot serve the phone page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<PhoneState>,
@@ -190,6 +198,20 @@ pub struct FileDto {
     pub version: u64,
     /// Where it can be loaded. With `?raw` it comes exactly as it is on the disk.
     pub url: String,
+}
+
+/// A file that a workspace has to do with, as it is listed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListedFile {
+    pub path: String,
+    pub name: String,
+    /// The folder as people write it.
+    pub folder: String,
+    pub kind: TabKind,
+    pub modified_ms: u64,
+    /// It is one of those the user opened last, which come first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opened: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +458,10 @@ pub enum ClientRequest {
         laptop_id: String,
         path: String,
     },
+    /// Asks which files there are to show in a workspace.
+    ListFiles {
+        workspace_id: String,
+    },
     SaveSession,
     Shutdown,
 }
@@ -477,6 +503,9 @@ pub enum ResponsePayload {
     },
     File {
         file: FileDto,
+    },
+    ListedFiles {
+        files: Vec<ListedFile>,
     },
     Error {
         message: String,

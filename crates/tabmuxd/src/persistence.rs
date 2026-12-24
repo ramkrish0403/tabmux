@@ -32,6 +32,8 @@ pub struct PersistedWorkspace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tab_id: Option<String>,
     pub tabs: Vec<PersistedTab>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub opened_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,7 @@ mod tests {
                     }),
                     browser: None,
                 }],
+                opened_files: Vec::new(),
             }],
         };
 

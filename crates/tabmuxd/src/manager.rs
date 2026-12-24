@@ -25,6 +25,19 @@ const DEFAULT_SIZE: TermSize = TermSize {
     rows: 34,
 };
 
+/// More than are listed, because some may be deleted later.
+const MAX_OPENED_FILES: usize = 10;
+
+/// The name of this computer, without its network.
+fn computer_name() -> Option<String> {
+    let mut name = [0u8; 256];
+    // One byte stays zero, which ends the name.
+    let result = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+    let name = std::ffi::CStr::from_bytes_until_nul(&name).ok()?;
+    let name = name.to_str().ok()?.split('.').next()?.trim();
+    (result == 0 && !name.is_empty()).then(|| name.into())
+}
+
 /// A name somebody chose.
 fn given(name: Option<String>) -> Option<String> {
     let name = name?.trim().to_string();
@@ -77,6 +90,7 @@ impl TabEntry {
             browser: self.browser.clone(),
             attention: self.pty.as_ref().and_then(|p| p.attention()),
             working: self.pty.as_ref().is_some_and(|p| p.working()),
+            doing: self.pty.as_ref().and_then(|p| p.doing()),
             size: self.pty.as_ref().map(|_| self.size()),
             on_phone: self.phones.size().is_some(),
             on_laptop: self.phones.holder().is_some_and(|d| d.is_laptop),
@@ -93,6 +107,8 @@ struct WorkspaceEntry {
     name: String,
     active_tab_id: Option<String>,
     tabs: Vec<TabEntry>,
+    /// Files the user opened, the last one first.
+    opened_files: Vec<String>,
 }
 
 pub struct SessionManager {
@@ -102,6 +118,8 @@ pub struct SessionManager {
     attention_changed: Arc<Notify>,
     config: AppConfig,
     data_dir: PathBuf,
+    /// What this computer is called.
+    computer: Option<String>,
     workspace_counter: usize,
     tab_counter: usize,
     /// The size new terminals start with.
@@ -130,6 +148,7 @@ impl SessionManager {
             attention_changed: Arc::default(),
             config,
             data_dir,
+            computer: computer_name(),
             workspace_counter: 0,
             tab_counter: 0,
             announced: Vec::new(),
@@ -284,6 +303,7 @@ impl SessionManager {
                     browser_profile_id: pws.browser_profile_id,
                     active_tab_id,
                     tabs,
+                    opened_files: pws.opened_files,
                 });
             }
         }
@@ -325,6 +345,8 @@ impl SessionManager {
             supports_session_binding: true,
             supports_browser_tabs: true,
             supports_images: true,
+            supports_file_lists: true,
+            computer: self.computer.clone(),
             phone: Some(self.phone.clone()),
             laptops: Some(self.laptops.listed()),
             active_workspace_id: self
@@ -394,13 +416,11 @@ impl SessionManager {
         }
     }
 
-    /// Notes which files the terminals mention, for the other devices.
+    /// Notes which files the terminals mention.
     pub fn notice_names(&self) {
-        if self.phone.enabled {
-            let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
-            tabs.filter_map(|t| t.pty.as_ref())
-                .for_each(|p| p.notice_names());
-        }
+        let tabs = self.workspaces.iter().flat_map(|ws| &ws.tabs);
+        tabs.filter_map(|t| t.pty.as_ref())
+            .for_each(|p| p.notice_names());
     }
 
     fn unreported(&self) -> Vec<Unreported> {
@@ -483,6 +503,7 @@ impl SessionManager {
             browser_profile_id: None,
             active_tab_id: Some(tab.id.clone()),
             tabs: vec![tab],
+            opened_files: Vec::new(),
         });
         Ok(dto)
     }
@@ -668,6 +689,15 @@ impl SessionManager {
         Ok((ws_id, tab))
     }
 
+    /// The user opened a file, here or on another device.
+    pub fn remember_opened(&mut self, workspace_id: &str, path: String) {
+        if let Some(ws) = self.workspaces.iter_mut().find(|ws| ws.id == workspace_id) {
+            ws.opened_files.retain(|known| *known != path);
+            ws.opened_files.insert(0, path);
+            ws.opened_files.truncate(MAX_OPENED_FILES);
+        }
+    }
+
     /// Adds a preview beside the source tab, without selecting it. Returns the one that
     /// shows the file already, if there is one.
     fn add_preview_tab(
@@ -684,6 +714,8 @@ impl SessionManager {
 
         let ws_idx =
             self.resolve_workspace_index(workspace_id.as_deref(), source_tab_id.as_deref())?;
+        let ws_id = self.workspaces[ws_idx].id.clone();
+        self.remember_opened(&ws_id, file_path.clone());
 
         // Reuse existing preview tab for the exact same file in this workspace.
         if let Some(existing) = self.workspaces[ws_idx]
@@ -691,7 +723,7 @@ impl SessionManager {
             .iter()
             .find(|t| t.kind == kind && t.file_path.as_deref() == Some(file_path.as_str()))
         {
-            return Ok((self.workspaces[ws_idx].id.clone(), existing.dto(None)));
+            return Ok((ws_id, existing.dto(None)));
         }
 
         let tab_name = name
@@ -717,7 +749,6 @@ impl SessionManager {
         let dto = tab.dto(None);
 
         let ws = &mut self.workspaces[ws_idx];
-        let ws_id = ws.id.clone();
 
         // Insert right beside the source/active tab.
         let anchor_id = source_tab_id.as_deref().or(ws.active_tab_id.as_deref());
@@ -929,6 +960,7 @@ impl SessionManager {
                     folder: ws.folder.clone(),
                     browser_profile_id: ws.browser_profile_id.clone(),
                     active_tab_id: ws.active_tab_id.clone(),
+                    opened_files: ws.opened_files.clone(),
                     tabs: ws
                         .tabs
                         .iter()

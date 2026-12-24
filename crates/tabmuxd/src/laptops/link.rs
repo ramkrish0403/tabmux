@@ -5,7 +5,7 @@ use crate::phone::{Other, LAPTOP_PATH};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::time::{Duration, SystemTime};
-use tabmux_protocol::{files::ResolvedPreview, TermSize};
+use tabmux_protocol::{files::ResolvedPreview, ListedFile, TermSize};
 use tokio::net::TcpStream;
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_tungstenite::tungstenite::{self, http::StatusCode, protocol::WebSocketConfig, Message};
@@ -89,6 +89,10 @@ pub enum FromLaptop {
     NoFile {
         id: String,
         reason: String,
+    },
+    Files {
+        id: String,
+        files: Vec<ListedFile>,
     },
     Found {
         id: String,

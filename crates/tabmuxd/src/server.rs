@@ -1,5 +1,6 @@
 use crate::laptops::{Errand, Laptops};
 use crate::manager::SessionManager;
+use crate::phone::messages::Reader;
 use crate::phone::{Phone, Tailscale};
 use crate::pty::Snapshot;
 use std::path::{Path, PathBuf};
@@ -222,6 +223,18 @@ async fn handle_client(
             }
         };
         let payload = match request {
+            // Looks at the disk, and nothing should wait for that.
+            ClientRequest::ListFiles { workspace_id } => {
+                let (phone, out_tx) = (Arc::clone(&phone), out_tx.clone());
+                tokio::spawn(async move {
+                    let payload = match phone.files_of(Reader::WINDOW, &workspace_id).await {
+                        Ok(files) => ResponsePayload::ListedFiles { files },
+                        Err(message) => ResponsePayload::Error { message },
+                    };
+                    let _ = out_tx.send(ServerMessage::Response { id, payload }).await;
+                });
+                continue;
+            }
             ClientRequest::SetPhone {
                 enabled,
                 keep_awake,
@@ -429,6 +442,7 @@ async fn handle_client(
                     | ClientRequest::StopConnecting { .. }
                     | ClientRequest::ForgetLaptop { .. }
                     | ClientRequest::ListFolder { .. }
+                    | ClientRequest::ListFiles { .. }
                     | ClientRequest::FindFiles { .. }
                     | ClientRequest::GetFile { .. } => unreachable!("answered above"),
                     ClientRequest::SaveSession => match mgr.save_session() {

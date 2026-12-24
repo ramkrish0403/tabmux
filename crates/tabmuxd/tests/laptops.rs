@@ -779,6 +779,14 @@ fn results_count_as_seen_where_they_are_on_the_screen() {
     let ws = id(&linux.state()["workspaces"][0]);
     linux.ask(json!({"select_workspace": {"workspace_id": ws}}));
     linux.until("no mark on Linux", |s| !finished(s, &here));
+
+    // "Running the tests"
+    let report = "printf '\\033]7501;state=working:msg=UnVubmluZyB0aGUgdGVzdHM=\\007'; sleep 60\r";
+    typed(&mut mac, &own, report);
+    linux.until("what it is doing", |s| {
+        let tab = find(s, &far);
+        tab["working"] == true && tab["doing"] == "Running the tests"
+    });
 }
 
 #[test]
@@ -894,6 +902,16 @@ fn shows_a_file_of_the_other_laptop() {
     );
     // The same file does not open twice.
     assert_eq!(linux.ask(open)["tab"]["id"], tab["id"]);
+    let listed = linux.ask(json!({"list_files": {"workspace_id": workspace}}));
+    assert_eq!(listed["type"], "listed_files", "{listed}");
+    let (count, first) = (
+        listed["files"].as_array().unwrap().len(),
+        &listed["files"][0],
+    );
+    assert_eq!(
+        (count, &first["path"], &first["opened"]),
+        (1, &json!(page), &json!(true))
+    );
 
     let get = json!({"get_file": {"laptop_id": MAC.node, "path": page}});
     let file = linux.ask(get.clone())["file"].clone();
@@ -926,7 +944,10 @@ fn shows_a_file_of_the_other_laptop() {
 #[test]
 fn shows_an_image_of_the_other_laptop() {
     let (mut linux, mut mac) = friends();
-    assert_eq!(linux.state()["supports_images"], true);
+    let own = linux.state();
+    assert_eq!(own["supports_images"], true);
+    assert_eq!(own["supports_file_lists"], true);
+    assert!(!own["computer"].as_str().unwrap().is_empty());
     let state = linux.until("files", |s| s["laptops"][0]["shows_files"] == true);
     let image = mac.dir.path().join("chart.png");
     std::fs::write(&image, "\u{89}PNG").unwrap();

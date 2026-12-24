@@ -98,6 +98,7 @@ impl Laptop {
             }),
             attention: tab.attention.clone(),
             working: tab.working,
+            doing: tab.doing.clone(),
             size,
             on_phone: elsewhere,
             on_laptop: elsewhere,

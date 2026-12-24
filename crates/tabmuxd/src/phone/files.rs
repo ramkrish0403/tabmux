@@ -1,14 +1,16 @@
 //! Files of this laptop that can be shown, for the phone and for the user's other laptops.
 use super::http::{respond, Request};
-use super::messages::{ListedFile, Reader, SharedFile};
+use super::messages::{Reader, SharedFile};
 use super::new_tab::on_disk;
 use super::{is_from_a_laptop, refuse, Phone};
+use std::cmp::Reverse;
 use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::{self, max_preview_bytes, resolve_preview_path, ResolvedPreview};
+use tabmux_protocol::ListedFile;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
@@ -16,8 +18,9 @@ use tokio::time::timeout;
 pub(super) const PATH: &str = "/file/";
 /// Images of a page can be large, and the connection slow.
 const PATIENCE: Duration = Duration::from_secs(5 * 60);
-/// More fits on no phone.
-const MAX_LISTED: usize = 20;
+const MAX_LISTED: usize = 50;
+/// How many of those opened last come first.
+const MAX_OPENED: usize = 3;
 const MAX_NAMES: usize = 200;
 /// Of the names in the text of one terminal.
 const MAX_SEARCHED: usize = 1000;
@@ -27,6 +30,8 @@ const MAX_SEARCHED: usize = 1000;
 pub struct Traces {
     /// Those that have a tab.
     pub open: Vec<String>,
+    /// Those the user opened, the last one first.
+    pub opened: Vec<String>,
     pub terminals: Vec<Terminal>,
 }
 
@@ -100,17 +105,20 @@ impl Phone {
         .await?
     }
 
-    /// Open previews, and what the terminals mentioned. Newest first.
-    pub(super) async fn files_of(
+    /// Open previews, and what the terminals mentioned: those opened last, then the
+    /// newest first.
+    pub(crate) async fn files_of(
         &self,
         reader: Reader,
         workspace_id: &str,
     ) -> Result<Vec<ListedFile>, String> {
         let traces = self.manager.lock().await.traces_of(workspace_id);
         on_disk(move || {
-            let open = traces.open.iter();
-            let open = open.filter_map(|path| find(path, &[String::new()], reader));
-            let mut found: Vec<_> = open.collect();
+            let exact = |path: &String| find(path, &[String::new()], reader);
+            let opened = traces.opened.iter().filter_map(exact);
+            let mut found: Vec<_> = opened.take(MAX_OPENED).collect();
+            let opened: Vec<_> = found.iter().map(|f| f.canonical_path.clone()).collect();
+            found.extend(traces.open.iter().filter_map(exact));
             for terminal in traces.terminals {
                 // Agents repeat themselves. The end of the text is the newest.
                 let mut known = HashSet::new();
@@ -128,11 +136,16 @@ impl Phone {
                     folder: folder_of(path),
                     name: file.file_name,
                     kind: file.kind,
+                    opened: opened.contains(&file.canonical_path),
                     path: file.canonical_path,
                 })
             });
             let mut listed: Vec<_> = listed.collect();
-            listed.sort_by(|a, b| (b.modified_ms, &a.path).cmp(&(a.modified_ms, &b.path)));
+            // Those opened last are in order already.
+            listed.sort_by_key(|file| {
+                let age = (!file.opened).then_some(Reverse(file.modified_ms));
+                (age, (!file.opened).then(|| file.path.clone()))
+            });
             listed.truncate(MAX_LISTED);
             listed
         })

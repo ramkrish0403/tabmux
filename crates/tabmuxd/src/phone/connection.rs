@@ -1,6 +1,6 @@
 //! One device that uses the terminals, from its first message to its last: an open page
 //! on the phone, or another laptop.
-use super::messages::{listed, FromDevice, ListedFile, Reader, SharedFile, Workspace};
+use super::messages::{listed, FromDevice, Reader, SharedFile, Workspace};
 use super::tailscale::Peer;
 use super::{Done, Outcome, Phone, Task};
 use crate::manager::Device;
@@ -12,7 +12,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::ResolvedPreview;
-use tabmux_protocol::{ServerEvent, StateSnapshot, TermSize};
+use tabmux_protocol::{ListedFile, ServerEvent, StateSnapshot, TermSize};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, Notify};
 use tokio::time::{timeout, Instant, MissedTickBehavior};
@@ -368,8 +368,13 @@ async fn about_files(
             names,
             tab_id,
             beside,
+            opened_in,
         } => {
             let mut file = phone.file(reader, names, tab_id, beside).await;
+            if let (Some(workspace), Ok(file)) = (opened_in, &file) {
+                let mut manager = phone.manager.lock().await;
+                manager.remember_opened(&workspace, file.path.clone());
+            }
             // Forgetting a device ends all shares. This one may have come just after that.
             if !phone.desk().is_allowed(connection) {
                 phone.end_shares();

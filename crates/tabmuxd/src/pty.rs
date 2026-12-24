@@ -558,6 +558,10 @@ impl PtySession {
         (names, state.snapshot_scrollback_text(SEARCHED_LINES))
     }
 
+    pub fn doing(&self) -> Option<String> {
+        self.status.lock().ok()?.doing().map(str::to_string)
+    }
+
     pub fn working(&self) -> bool {
         self.status.lock().is_ok_and(|s| s.working())
     }

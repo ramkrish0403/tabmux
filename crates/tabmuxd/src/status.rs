@@ -53,6 +53,7 @@ pub struct Fed {
     /// How many times the program asked for `REPLY`.
     pub asked: usize,
     pub attention_changed: bool,
+    /// Also when it goes on with something else.
     pub working_changed: bool,
 }
 
@@ -73,6 +74,7 @@ impl StatusTracker {
     pub fn feed(&mut self, bytes: &[u8], now_ms: u64) -> Fed {
         let before = self.attention();
         let was_working = self.working();
+        let was_doing = self.doing().map(str::to_string);
         let mut asked = 0;
         let mut at = 0;
         while let Some(&byte) = bytes.get(at) {
@@ -130,7 +132,7 @@ impl StatusTracker {
         Fed {
             asked,
             attention_changed: self.attention() != before,
-            working_changed: self.working() != was_working,
+            working_changed: self.working() != was_working || self.doing() != was_doing.as_deref(),
         }
     }
 
@@ -225,6 +227,18 @@ impl StatusTracker {
             .get("")
             .map_or_else(|| self.records.values().any(at_work), at_work);
         busy && self.records.values().all(|r| r.state != State::Blocked)
+    }
+
+    /// What is being worked on, if a program said so.
+    pub fn doing(&self) -> Option<&str> {
+        if !self.working() {
+            return None;
+        }
+        let at_work = self.records.values().filter(|r| r.state == State::Working);
+        let own = self.records.get("");
+        own.or_else(|| at_work.max_by_key(|r| r.order))?
+            .message
+            .as_deref()
     }
 
     /// The user looked at the tab. Requests stay until the program takes them back.
@@ -417,6 +431,32 @@ mod tests {
         status.feed(&report(done), 1);
         status.feed(b"\x1b]133;A\x07", 1);
         assert_eq!(status.said(), None);
+    }
+
+    #[test]
+    fn tells_what_an_agent_is_doing() {
+        let on_it = "state=working:msg=UnVubmluZyB0aGUgdGVzdHM="; // Running the tests
+        let doing = |reports: &[&str]| {
+            let mut status = StatusTracker::default();
+            for pairs in reports {
+                status.feed(&report(pairs), 1);
+            }
+            status.doing().map(str::to_string)
+        };
+        let text = Some("Running the tests".to_string());
+        assert_eq!(doing(&[on_it]), text);
+        assert_eq!(doing(&["state=working"]), None);
+        assert_eq!(doing(&[on_it, "state=working"]), None);
+        assert_eq!(doing(&[on_it, "state=done:msg=eA=="]), None);
+        assert_eq!(doing(&[on_it, "id=a:state=blocked"]), None);
+        // The agent speaks for its helpers. Without one, they speak for themselves.
+        assert_eq!(doing(&[on_it, "id=a:state=working:msg=eA=="]), text);
+        assert_eq!(doing(&[&format!("id=a:{on_it}")]), text);
+
+        let mut status = StatusTracker::default();
+        assert!(status.feed(&report("state=working"), 1).working_changed);
+        assert!(status.feed(&report(on_it), 1).working_changed);
+        assert!(!status.feed(&report(on_it), 1).working_changed);
     }
 
     #[test]
