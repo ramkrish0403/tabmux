@@ -209,12 +209,12 @@ fn switch_off() -> Result<(), String> {
         keep_awake: None,
     });
     let tabs = state.workspaces.iter().flat_map(|ws| &ws.tabs);
-    let question = match tabs.filter(|tab| tab.working).count() {
-        0 => "It still runs. Stop it now?".to_string(),
-        1 => "It still runs, and an agent is working. Stop it now?".to_string(),
-        n => format!("It still runs, and {n} agents are working. Stop it now?"),
+    let working = match tabs.filter(|tab| tab.working).count() {
+        0 => String::new(),
+        1 => ", and an agent is working".into(),
+        n => format!(", and {n} agents are working"),
     };
-    println!("Your tabs are kept.");
+    let question = format!("It still runs{working}. Stop it now? Your tabs are kept.");
     if !prompt_yes(&question)? {
         println!("It goes on for now. Stop it later: tabmux server off");
         return Ok(());

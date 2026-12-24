@@ -243,6 +243,10 @@ pub fn finish_restart() -> Result<(), String> {
         }
     }
 
+    // Runs again even where no window can open. The window would start it the same way.
+    if std::env::var_os("APPIMAGE").is_none() {
+        let _ = spawn_detached(&crate::daemon_client::find_daemon_binary()?, &[]);
+    }
     let exe = resolve_installed_exe()?;
     spawn_detached(&exe, &[])
 }

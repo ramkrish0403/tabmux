@@ -21,9 +21,9 @@ use tauri::{ipc::Channel, AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 
-pub fn manage_hooks(args: &[String]) -> Result<std::process::ExitStatus, String> {
+/// `args` start with a command that `tabmuxd` knows.
+pub fn run_daemon_command(args: &[String]) -> Result<std::process::ExitStatus, String> {
     std::process::Command::new(daemon_client::find_daemon_binary()?)
-        .arg("hooks")
         .args(args)
         .status()
         .map_err(|e| e.to_string())
