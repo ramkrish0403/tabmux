@@ -9,6 +9,7 @@ import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLink
 import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isFar, isMacPlatform } from "./state";
 import { answerOnlyWhile } from "./terminalAnswers";
+import { letProgramsCopy } from "./terminalClipboard";
 import { BottomKeeper, jumpKeys, type JumpTarget } from "./terminalScroll";
 import { THEME } from "./terminalTheme";
 import type { ResolvedPreview, TabDto, TabSnapshot, TermSize } from "./types";
@@ -356,6 +357,8 @@ export class TerminalManager {
       scrollback: 5000,
       allowProposedApi: true,
       theme: THEME,
+      // Marks text where a program uses the mouse itself, as Shift does on Linux.
+      macOptionClickForcesSelection: true,
       // Links that programs mark themselves, as Claude Code does. xterm.js would
       // ask with `confirm()` and open a window, and neither works here.
       linkHandler: {
@@ -394,10 +397,17 @@ export class TerminalManager {
     this.watchForJumps(container, jumps, term);
     container.addEventListener("pointerdown", () => this.usedHere(tabId), true);
 
+    const isElsewhere = () => this.sizes.get(tabId)?.onLaptop;
     answerOnlyWhile(term, () =>
-      !this.sizes.get(tabId)?.onLaptop &&
+      !isElsewhere() &&
       // Its laptop sent what was answered long ago.
       !(isFar(tabId) && entry.replaying > 0));
+    // Only where the user is, and nothing that was copied long ago.
+    letProgramsCopy(
+      term,
+      () => this.activeTabId === tabId && document.hasFocus() && !isElsewhere() && entry.replaying === 0,
+      (text) => void backend.writeClipboard(text).catch(() => {}),
+    );
 
     registerPreviewLinkProvider(
       term,

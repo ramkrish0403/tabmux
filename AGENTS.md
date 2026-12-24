@@ -66,6 +66,7 @@ Preserve these behaviors when modifying the codebase:
    - Programs such as Claude Code mark their links themselves (OSC 8), and `WebLinksAddon` never sees those. They need the terminal's own `linkHandler`, because the default one uses `confirm()` and `window.open()`, which do nothing here.
 4. **Native OS clipboard (`src-tauri/src/lib.rs`, `src/terminalManager.ts`):**
    - Do not rely on browser `navigator.clipboard.readText()` as primary paste — WebKitGTK rejects it silently without permissions. Keep native `read_clipboard`/`write_clipboard` commands (`gtk::Clipboard` on Linux, `pbpaste`/`pbcopy` on macOS) paired with `ev.preventDefault()` and `term.paste(text)` for single bracketed paste.
+   - Programs that use the mouse themselves, such as Claude Code, copy by themselves too, which reaches only the computer they run on. They also ask the terminal to (OSC 52), and `src/terminalClipboard.ts` does it on the computer the user sits at. It never answers what is on the clipboard, and ignores what is replayed.
 5. **Cross-platform Linux & macOS parity:**
    - Guard OS-specific code cleanly with `#[cfg(target_os = "linux")]` / `#[cfg(target_os = "macos")]`.
    - On macOS, `libc::vnode_info_path::vip_path` is typed as `[[c_char; 32]; 32]`; always `.cast::<libc::c_char>()` before passing to `CStr::from_ptr`.

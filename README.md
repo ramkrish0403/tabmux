@@ -210,6 +210,7 @@ Shared servers can hide the conversation ID from the terminal. To associate a ch
 | Prev / Next tab | `Ctrl+Shift+Tab` / `Ctrl+Tab` | `Ctrl+Shift+Tab` / `Ctrl+Tab` |
 | New line in an agent's prompt | `Shift+Enter` | `Shift+Enter` |
 | Copy / Paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` |
+| Select text where a program uses the mouse itself | `Shift` and drag | `Option` and drag |
 | Jump to the top or the latest line | Buttons at the bottom right, once you scroll | Buttons at the bottom right, once you scroll |
 | Preview Markdown, HTML or image path in output | `Ctrl+Click` | `Cmd+Click` |
 | Find text in a terminal | `Ctrl+Shift+F` | `Cmd+F` |
