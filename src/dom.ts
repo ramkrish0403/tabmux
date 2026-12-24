@@ -42,6 +42,7 @@ const PATHS = {
   shrink: "M20 10h-6V4M14 10l6-6M4 14h6v6M10 14l-6 6",
   phone: "M8 2.5h8A1.5 1.5 0 0 1 17.5 4v16a1.5 1.5 0 0 1-1.5 1.5H8A1.5 1.5 0 0 1 6.5 20V4A1.5 1.5 0 0 1 8 2.5zM11 18.5h2",
   laptop: "M6.5 5h11A1.5 1.5 0 0 1 19 6.5v7.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 14V6.5A1.5 1.5 0 0 1 6.5 5zM2.5 19h19",
+  server: "M4.5 4h15v7h-15zM4.5 13h15v7h-15zM8 7.5h.01M8 16.5h.01",
 };
 
 export function icon(name: keyof typeof PATHS, width = 2.2): SVGSVGElement {

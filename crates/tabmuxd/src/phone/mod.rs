@@ -63,6 +63,8 @@ pub(crate) struct Network {
     /// None while Tailscale does not say.
     pub others: Option<Vec<Other>>,
     pub keys: Vec<Key>,
+    /// Those without a window.
+    pub servers: Vec<String>,
 }
 
 pub struct Phone {
@@ -125,6 +127,7 @@ impl Phone {
                 port: desk.settings.port,
                 others,
                 keys: desk.keys().to_vec(),
+                servers: desk.servers().to_vec(),
             };
             (desk.state(), network)
         };
@@ -147,6 +150,20 @@ impl Phone {
             Ok(())
         });
         if let Err(e) = kept.await {
+            tracing::warn!("{e}");
+        }
+    }
+
+    /// Whether another laptop has no window. It says so itself.
+    pub(crate) async fn note_server(&self, node: &str, is_server: bool) {
+        if self.desk().servers().iter().any(|s| s == node) == is_server {
+            return;
+        }
+        let noted = self.change(|desk| {
+            desk.note_server(node, is_server);
+            Ok(())
+        });
+        if let Err(e) = noted.await {
             tracing::warn!("{e}");
         }
     }

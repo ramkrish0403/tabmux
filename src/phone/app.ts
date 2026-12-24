@@ -371,7 +371,10 @@ export class PhoneApp {
     else if (ws) this.toggleWorkspace(ws);
     else if (button.classList.contains("back")) this.goBack();
     else if (button.classList.contains("again")) (this.joining ?? this.laptops.own).link.ask();
-    else if (button.classList.contains("not-now")) history.back();
+    else if (button.classList.contains("start-again")) {
+      // The list tells once it runs.
+      if (this.openId) this.openOn?.link.send({ type: "restart", id: newId(), tab_id: this.openId });
+    } else if (button.classList.contains("not-now")) history.back();
     else if (button.classList.contains("join")) location.hash = `join=${laptop}`;
     else if (button.classList.contains("only")) {
       this.onlyId = laptop ?? null;
@@ -725,7 +728,7 @@ export class PhoneApp {
       const lostFor = performance.now() - laptop.status.since;
       if (laptop.status.reason) text = laptop.status.reason;
       else if (lostFor > PROBABLY_ASLEEP_MS) {
-        text = `No answer from ${name}. It may be asleep. This page connects again by itself.`;
+        text = `No answer from ${name}. It may be ${laptop.isServer ? "switched off" : "asleep"}. This page connects again by itself.`;
       } else if (lostFor > MENTION_LOSS_MS) text = "Connecting…";
     }
     if (this.banner.textContent === text) return;
@@ -737,29 +740,32 @@ export class PhoneApp {
     const { status } = laptop;
     const name = (status.state === "compare" && status.laptop) || laptop.name || "your laptop";
     const isSlow = status.state === "lost" && performance.now() - status.since > PROBABLY_ASLEEP_MS;
-    const key = JSON.stringify([laptop.id, name, status.state, status.state === "compare" && status.code, isSlow]);
+    const key = JSON.stringify([laptop.id, name, laptop.isServer, status.state, status.state === "compare" && status.code, isSlow]);
     if (this.gate.dataset.shows === key) return;
     this.gate.dataset.shows = key;
     const notNow = laptop !== this.laptops.own && h("button", { class: "not-now" }, "Not now");
     if (status.state === "compare") {
       this.gate.replaceChildren(
         h("h1", {}, `Allow this phone on ${name}`),
-        h("p", {}, "Check that the laptop shows the same number, then choose Allow there. You only do this once."),
+        h("p", {}, laptop.isServer
+          ? "Check that the terminal of the server shows the same number, then type y there. You only do this once."
+          : "Check that the laptop shows the same number, then choose Allow there. You only do this once."),
         h("div", { class: "code" }, status.code),
+        ...(laptop.isServer ? [h("p", {}, "No number there? Run ", h("code", {}, "tabmux server allow"), " on it.")] : []),
         h("p", {}, "Only devices signed in to your own Tailscale can get this far."),
         notNow || "",
       );
     } else if (status.state === "refused") {
       this.gate.replaceChildren(
         h("h1", {}, "This phone was not allowed"),
-        h("p", {}, "Somebody chose Refuse on the laptop, or nobody answered."),
+        h("p", {}, `Somebody refused it on the ${laptop.kind}, or nobody answered.`),
         h("button", { class: "go again" }, "Ask again"),
         notNow || "",
       );
     } else {
       this.gate.replaceChildren(
         h("h1", {}, `Connecting to ${name}…`),
-        h("p", {}, isSlow ? "No answer. The laptop may be asleep." : ""),
+        h("p", {}, isSlow ? `No answer. The ${laptop.kind} may be ${laptop.isServer ? "switched off" : "asleep"}.` : ""),
         notNow || "",
       );
     }
@@ -769,7 +775,7 @@ export class PhoneApp {
     const several = this.hasSeveral;
     const { only } = this;
     const minute = Math.floor(Date.now() / 60_000);
-    const shown = this.laptops.shown.map((l) => [l.id, l.name, this.stateOf(l), l.workspaces]);
+    const shown = this.laptops.shown.map((l) => [l.id, l.name, l.kind, this.stateOf(l), l.workspaces]);
     const key = JSON.stringify([shown, only?.id, this.closedWorkspaces(), minute]);
     if (this.home.dataset.shows === key) return;
     this.homeOutdated = this.pressed;
@@ -780,7 +786,7 @@ export class PhoneApp {
       "div",
       { class: "top" },
       "tabmux",
-      !several && own.name && h("small", {}, icon("laptop", 1.8), own.name),
+      !several && own.name && h("small", {}, icon(own.kind, 1.8), own.name),
     );
     const laptops = (only ? [only] : this.laptops.shown).filter((l) => l.workspaces);
     const chips = this.laptops.shown.length > 1 && this.chips(only);
@@ -797,7 +803,7 @@ export class PhoneApp {
       h("h2", {}, waiting.length > 0 ? "Waiting for you" : "Nothing waits for you"),
       ...waiting.map((place) => this.waitingRow(place)),
       ...laptops.flatMap((laptop) => [
-        several ? h("h2", {}, icon("laptop", 1.8), laptop.name) : h("h2", {}, "Workspaces"),
+        several ? h("h2", {}, icon(laptop.kind, 1.8), laptop.name) : h("h2", {}, "Workspaces"),
         ...laptop.workspaces!.map((ws) => this.workspace(laptop, ws, !closed.includes(ws.id))),
       ]),
     );
@@ -915,12 +921,16 @@ export class PhoneApp {
     let over = "";
     if (this.closing) over = "loading";
     else if (isForgotten) over = `This phone is no longer allowed on ${this.openOn!.name}. Go back to connect it again.`;
-    else if (gone || this.closedReason) over = this.closedReason ?? "This tab was closed on the laptop.";
+    else if (gone || this.closedReason) over = this.closedReason ?? `This tab was closed on the ${this.openOn?.kind ?? "laptop"}.`;
     else if (this.loading) over = "loading";
-    else if (place?.tab.ended) over = "This program has ended. Press Enter in its tab on the laptop to start again.";
+    else if (place?.tab.ended) over = "ended";
     if (this.over.dataset.shows !== over) {
       this.over.dataset.shows = over;
-      this.over.replaceChildren(over === "loading" ? h("i", { class: "busy" }) : over && h("p", {}, over));
+      this.over.replaceChildren(
+        over === "loading" ? h("i", { class: "busy" })
+          : over === "ended" ? h("p", {}, "This program has ended.", h("button", { class: "start-again" }, "Start the shell again"))
+            : over && h("p", {}, over),
+      );
     }
     this.title.disabled = this.more.disabled = this.agentMore.disabled = !place;
     this.drawStage();
@@ -1134,7 +1144,7 @@ export class PhoneApp {
     if (tab.ended) about = "Its program has ended already.";
     else about = closeQuestion([{ ...tab, agentName: agent ?? "Its program" }]) ?? about;
     if (tab.closes_workspace) about += ` The workspace “${ws.name}” closes too, because this is its only tab.`;
-    if (!laptop.isOpen) about = "That needs a connection to the laptop. It comes back by itself.";
+    if (!laptop.isOpen) about = "That needs a connection. It comes back by itself.";
     const keep = h("button", { class: "keep" }, "Keep it");
     const close = h("button", { class: "close-it" }, "Close tab");
     close.disabled = !laptop.isOpen;

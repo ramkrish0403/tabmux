@@ -58,6 +58,17 @@ it("shows other laptops once they answer", () => {
   expect(laptops.find("n2")!.status.state).toBe("found");
 });
 
+it("knows a server, which has no window", () => {
+  const isServer = () => laptops.all.map((l) => l.isServer);
+  to("laptop")[0]!.onopen?.();
+  to("laptop")[0]!.says({ type: "compare", code: "12 34", laptop: "laptop", server: true });
+  laptops.update([{ ...MAC, server: true }, { ...MAC, id: "n3", name: "pc", address: "100.64.0.3" }]);
+  expect(isServer()).toEqual([true, true, false]);
+  // Each one knows best itself.
+  to("laptop")[0]!.says(welcome("laptop"));
+  expect(isServer()).toEqual([false, true, false]);
+});
+
 it("connects to a known laptop right away, even while this one is asleep", () => {
   saved.set("token:n2", "secret");
   laptops.update([MAC]);

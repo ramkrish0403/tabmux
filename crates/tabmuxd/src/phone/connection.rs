@@ -139,6 +139,8 @@ struct Laptop {
     /// The port is the same as here.
     address: String,
     online: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    server: bool,
 }
 
 /// The connection has ended, whatever the reason.
@@ -611,16 +613,20 @@ impl Visit {
         if self.is_laptop {
             return Ok(());
         }
-        let laptops: Vec<_> = match &self.phone.desk().me {
-            Some(me) => me.others.iter().map(|other| Laptop {
+        let laptops: Vec<_> = {
+            let desk = self.phone.desk();
+            let Some(me) = &desk.me else {
+                return Ok(());
+            };
+            let others = me.others.iter().map(|other| Laptop {
                 id: other.id.clone(),
                 name: other.short_name().into(),
                 address: other.address(),
                 online: other.online,
-            }),
-            None => return Ok(()),
-        }
-        .collect();
+                server: desk.servers().contains(&other.id),
+            });
+            others.collect()
+        };
         if laptops == self.laptops {
             return Ok(());
         }

@@ -6,7 +6,7 @@ export class Rename {
   private readonly input = h("input", {
     type: "text", maxlength: "200", autocomplete: "off", autocapitalize: "off", enterkeyhint: "done", "aria-label": "New name",
   });
-  private readonly problem = h("p", { hidden: true }, "That needs a connection to the laptop. It comes back by itself.");
+  private readonly problem = h("p", { hidden: true }, "That needs a connection. It comes back by itself.");
   private readonly save = h("button", { type: "submit", class: "save" }, "Save");
   public readonly element: HTMLFormElement;
   private before = "";

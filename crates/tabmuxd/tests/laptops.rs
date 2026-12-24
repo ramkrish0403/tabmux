@@ -181,7 +181,7 @@ impl Laptop {
         }
         std::fs::write(dir.path().join("phone.json"), settings.to_string()).unwrap();
         sees(&bin, place, other, true);
-        let daemon = start(dir.path());
+        let daemon = start(dir.path(), &[]);
         let window = Window::open(&dir.path().join("sock"));
         let mut laptop = Self {
             dir,
@@ -235,7 +235,11 @@ impl Laptop {
 
     /// Runs again with what it had saved.
     fn start_again(&mut self) {
-        self.daemon = start(self.dir.path());
+        self.start_as(&[]);
+    }
+
+    fn start_as(&mut self, arguments: &[&str]) {
+        self.daemon = start(self.dir.path(), arguments);
         self.window = Window::open(&self.dir.path().join("sock"));
     }
 }
@@ -246,7 +250,7 @@ impl Drop for Laptop {
     }
 }
 
-fn start(dir: &Path) -> Child {
+fn start(dir: &Path, arguments: &[&str]) -> Child {
     Command::new(env!("CARGO_BIN_EXE_tabmuxd"))
         .env_clear()
         .env("SHELL", "/bin/sh")
@@ -256,6 +260,7 @@ fn start(dir: &Path) -> Child {
         .env("TABMUX_SOCKET", dir.join("sock"))
         .env("TABMUX_DATA_DIR", dir)
         .env("TABMUX_CONFIG_DIR", dir)
+        .args(arguments)
         .spawn()
         .unwrap()
 }
@@ -312,7 +317,7 @@ fn friends() -> (Laptop, Laptop) {
 }
 
 fn connect(linux: &mut Laptop, mac: &mut Laptop) {
-    linux.until("the Mac is found", |s| status(s) == "found");
+    linux.until("the Mac is found", |s| status(s) == "found" || status(s) == "asking");
     linux.ask(json!({"connect_laptop": {"laptop_id": MAC.node}}));
     let request = mac.until("the question", |s| s["phone"]["requests"][0].is_object());
     let request = &request["phone"]["requests"][0];
@@ -382,6 +387,36 @@ fn one_permission_counts_for_both() {
     linux.kill();
     linux.start_again();
     linux.until("the Mac is back", |s| status(s) == "open");
+}
+
+#[test]
+fn a_server_is_known_as_one() {
+    let (mut linux, mut mac) = strangers();
+    mac.kill();
+    mac.start_as(&["serve"]);
+    linux.until("the server is found", |s| status(s) == "found");
+    linux.ask(json!({"connect_laptop": {"laptop_id": MAC.node}}));
+    // Somebody has to answer in a terminal there, so this counts already now.
+    linux.until("the number", |s| {
+        status(s) == "asking" && s["laptops"][0]["server"] == true
+    });
+    connect(&mut linux, &mut mac);
+    let is_server = |state: &Value| {
+        let (laptop, device) = (&state["laptops"][0], &state["phone"]["devices"][0]);
+        (laptop["server"] == true, device["server"] == true)
+    };
+    assert_eq!(is_server(&linux.state()), (true, true));
+    assert_eq!(is_server(&mac.state()), (false, false));
+
+    // Also while it is away.
+    mac.kill();
+    linux.kill();
+    linux.start_again();
+    linux.until("both", |s| is_server(s) == (true, true));
+
+    // With a window it is a laptop again.
+    mac.start_again();
+    linux.until("the laptop", |s| status(s) == "open" && is_server(s) == (false, false));
 }
 
 #[test]

@@ -33,6 +33,8 @@ export interface LaptopInfo {
   /** Without the port, which is the same everywhere. */
   address: string;
   online: boolean;
+  /** It has no window. */
+  server?: boolean;
 }
 
 /** A file that this phone may load. */
@@ -67,15 +69,15 @@ export type FromLaptop =
   | Answer;
 
 type Greeting =
-  | { type: "compare"; code: string; laptop: string }
+  | { type: "compare"; code: string; laptop: string; server?: boolean }
   | { type: "refused" }
   | { type: "allowed"; token: string }
-  | { type: "welcome"; start_id: string; laptop: string; files?: boolean }
+  | { type: "welcome"; start_id: string; laptop: string; files?: boolean; server?: boolean }
   | { type: "tick" };
 
 export type Status =
   | { state: "open" }
-  | { state: "compare"; code: string; laptop: string }
+  | { state: "compare"; code: string; laptop: string; isServer: boolean }
   | { state: "refused" }
   /** Another laptop runs tabmux, but does not know this phone. */
   | { state: "found" }
@@ -83,7 +85,7 @@ export type Status =
   | { state: "lost"; since: number; reason: string | null };
 
 export interface LinkHooks {
-  onWelcome: (startId: string, laptop: string, showsFiles: boolean) => void;
+  onWelcome: (startId: string, laptop: string, can: { showsFiles: boolean; isServer: boolean }) => void;
   onMessage: (message: FromLaptop) => void;
   onOutput: (bytes: Uint8Array) => void;
   onStatus: (status: Status) => void;
@@ -231,7 +233,7 @@ export class Link {
         this.socket?.send(JSON.stringify({ type: "tick" }));
         break;
       case "compare":
-        this.update({ state: "compare", code: message.code, laptop: message.laptop });
+        this.update({ state: "compare", code: message.code, laptop: message.laptop, isServer: message.server ?? false });
         break;
       case "refused":
         if (this.elsewhere && !this.asking) {
@@ -247,7 +249,7 @@ export class Link {
         this.failures = 0;
         this.asking = false;
         this.update({ state: "open" });
-        this.hooks.onWelcome(message.start_id, message.laptop, message.files ?? false);
+        this.hooks.onWelcome(message.start_id, message.laptop, { showsFiles: message.files ?? false, isServer: message.server ?? false });
         break;
       default:
         this.hooks.onMessage(message);

@@ -23,6 +23,8 @@ export class Laptop {
   public startId: string | null = null;
   /** Its version can show files here. */
   public showsFiles = false;
+  /** It has no window where somebody could answer. */
+  public isServer: boolean;
   public readonly link: Link;
   public readonly outbox: Outbox;
   /** Empty for the one that the page came from. */
@@ -33,10 +35,12 @@ export class Laptop {
     this.id = id;
     this.name = info?.name ?? "";
     this.online = info?.online ?? true;
+    this.isServer = info?.server ?? false;
     this.link = new Link({
-      onWelcome: (startId, name, showsFiles) => {
+      onWelcome: (startId, name, { showsFiles, isServer }) => {
         this.name = name;
         this.showsFiles = showsFiles;
+        this.isServer = isServer;
         this.startId = startId;
         this.outbox.connected(startId);
         hooks.onWelcome(this);
@@ -48,6 +52,7 @@ export class Laptop {
       onOutput: (bytes) => hooks.onOutput(this, bytes),
       onStatus: (status) => {
         this.status = status;
+        if (status.state === "compare") this.isServer = status.isServer;
         if (status.state !== "open") {
           this.startId = null;
           this.outbox.disconnected();
@@ -73,10 +78,15 @@ export class Laptop {
     return this.status.state === "open";
   }
 
-  public update({ name, address, online }: LaptopInfo): void {
+  /** What to call it, and its sign. */
+  public get kind(): "laptop" | "server" {
+    return this.isServer ? "server" : "laptop";
+  }
+
+  public update({ name, address, online, server }: LaptopInfo): void {
     const isBack = online && !this.online;
     this.online = online;
-    if (!this.isOpen) this.name = name;
+    if (!this.isOpen) [this.name, this.isServer] = [name, server ?? false];
     this.link.address = withPort(address);
     if (isBack && this.status.state === "lost") this.link.wake();
   }

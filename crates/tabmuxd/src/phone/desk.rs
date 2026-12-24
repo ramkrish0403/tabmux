@@ -21,6 +21,9 @@ pub struct Settings {
     pub port: u16,
     devices: Vec<Device>,
     keys: Vec<Key>,
+    /// Those of the user's other computers that have no window.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    servers: Vec<String>,
 }
 
 impl Default for Settings {
@@ -31,6 +34,7 @@ impl Default for Settings {
             port: DEFAULT_PORT,
             devices: Vec::new(),
             keys: Vec::new(),
+            servers: Vec::new(),
         }
     }
 }
@@ -107,6 +111,7 @@ impl Desk {
             name: device.name.clone(),
             connected: self.connected.iter().any(|c| c.device == device.id),
             laptop: device.laptop,
+            server: device.laptop && self.settings.servers.contains(&device.node),
         });
         PhoneState {
             enabled: self.settings.enabled,
@@ -231,6 +236,18 @@ impl Desk {
         self.settings.keys.retain(|k| k.node != node);
         let node = node.into();
         self.settings.keys.push(Key { node, token });
+    }
+
+    pub fn servers(&self) -> &[String] {
+        &self.settings.servers
+    }
+
+    /// Notes what another computer says about itself.
+    pub fn note_server(&mut self, node: &str, is_server: bool) {
+        self.settings.servers.retain(|s| s != node);
+        if is_server {
+            self.settings.servers.push(node.into());
+        }
     }
 
     pub fn keys(&self) -> &[Key] {

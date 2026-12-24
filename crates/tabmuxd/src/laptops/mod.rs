@@ -45,6 +45,8 @@ struct Laptop {
     asking: bool,
     /// Its version can show its files here.
     shows_files: bool,
+    /// It has no window.
+    server: bool,
     /// Stay listed while it sleeps.
     workspaces: Vec<Workspace>,
     /// While it is connected.
@@ -78,6 +80,7 @@ impl Laptop {
             code: self.code.clone(),
             workspaces: workspaces.collect(),
             shows_files: self.shows_files,
+            server: self.server,
         })
     }
 
@@ -227,6 +230,7 @@ impl Laptops {
                     key,
                     asking: false,
                     shows_files: false,
+                    server: false,
                     workspaces: Vec::new(),
                     questions: None,
                     terminals: HashMap::new(),
@@ -240,6 +244,7 @@ impl Laptops {
             all.sort_by(|a, b| (&a.other.name, &a.other.id).cmp(&(&b.other.name, &b.other.id)));
         }
         for laptop in all.iter_mut() {
+            laptop.server = network.servers.contains(&laptop.other.id);
             let key = key(&laptop.other.id);
             if laptop.key != key {
                 // Allowed from the other side meanwhile, or forgotten.
@@ -336,7 +341,8 @@ impl Laptops {
                 },
             };
             match heard {
-                FromLaptop::Compare { code } => {
+                FromLaptop::Compare { code, server } => {
+                    self.phone.note_server(id, server).await;
                     self.with(id, |l| {
                         l.status = Some(LaptopStatus::Asking);
                         l.code = Some(code);
@@ -365,7 +371,8 @@ impl Laptops {
                     let token = self.phone.share_with(&goal.other).await;
                     link.say(&FromDevice::Share { token }).await?;
                 }
-                FromLaptop::Welcome { files } => {
+                FromLaptop::Welcome { files, server } => {
+                    self.phone.note_server(id, server).await;
                     self.with(id, |l| l.shows_files = files);
                     break;
                 }

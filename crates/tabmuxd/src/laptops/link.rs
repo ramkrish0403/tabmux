@@ -35,6 +35,8 @@ pub enum NoAnswer {
 pub enum FromLaptop {
     Compare {
         code: String,
+        #[serde(default)]
+        server: bool,
     },
     Refused,
     Allowed {
@@ -44,6 +46,9 @@ pub enum FromLaptop {
         /// It can be asked for files.
         #[serde(default)]
         files: bool,
+        /// It has no window.
+        #[serde(default)]
+        server: bool,
     },
     State {
         workspaces: Vec<Workspace>,
@@ -228,7 +233,10 @@ mod tests {
         let welcome = r#"{"type":"welcome","start_id":"a","laptop":"b"}"#;
         assert!(matches!(
             heard(welcome),
-            FromLaptop::Welcome { files: false }
+            FromLaptop::Welcome {
+                files: false,
+                server: false
+            }
         ));
         let state = r#"{"type":"state","workspaces":[
             {"id":"w","name":"n","new":true,"tabs":[{"id":"t","name":"n","new":1}]}]}"#;

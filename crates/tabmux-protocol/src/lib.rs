@@ -187,6 +187,9 @@ pub struct LaptopDto {
     /// Its version can show its files here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_files: bool,
+    /// It has no window, so somebody has to answer in a terminal there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server: bool,
 }
 
 /// A file of another laptop that can be shown.
@@ -294,6 +297,9 @@ pub struct PhoneDevice {
     /// It is a laptop that uses the terminals in its own sidebar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub laptop: bool,
+    /// It is one without a window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server: bool,
 }
 
 /// A device that waits to be allowed.
