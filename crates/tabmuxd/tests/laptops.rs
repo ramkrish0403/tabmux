@@ -22,6 +22,11 @@ case "$1" in
 esac
 "#;
 
+/// Says whether there is a desktop.
+const SYSTEMCTL: &str = r#"#!/bin/sh
+[ -e "$HOME/no-desktop" ] && echo LoadState=not-found || echo LoadState=loaded
+"#;
+
 /// Prints how it was started, then waits.
 const AGENT: &str = "#!/bin/sh\necho started\nexec sleep 60\n";
 
@@ -174,7 +179,11 @@ impl Laptop {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
-        for (name, script) in [("tailscale", TAILSCALE), ("claude", AGENT)] {
+        for (name, script) in [
+            ("tailscale", TAILSCALE),
+            ("systemctl", SYSTEMCTL),
+            ("claude", AGENT),
+        ] {
             std::fs::write(bin.join(name), script).unwrap();
             let executable = std::fs::Permissions::from_mode(0o755);
             std::fs::set_permissions(bin.join(name), executable).unwrap();
@@ -391,10 +400,13 @@ fn one_permission_counts_for_both() {
     linux.until("the Mac is back", |s| status(s) == "open");
 }
 
+/// A Mac always has a desktop.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_server_is_known_as_one() {
     let (mut linux, mut mac) = strangers();
     mac.kill();
+    std::fs::write(mac.dir.path().join("no-desktop"), "").unwrap();
     mac.start_as(&["serve"]);
     linux.until("the server is found", |s| status(s) == "found");
     linux.ask(json!({"connect_laptop": {"laptop_id": MAC.node}}));
@@ -416,8 +428,9 @@ fn a_server_is_known_as_one() {
     linux.start_again();
     linux.until("both", |s| is_server(s) == (true, true));
 
-    // With a window it is a laptop again.
-    mac.start_again();
+    // With a desktop it is a laptop, whoever starts it.
+    std::fs::remove_file(mac.dir.path().join("no-desktop")).unwrap();
+    mac.start_as(&["serve"]);
     linux.until("the laptop", |s| {
         status(s) == "open" && is_server(s) == (false, false)
     });

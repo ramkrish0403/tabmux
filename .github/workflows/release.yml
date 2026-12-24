@@ -68,35 +68,7 @@ jobs:
             - **Ubuntu / Pop!_OS / Debian:** Download `.deb` and run `sudo apt install ./tabmux_*.deb`
             - **Fedora / RHEL:** Download `.rpm` and run `sudo dnf install ./tabmux-*.rpm`
             - **Any Linux:** Download `.AppImage`, `chmod +x`, and run
-            - **A server, without a window:** `curl -fL https://github.com/${{ github.repository }}/releases/latest/download/tabmux-server-linux-$(uname -m).tar.gz | sudo tar -xz -C /usr/local/bin`, then `tabmux server on`
             - **macOS (Apple Silicon only):** Download `.dmg`, drag `tabmux.app` to Applications, then run `xattr -cr /Applications/tabmux.app` once (unsigned build)
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
-
-  # After the others, because they create the release.
-  publish-server:
-    needs: publish-tauri
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [ubuntu-24.04, ubuntu-24.04-arm]
-
-    runs-on: ${{ matrix.platform }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - run: npm ci
-
-      - name: Build and upload the package for servers
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.ref_name }}" "$(./scripts/build-server.sh)" --clobber

@@ -1,5 +1,4 @@
 //! What is different when the system starts `tabmuxd serve`, and not a window.
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
@@ -45,33 +44,18 @@ pub fn desktop() -> Vec<(String, String)> {
     known.map(|(name, is)| (name.into(), is.into())).collect()
 }
 
-/// There is no window on this computer where somebody could answer.
+/// This computer has no desktop, so there is no window where somebody could answer.
 pub fn is_server() -> bool {
     static IS_SERVER: OnceLock<bool> = OnceLock::new();
-    *IS_SERVER.get_or_init(|| {
-        let program = std::env::current_exe().and_then(|p| p.canonicalize());
-        SERVES.load(Ordering::Relaxed) && !program.is_ok_and(|p| has_window(&p))
-    })
+    *IS_SERVER.get_or_init(|| SERVES.load(Ordering::Relaxed) && !has_desktop())
 }
 
-/// The packages with a window have it beside `tabmuxd`. In the one for servers, `tabmux`
-/// is `tabmuxd` itself.
-fn has_window(program: &Path) -> bool {
-    let window = program.with_file_name("tabmux");
-    window != program && window.is_file()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn knows_whether_there_is_a_window() {
-        let dir = tempfile::tempdir().unwrap();
-        let [daemon, window] = ["tabmuxd", "tabmux"].map(|name| dir.path().join(name));
-        assert!(!has_window(&daemon));
-        std::fs::write(&window, "").unwrap();
-        assert!(has_window(&daemon));
-        assert!(!has_window(&window));
-    }
+/// Every Linux gives its sign-in screen this name. A Mac always has one.
+fn has_desktop() -> bool {
+    let mut asked = std::process::Command::new("systemctl");
+    asked.args(["show", "--property=LoadState", "display-manager.service"]);
+    cfg!(target_os = "macos")
+        || asked
+            .output()
+            .is_ok_and(|told| told.stdout.starts_with(b"LoadState=loaded"))
 }

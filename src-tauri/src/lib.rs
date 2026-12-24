@@ -836,6 +836,14 @@ fn install_cli(app: AppHandle) {
 pub fn run() {
     #[cfg(target_os = "macos")]
     cli_install::leave_link();
+    #[cfg(target_os = "linux")]
+    if gtk::init().is_err() {
+        eprintln!(
+            "There is no screen here for the window of tabmux.\n\
+             To use tabmux here from your phone or laptop: tabmux server on"
+        );
+        std::process::exit(1);
+    }
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let builder = builder

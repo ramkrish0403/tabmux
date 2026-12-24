@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +24,7 @@ echo "systemctl $*" >> "$HOME/asked"
 [ -e "$HOME/no-systemd" ] && { echo "Failed to connect to bus" >&2; exit 1; }
 case "$*" in *" start "*) [ -e "$HOME/still-ends" ] && rm "$HOME/still-ends" && exit 0 ;; esac
 case "$*" in
+  *display-manager*) [ -e "$HOME/desktop" ] && echo LoadState=loaded || echo LoadState=not-found ;;
   *show-environment) echo WAYLAND_DISPLAY=wayland-7; echo SECRET=no ;;
   *--now*|*" start "*) eval "set -- $(sed -n 's/^ExecStart=//p' "$HOME/.config/systemd/user/tabmux.service")"
     perl -e 'use POSIX; fork and exit; setsid; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; exec @ARGV' "$@" ;;
@@ -147,12 +148,9 @@ impl Computer {
 
     /// What `tabmux server` says when nobody can answer.
     fn told(&self, arguments: &[&str]) -> (bool, String) {
-        self.says(PROGRAM.as_ref(), &[&["server"], arguments].concat())
-    }
-
-    fn says(&self, program: &Path, arguments: &[&str]) -> (bool, String) {
-        let mut command = Command::new(program);
-        command.env_clear().envs(self.environment()).args(arguments);
+        let mut command = Command::new(PROGRAM);
+        command.env_clear().envs(self.environment());
+        command.arg("server").args(arguments);
         let done = command.stdin(Stdio::null()).output().unwrap();
         let text = [done.stdout, done.stderr].concat();
         (done.status.success(), String::from_utf8(text).unwrap())
@@ -371,7 +369,9 @@ async fn one_command_starts_it_and_lets_a_phone_in() {
     terminal.sees(&format!("http://server:{}", computer.port));
     let mut phone = computer.phone().await;
     let compare = phone.hears("compare").await;
-    assert_eq!(compare["server"], true);
+    // A Mac always has a desktop.
+    let is_server = |message: &Value| message["server"] == true;
+    assert_eq!(is_server(&compare), cfg!(target_os = "linux"));
     let code = compare["code"].as_str().unwrap();
     terminal.sees(&format!(
         "my-phone asks to connect. It shows {code}. Is that your phone?"
@@ -379,7 +379,8 @@ async fn one_command_starts_it_and_lets_a_phone_in() {
 
     terminal.answer("y");
     phone.hears("allowed").await;
-    assert_eq!(phone.hears("welcome").await["server"], true);
+    let welcome = phone.hears("welcome").await;
+    assert_eq!(is_server(&welcome), cfg!(target_os = "linux"));
     let said = terminal.ends();
     assert!(
         said.contains("my-phone is allowed. You can close this terminal."),
@@ -557,92 +558,13 @@ fn says_what_is_missing_from_tailscale() {
 mod linux {
     use super::*;
 
-    /// Everything is one file there, called `tabmux`.
-    fn package() -> Computer {
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_laptop_that_also_runs_without_a_window_is_no_server() {
         let computer = Computer::new();
-        std::fs::copy(PROGRAM, computer.path("bin/tabmux")).unwrap();
-        computer
-    }
-
-    fn tabmux(computer: &Computer, arguments: &[&str]) -> (bool, String) {
-        computer.says(&computer.path("bin/tabmux"), arguments)
-    }
-
-    #[test]
-    fn the_package_for_servers_explains_itself() {
-        let computer = package();
-        for arguments in [&[][..], &["--help"]] {
-            let (fine, said) = tabmux(&computer, arguments);
-            assert!(fine && said.contains("tabmux server on"), "{said}");
-        }
-        assert!(!computer.runs());
-        let version = concat!("tabmux ", env!("CARGO_PKG_VERSION"), "\n");
-        assert_eq!(tabmux(&computer, &["--version"]), (true, version.into()));
-        let (fine, said) = tabmux(&computer, &["open", "a.md"]);
-        assert!(!fine && said.contains("tabmux server on"), "{said}");
-    }
-
-    const CURL: &str = r#"#!/bin/sh
-case "$*" in *api.github.com*) cat "$HOME/release.json"; exit ;; esac
-echo "curl $*" >> "$HOME/asked"
-while [ "$1" != -o ]; do shift; done
-cp "$HOME/new.tar.gz" "$2"
-"#;
-
-    #[test]
-    fn the_package_for_servers_updates_itself() {
-        let computer = package();
-        computer.write("bin/curl", CURL);
-        let release = |version: &str| {
-            let name = format!("tabmux-server-linux-{}.tar.gz", std::env::consts::ARCH);
-            let assets = [("tabmux_9.9.9_amd64.deb", "deb"), (&name, "server")];
-            let assets = assets.map(|(name, at)| {
-                json!({"name": name, "browser_download_url": format!("https://example.com/{at}")})
-            });
-            let release = json!({"tag_name": version, "assets": assets});
-            computer.write("release.json", &release.to_string());
-        };
-        release(concat!("v", env!("CARGO_PKG_VERSION")));
-        let (fine, said) = tabmux(&computer, &["update"]);
-        assert!(fine && said.contains("up to date"), "{said}");
-
-        let pack = |content: &[u8]| {
-            std::fs::create_dir_all(computer.path("new")).unwrap();
-            std::fs::write(computer.path("new/tabmux"), content).unwrap();
-            let executable = std::fs::Permissions::from_mode(0o755);
-            std::fs::set_permissions(computer.path("new/tabmux"), executable).unwrap();
-            let mut tar = Command::new("tar");
-            tar.current_dir(computer.path("new"));
-            let packed = tar.args(["czf", "../new.tar.gz", "tabmux"]).status();
-            assert!(packed.unwrap().success());
-        };
-        let installed = || std::fs::read(computer.path("bin/tabmux")).unwrap();
-        release("v99.0.0");
-        let (fine, said) = tabmux(&computer, &["update", "--check"]);
-        assert!(fine && said.contains("v99.0.0"), "{said}");
-
-        // Something that does not run must not replace what works.
-        let old = installed();
-        pack(b"not a program");
-        let (fine, said) = tabmux(&computer, &["update"]);
-        assert!(!fine && said.contains("Nothing was changed"), "{said}");
-        assert!(installed() == old);
-
-        // The new version is the same program with something behind it.
-        let new = [&old[..], b"new"].concat();
-        pack(&new);
-        assert!(tabmux(&computer, &["server", "on"]).0);
-        let (fine, said) = tabmux(&computer, &["update", "--restart"]);
-        assert!(fine && said.contains("It runs again."), "{said}");
-        let asked = computer.read("asked");
-        assert!(asked.contains("https://example.com/server"), "{asked}");
-        assert!(installed() == new);
-        assert!(tabmux(&computer, &["--version"]).0);
-        assert!(computer.runs());
-        // Nothing is left behind.
-        let files = std::fs::read_dir(computer.path("bin")).unwrap();
-        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
-        assert_eq!(names.filter(|n| n.contains("tabmux")).count(), 1);
+        computer.write("desktop", "");
+        computer.told(&["on"]);
+        let compare = computer.phone().await.hears("compare").await;
+        assert_eq!(compare["server"], Value::Null);
     }
 
     #[test]

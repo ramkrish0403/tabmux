@@ -2,7 +2,6 @@ use tabmux_protocol::{default_config_dir, default_data_dir, default_socket_path}
 use tracing_subscriber::EnvFilter;
 
 mod hook;
-mod package;
 mod server_command;
 mod setup;
 
@@ -27,11 +26,6 @@ fn main() {
         Some("serve") => {
             tabmuxd::background::start();
             run();
-        }
-        _ if package::is_this() => {
-            finish(package::run(
-                &first.into_iter().chain(args).collect::<Vec<_>>(),
-            ));
         }
         // A window starts it like this. If it also runs without one, the system does that.
         None if server_command::start_service() => {}

@@ -1,10 +1,10 @@
 # tabmux on a server
 
-Chats and terminals run on a computer without a window. The phone and the laptops show them and type into them, as they do with a laptop. `tabmuxd` could do that already. What was missing: starting with the computer, letting the first device in without a window, and a package without one.
+Chats and terminals run on a computer without a window. The phone and the laptops show them and type into them, as they do with a laptop. `tabmuxd` could do that already. What was missing: starting with the computer, and letting the first device in without a window.
 
 ## In the terminal
 
-`tabmux server` is part of `tabmuxd`. In the packages with a window, `tabmux` passes it on, as with `hooks`.
+`tabmux server` is part of `tabmuxd`. `tabmux` passes it on, as with `hooks`.
 
 | Command | What it does |
 |---|---|
@@ -44,9 +44,13 @@ Closing the window asks: **Cancel**, **Stop everything** or **Keep running**. Th
 
 A server says so (`server`), because the texts differ: there is no window where somebody could choose Allow or press Enter. Older versions ignore it.
 
-## Package
+A server is a computer that runs `tabmuxd serve` and has no desktop. Every Linux calls its sign-in screen `display-manager.service`, so systemd knows. A Mac always has a desktop. A laptop that also runs without the window is therefore still a laptop.
 
-One file, `tabmux`, that needs nothing from the system it runs on (musl). `tabmux-server-linux-x86_64.tar.gz` and `…-aarch64.tar.gz` are part of each release. They are no `.deb`, because `tabmux update` of older versions takes the first `.deb` it finds. `tabmux update` replaces the file, but only by one that runs, and offers to start again.
+## One package
+
+A server gets the same package as a laptop. Opening the window is then the same everywhere: `tabmux` connects to what already runs. Without a screen it says so, and names `tabmux server on`.
+
+There was a package without the window, a single file. It was removed before its first release: with both on one computer, `tabmux` meant two programs. The price is about 700 MB of libraries on a server without a desktop, and no ARM and no Linux older than Ubuntu 24.04, for which there are no packages with a window either.
 
 ## Where the window finds it
 

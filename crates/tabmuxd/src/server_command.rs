@@ -5,14 +5,13 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
-use tabmux_protocol::release::prompt_yes;
 use tabmux_protocol::{
     default_socket_path, ClientRequest, PhoneDevice, PhoneFix, PhoneState, RequestEnvelope,
     ResponsePayload, ServerMessage, StateSnapshot,
 };
 use tabmuxd::service::{self, Starts};
 
-pub const USAGE: &str = "\
+const USAGE: &str = "\
 USAGE:
   tabmux server on              Run in the background, start with this computer, and let your phone in
   tabmux server allow           Let another device in
@@ -58,7 +57,9 @@ fn this_program() -> Result<PathBuf, String> {
 fn switch_on() -> Result<(), String> {
     let program = this_program()?;
     if std::env::var_os("APPDIR").is_some_and(|image| program.starts_with(image)) {
-        return Err("An AppImage cannot run in the background. Install tabmux as a .deb or .rpm, or the package for servers.".into());
+        return Err(
+            "An AppImage cannot run in the background. Install tabmux as a .deb or .rpm.".into(),
+        );
     }
     let starts = service::switch_on(&program)?;
     start(&program)?;
@@ -278,7 +279,7 @@ fn phone_of(state: StateSnapshot) -> Result<PhoneState, String> {
     })
 }
 
-pub fn is_running() -> bool {
+fn is_running() -> bool {
     find_the_socket();
     connect().is_some()
 }
@@ -311,7 +312,7 @@ fn start(program: &Path) -> Result<(), String> {
 }
 
 /// This may be typed in one of the terminals that end with it, so something else does it.
-pub fn restart(program: &Path) -> Result<(), String> {
+fn restart(program: &Path) -> Result<(), String> {
     if !is_running() {
         return Err("tabmux is not running. Start it: tabmux server on".into());
     }
@@ -339,6 +340,19 @@ fn stop() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
+}
+
+/// Everything but a clear yes means no, and so does having nobody to ask.
+fn prompt_yes(question: &str) -> Result<bool, String> {
+    if !std::io::stdin().is_terminal() {
+        return Ok(false);
+    }
+    print!("{question} [y/N] ");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let read = std::io::stdin().read_line(&mut line);
+    read.map_err(|e| format!("failed to read input: {e}"))?;
+    Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
 }
 
 /// Starts something that outlives this terminal.

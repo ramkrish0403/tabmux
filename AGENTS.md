@@ -18,11 +18,11 @@ Core UI scope is intentionally minimal:
 - `crates/tabmuxd/` — Standalone headless PTY daemon (`portable-pty` + headless `vt100::Parser` + Linux/macOS foreground process & `cwd` inspection + atomic `session.json` persistence + coding-agent resume rules for `claude`, `codex`, `agy`, `pi`).
 - `src-tauri/` — Thin Tauri v2 desktop shell, Unix-socket client (`daemon_client.rs`), native OS clipboard & external URL commands (`lib.rs`), Markdown/HTML/image path resolver + lazy loopback preview server (`preview.rs`), browser pages and profiles (`browser/`), and CLI subcommands (`open`, `update` in `main.rs` / `update.rs`). Intentionally excluded from the root Cargo workspace so `tabmux-protocol` and `tabmuxd` can build and test without GTK/WebKit2GTK headers.
 - `crates/tabmuxd/src/laptops/` — The connection to `tabmuxd` on the user's other laptops, whose terminals the window can use too.
-- `crates/tabmuxd/src/{server_command,service,background,package}.rs` — Running without a window: `tabmux server`, the service of the system, and the package for servers.
+- `crates/tabmuxd/src/{server_command,service,background}.rs` — Running without a window: `tabmux server`, and the service of the system.
 - `src/phone/` — The page for the user's phone, built separately (`npm run build:phone`) into `crates/tabmuxd/dist` and served by `tabmuxd` (`crates/tabmuxd/src/phone/`).
 - `src/` — Lean TypeScript + CSS + `@xterm/xterm` frontend (no frontend framework; keep dependencies and RAM footprint minimal).
 - `docs/superpowers/specs/` — Architecture & design specs.
-- `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri, and `build-server.sh` for the package for servers.
+- `scripts/` — `dev.sh` and `build-release.sh` helpers that compile and stage the `tabmuxd` sidecar before invoking Tauri.
 
 ## Build, Test & Verification Commands
 
@@ -145,8 +145,9 @@ Preserve these behaviors when modifying the codebase:
    - Tests must never reach the real systemd, launchd or Tailscale of whoever runs them. `find_the_socket` finds the user's own folder even with an empty environment, so `tests/server_mode.rs` puts stand-ins first in the `PATH` and always sets `TABMUX_SOCKET`.
    - `tabmux server restart` may be typed in a terminal that ends with it. The part that waits and starts again is a process of its own.
    - On `SIGTERM` `tabmuxd` saves everything and ends programs gently. The service gives it a minute for that.
-   - In the package for servers `tabmuxd` itself is called `tabmux` (`package::is_this`). It must work without any library of the system, so build it with `scripts/build-server.sh` (musl) after adding a dependency.
-   - Its archives are called `tabmux-server-linux-<arch>.tar.gz`, because `tabmux update` looks for that name. Never add a second `.deb` or `.rpm` to a release: `tabmux update` with a window takes the first one.
+   - Servers use the same package as laptops. `background::is_server` tells them apart by whether there is a desktop. In `tests/laptops.rs` a stand-in for `systemctl` answers that.
+   - `tabmux` must say what to do where no window can open (`run` in `src-tauri/src/lib.rs`), and every subcommand must work there.
+   - Never add a second `.deb` or `.rpm` to a release: `tabmux update` takes the first one.
 
 ## Release & Versioning Checklist
 
@@ -155,4 +156,4 @@ When cutting a release (`vX.Y.Z`), keep the version synchronized across all mani
 - `package.json` and `package-lock.json`
 - `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`
 
-Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` `.dmg`, no Intel) installers to the GitHub Release, and then the packages for servers (`publish-server`).
+Pushing a `v*` tag triggers `.github/workflows/release.yml` to build and attach Linux (`.deb`, `.rpm`, `.AppImage`) and macOS (`aarch64` `.dmg`, no Intel) installers to the GitHub Release.

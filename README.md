@@ -48,13 +48,6 @@ chmod +x tabmux_*_amd64.AppImage
 
 Intel Macs are not supported.
 
-### A server, without a window
-```bash
-curl -fL https://github.com/ramkrish0403/tabmux/releases/latest/download/tabmux-server-linux-$(uname -m).tar.gz | sudo tar -xz -C /usr/local/bin
-tabmux server on
-```
-It is a single file for any Linux, on Intel, AMD and ARM. [More below](#on-a-server).
-
 ## CLI Commands
 ```bash
 tabmux hooks status      # inspect integration files without changing them
@@ -133,7 +126,7 @@ Both laptops need a version with this feature. After updating, close the window 
 
 Your chats go on there while every laptop sleeps, and your phone and your laptops use them as if they ran on one of yours.
 
-1. Install tabmux on it, as [above](#a-server-without-a-window), and the agents you use. A computer that has tabmux with a window already has everything.
+1. Install tabmux on it, with the same `.deb` or `.rpm` as [above](#install-prebuilt-binaries), and the agents you use. It needs no screen, but an Intel or AMD processor and a system as new as Ubuntu 24.04.
 2. Install [Tailscale](https://tailscale.com) and sign in with `sudo tailscale up`, to the same account as on your phone. Do not give the server a tag: it would no longer count as yours.
 3. Run `tabmux server on`. It shows an address. Open that on your phone, compare the number, and type `y`.
 
@@ -150,10 +143,11 @@ Your chats go on there while every laptop sleeps, and your phone and your laptop
 - **Signing in to the agents** works as usual: start one in a tab and follow what it says. The link opens on your phone.
 - **After a restart** your tabs are back, and known chats go on where they were.
 - **An ended shell** can be started again from the phone.
-- **Update** with `sudo tabmux update`, then `tabmux server restart`.
+- **Update** with `tabmux update --restart`.
+- **With a screen**, open tabmux there as on a laptop. The window shows what already runs, and closing it stops nothing.
 - **Web pages** need a window, so browser tabs stay on your laptops.
 
-**On a laptop** the same commands work beside the window. Closing the window then never stops anything, and does not ask.
+**On a laptop** the same commands work beside the window. Open and close the window as you like: it always shows the same terminals, and closing it neither stops anything nor asks.
 
 ## Browser tabs
 

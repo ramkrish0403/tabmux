@@ -48,26 +48,3 @@ jobs:
           mkdir -p src-tauri/binaries
           cp target/debug/tabmuxd "src-tauri/binaries/tabmuxd-${TARGET_TRIPLE}"
           cargo test --manifest-path src-tauri/Cargo.toml
-
-  server:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
-
-    runs-on: ${{ matrix.os }}
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - run: npm ci
-
-      - name: Build the package for servers
-        run: ./scripts/build-server.sh
