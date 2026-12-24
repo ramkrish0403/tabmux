@@ -511,7 +511,7 @@ export class TabmuxApp {
       const state = stateOf(tab);
       const agent = (tab.agent && AGENTS[tab.agent.tool]?.name) ?? { browser: "web page", terminal: "terminal" }[tab.kind as string] ?? "file";
       return {
-        kind: "tab", text: tab.name, words: `${also} ${agent} ${words(tab)}`,
+        id: tab.id, kind: "tab", text: tab.name, words: `${also} ${agent} ${words(tab)}`,
         rank: tab.id === onScreen ? -1 : state ? ranks[state] : ws.active_tab_id === tab.id ? 1 : 0,
         sub: [where, detail(tab)].filter(Boolean).join(" · "),
         icon: () => this.tabIcon(tab, "go-to"), sign: () => sign(state),
@@ -519,13 +519,13 @@ export class TabmuxApp {
       };
     }));
     const files = workspaces.flatMap(({ ws, where, words: also }) => this.files.of(ws.id).map((file): Place => ({
-      kind: "file", text: file.name, words: `${file.path} ${also} file`, rank: file.modified_ms,
+      id: `${ws.id} ${file.path}`, kind: "file", text: file.name, words: `${file.path} ${also} file`, rank: file.modified_ms,
       sub: `${where} · ${file.folder}`, key: ageText(file.modified_ms, now),
       icon: () => icon(file.kind === "image" ? "image" : "file", 2),
       open: () => void this.openFile(ws, file),
     })));
     const command = (text: string, picture: Parameters<typeof icon>[0], open: () => void, key = ""): Place =>
-      ({ kind: "command", text, words: "", rank: 0, icon: () => icon(picture, 2), key, open });
+      ({ id: text, kind: "command", text, words: "", rank: 0, icon: () => icon(picture, 2), key, open });
     return [...tabs, ...files,
       command("New tab…", "plus", () => this.toggleNewTabMenu()),
       command("New workspace…", "folder", () => void this.chooseFolder(), this.key("New workspace")),

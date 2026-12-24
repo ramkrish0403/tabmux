@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { find, type Place } from "./goTo";
 
-const place = (kind: Place["kind"], text: string, words = "", rank = 0): Place => ({ kind, text, words, rank, open: () => {} });
+const place = (kind: Place["kind"], text: string, words = "", rank = 0): Place => ({ id: text, kind, text, words, rank, open: () => {} });
 const all = [
   place("tab", "shell", "Notes linux"),
   place("tab", "Apple Pay", "Shop linux Claude Code", 4),

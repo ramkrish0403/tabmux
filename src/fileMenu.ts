@@ -20,6 +20,7 @@ export class FileMenu {
   private ws: WorkspaceDto | null = null;
   private readonly lists = new Map<string, ListedFile[]>();
   private readonly asked = new Map<string, number>();
+  private drawn = "";
 
   constructor(
     private readonly button: HTMLElement,
@@ -73,9 +74,19 @@ export class FileMenu {
 
   private draw(): void {
     const files = this.ws ? this.of(this.ws.id) : [];
+    // Most news is about something else, and the list may be scrolled or in use.
+    const key = JSON.stringify([this.ws?.id, this.ws?.name, files]);
+    if (key === this.drawn) return;
+    this.drawn = key;
     this.button.hidden = files.length === 0;
     this.button.replaceChildren(icon("file", 2), "Files", h("small", {}, String(files.length)));
-    if (this.popup.shows("files")) this.popup.draw(this.content());
+    this.popup.update(() => {
+      if (!this.popup.shows("files")) return;
+      const scrolled = () => this.popup.element.querySelector(".scrolls");
+      const top = scrolled()?.scrollTop ?? 0;
+      this.popup.draw(this.content());
+      scrolled()?.scrollTo({ top });
+    });
   }
 
   private toggle(): void {

@@ -48,13 +48,28 @@ export class Popup {
   private opening: Opening | null = null;
   private anchor: DOMRect | null = null;
   private answer: ((yes: boolean) => void) | null = null;
+  private isPressed = false;
+  /** What to do once the mouse button is up again. */
+  private later: (() => void) | null = null;
 
   constructor(root: HTMLElement, private readonly hooks: PopupHooks) {
     root.appendChild(this.element);
     this.element.addEventListener("mousedown", (ev) => {
       // Leaves the keyboard where it is.
       if (!(ev.target as Element).closest("input")) ev.preventDefault();
+      this.isPressed = ev.button === 0;
     });
+    const released = () => {
+      // The click itself comes right after this event.
+      window.setTimeout(() => {
+        this.isPressed = false;
+        const { later } = this;
+        this.later = null;
+        later?.();
+      });
+    };
+    window.addEventListener("mouseup", released);
+    window.addEventListener("blur", released);
     this.element.addEventListener("mousemove", (ev) => {
       const choice = (ev.target as Element).closest<HTMLElement>(".choice:not(:disabled)");
       if (choice) this.mark(choice);
@@ -103,6 +118,13 @@ export class Popup {
     this.element.className = `pop ${opening.className ?? ""}`;
     this.element.hidden = false;
     this.draw(opening.content);
+  }
+
+  /** Draws news into it. Replacing a choice while it is pressed would lose the click,
+   * so that waits. It may be closed by then. */
+  public update(draw: () => void): void {
+    if (this.isPressed) this.later = draw;
+    else draw();
   }
 
   /** Shows something else in the same place. */

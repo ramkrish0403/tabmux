@@ -3,6 +3,8 @@ import type { Popup } from "./popup";
 
 /** Something that can be opened by its name. */
 export interface Place {
+  /** Stays the same while its name and place in the list change. */
+  id: string;
   kind: "tab" | "file" | "command";
   text: string;
   /** What else it can be found by: its workspace, computer or agent. */
@@ -47,6 +49,7 @@ export class GoTo {
     "aria-label": "Go to", autocomplete: "off", spellcheck: "false",
   });
   private readonly results = h("div", { class: "results" });
+  private shown: Place[] = [];
 
   constructor(private readonly popup: Popup, private readonly places: () => Place[]) {
     this.input.addEventListener("input", () => this.draw(true));
@@ -62,12 +65,16 @@ export class GoTo {
 
   /** Call when there may be more places. */
   public refresh(): void {
-    if (this.popup.shows("go-to")) this.draw(false);
+    this.popup.update(() => {
+      if (this.popup.shows("go-to")) this.draw(false);
+    });
   }
 
   private draw(startsOver: boolean): void {
     const marked = [...this.results.querySelectorAll(".choice")].findIndex((choice) => choice.classList.contains("marked"));
+    const markedId = this.shown[marked]?.id;
     const found = find(this.input.value, this.places());
+    this.shown = found;
     const choices = found.map((place) => this.popup.choice({
       text: place.text, sub: place.sub, key: place.key, icon: place.icon?.(), sign: place.sign?.(), action: place.open,
     }));
@@ -76,7 +83,7 @@ export class GoTo {
       return part.length > 0 ? [h("h6", {}, title), ...part] : [];
     }));
     if (found.length === 0) this.results.append(h("p", {}, "Nothing with that name"));
-    this.popup.mark(choices[startsOver ? 0 : Math.max(0, marked)]);
+    this.popup.mark(choices[startsOver ? 0 : Math.max(0, found.findIndex((place) => place.id === markedId))]);
     this.popup.place();
   }
 }
