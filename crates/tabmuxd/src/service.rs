@@ -96,8 +96,13 @@ mod system {
         }
     }
 
-    /// The service is told to stop before anything it started. `tabmuxd` ends programs
-    /// itself, after it saved what they show.
+    /// Starts it now, if it does not run already.
+    pub fn start() -> Result<(), String> {
+        systemctl(&["start", NAME]).map(drop)
+    }
+
+    /// `tabmuxd` ends programs itself, after it saved what they show. What users sent to
+    /// the background goes on, as it does when a window is closed.
     pub fn unit(program: &Path) -> String {
         format!(
             "[Unit]\n\
@@ -105,7 +110,7 @@ mod system {
              \n\
              [Service]\n\
              ExecStart={} serve\n\
-             KillMode=mixed\n\
+             KillMode=process\n\
              TimeoutStopSec=60\n\
              Restart=on-failure\n\
              RestartSec=2\n\
@@ -177,6 +182,12 @@ mod system {
         }
     }
 
+    /// Starts it now, if it does not run already.
+    pub fn start() -> Result<(), String> {
+        let service = format!("{}/{NAME}", domain());
+        run("launchctl", &["kickstart", &service]).map(drop)
+    }
+
     fn domain() -> String {
         format!("gui/{}", user_id())
     }
@@ -203,4 +214,4 @@ mod system {
     }
 }
 
-pub use system::{file, starts, switch_off, switch_on};
+pub use system::{file, start, starts, switch_off, switch_on};

@@ -1,26 +1,30 @@
 //! `tabmux server`: keeps tabmux running without a window, and lets devices in from a
 //! terminal.
-use std::io::{BufRead, IsTerminal, Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+use tabmux_protocol::release::prompt_yes;
 use tabmux_protocol::{
     default_socket_path, ClientRequest, PhoneDevice, PhoneFix, PhoneState, RequestEnvelope,
     ResponsePayload, ServerMessage, StateSnapshot,
 };
 use tabmuxd::service::{self, Starts};
 
-const USAGE: &str = "\
+pub const USAGE: &str = "\
 USAGE:
   tabmux server on              Run in the background, start with this computer, and let your phone in
   tabmux server allow           Let another device in
   tabmux server                 Show whether it runs, its address, and who may use it
   tabmux server remove <name>   Take the permission back
+  tabmux server restart         Start again, for example after an update
   tabmux server off             No longer start with this computer";
 
 const LOOK_AGAIN: Duration = Duration::from_millis(250);
-const PATIENCE: Duration = Duration::from_secs(20);
+const SOON: Duration = Duration::from_secs(3);
+/// It ends programs one by one, and gives each a moment to save its chat.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
     find_the_socket();
@@ -30,6 +34,9 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
         ["on"] => switch_on(),
         ["allow"] => allow(),
         ["remove", name] => remove(name),
+        ["restart"] => restart(&this_program()?),
+        // Not for people, see `restart`.
+        ["finish-restart"] => finish_restart(),
         ["off"] => switch_off(),
         _ => Err(USAGE.into()),
     }
@@ -43,19 +50,18 @@ fn find_the_socket() {
     }
 }
 
-fn switch_on() -> Result<(), String> {
+fn this_program() -> Result<PathBuf, String> {
     let program = std::env::current_exe().and_then(|p| p.canonicalize());
-    let program = program.map_err(|e| e.to_string())?;
+    program.map_err(|e| e.to_string())
+}
+
+fn switch_on() -> Result<(), String> {
+    let program = this_program()?;
     if std::env::var_os("APPDIR").is_some_and(|image| program.starts_with(image)) {
         return Err("An AppImage cannot run in the background. Install tabmux as a .deb or .rpm, or the package for servers.".into());
     }
     let starts = service::switch_on(&program)?;
-    if !runs_soon(Duration::from_secs(2)) {
-        start(&program)?;
-        if !runs_soon(PATIENCE) {
-            return Err("tabmux did not start.".into());
-        }
-    }
+    start(&program)?;
     println!("tabmux now runs in the background{}", when(&starts));
     let request = ClientRequest::SetPhone {
         enabled: Some(true),
@@ -109,7 +115,7 @@ fn let_one_in(phone: &PhoneState) -> Result<(), String> {
         let kind = if request.laptop { "laptop" } else { "phone" };
         let (name, code) = (&request.name, &request.code);
         let question = format!("\n{name} asks to connect. It shows {code}. Is that your {kind}?");
-        let allow = says_yes(&question)?;
+        let allow = prompt_yes(&question)?;
         let answer = ClientRequest::AnswerPhone {
             request_id: request.id.clone(),
             allow,
@@ -209,15 +215,11 @@ fn switch_off() -> Result<(), String> {
         n => format!("It still runs, and {n} agents are working. Stop it now?"),
     };
     println!("Your tabs are kept.");
-    if !says_yes(&question)? {
+    if !prompt_yes(&question)? {
         println!("It goes on for now. Stop it later: tabmux server off");
         return Ok(());
     }
-    ask(ClientRequest::Shutdown)?;
-    let end = Instant::now() + PATIENCE;
-    while connect().is_some() && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    stop()?;
     println!("Stopped.");
     Ok(())
 }
@@ -276,24 +278,65 @@ fn phone_of(state: StateSnapshot) -> Result<PhoneState, String> {
     })
 }
 
-/// Everything but a clear yes means no.
-fn says_yes(question: &str) -> Result<bool, String> {
-    print!("{question} [y/N] ");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let read = std::io::stdin().lock().read_line(&mut line);
-    if read.map_err(|e| e.to_string())? == 0 {
-        println!();
-    }
-    Ok(matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+pub fn is_running() -> bool {
+    find_the_socket();
+    connect().is_some()
 }
 
-/// Starts it without the help of the system. It outlives this terminal.
+/// Lets the system start it, if the user switched that on.
+pub fn start_service() -> bool {
+    find_the_socket();
+    service::is_on() && service::start().is_ok() && runs_soon(SOON)
+}
+
 fn start(program: &Path) -> Result<(), String> {
+    if start_service() || runs_soon(Duration::ZERO) {
+        return Ok(());
+    }
+    spawn(program, &["serve"])?;
+    match runs_soon(PATIENCE) {
+        true => Ok(()),
+        false => Err("tabmux did not start.".into()),
+    }
+}
+
+/// This may be typed in one of the terminals that end with it, so something else does it.
+pub fn restart(program: &Path) -> Result<(), String> {
+    if !is_running() {
+        return Err("tabmux is not running. Start it: tabmux server on".into());
+    }
+    println!("Starting tabmux again…");
+    let done = spawn(program, &["server", "finish-restart"])?.wait();
+    match done.is_ok_and(|status| status.success()) {
+        true => println!("It runs again."),
+        false => return Err("tabmux did not start again. Try: tabmux server on".into()),
+    }
+    Ok(())
+}
+
+fn finish_restart() -> Result<(), String> {
+    stop()?;
+    start(&this_program()?)
+}
+
+fn stop() -> Result<(), String> {
+    ask(ClientRequest::Shutdown)?;
+    let end = Instant::now() + PATIENCE;
+    while connect().is_some() {
+        if Instant::now() > end {
+            return Err("tabmux does not stop.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
+/// Starts something that outlives this terminal.
+fn spawn(program: &Path, arguments: &[&str]) -> Result<Child, String> {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new(program);
     command
-        .arg("serve")
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -303,7 +346,7 @@ fn start(program: &Path) -> Result<(), String> {
             Ok(())
         });
     }
-    command.spawn().map(drop).map_err(|e| e.to_string())
+    command.spawn().map_err(|e| e.to_string())
 }
 
 fn runs_soon(patience: Duration) -> bool {

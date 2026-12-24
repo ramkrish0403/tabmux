@@ -317,7 +317,9 @@ fn friends() -> (Laptop, Laptop) {
 }
 
 fn connect(linux: &mut Laptop, mac: &mut Laptop) {
-    linux.until("the Mac is found", |s| status(s) == "found" || status(s) == "asking");
+    linux.until("the Mac is found", |s| {
+        status(s) == "found" || status(s) == "asking"
+    });
     linux.ask(json!({"connect_laptop": {"laptop_id": MAC.node}}));
     let request = mac.until("the question", |s| s["phone"]["requests"][0].is_object());
     let request = &request["phone"]["requests"][0];
@@ -416,7 +418,9 @@ fn a_server_is_known_as_one() {
 
     // With a window it is a laptop again.
     mac.start_again();
-    linux.until("the laptop", |s| status(s) == "open" && is_server(s) == (false, false));
+    linux.until("the laptop", |s| {
+        status(s) == "open" && is_server(s) == (false, false)
+    });
 }
 
 #[test]

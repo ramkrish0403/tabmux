@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::io::{Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,7 +23,8 @@ const SYSTEMCTL: &str = r#"#!/bin/sh
 echo "systemctl $*" >> "$HOME/asked"
 [ -e "$HOME/no-systemd" ] && { echo "Failed to connect to bus" >&2; exit 1; }
 case "$*" in
-  *--now*) eval "set -- $(sed -n 's/^ExecStart=//p' "$HOME/.config/systemd/user/tabmux.service")"
+  *show-environment) echo WAYLAND_DISPLAY=wayland-7; echo SECRET=no ;;
+  *--now*|*" start "*) eval "set -- $(sed -n 's/^ExecStart=//p' "$HOME/.config/systemd/user/tabmux.service")"
     perl -e 'use POSIX; fork and exit; setsid; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; exec @ARGV' "$@" ;;
 esac
 "#;
@@ -39,7 +40,8 @@ esac
 
 const LAUNCHCTL: &str = r#"#!/bin/sh
 echo "launchctl $*" >> "$HOME/asked"
-[ "$1" = bootstrap ] || exit 0
+case "$1" in bootstrap|kickstart) ;; *) exit 0 ;; esac
+set -- "$1" "$2" "$HOME/Library/LaunchAgents/dev.tabmux.server.plist"
 program=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:0" "$3")
 argument=$(/usr/libexec/PlistBuddy -c "Print :ProgramArguments:1" "$3")
 perl -e 'use POSIX; fork and exit; setsid; open STDOUT, ">/dev/null"; open STDERR, ">/dev/null"; exec @ARGV' "$program" "$argument"
@@ -143,9 +145,12 @@ impl Computer {
 
     /// What `tabmux server` says when nobody can answer.
     fn told(&self, arguments: &[&str]) -> (bool, String) {
-        let mut command = Command::new(PROGRAM);
-        command.env_clear().envs(self.environment());
-        command.arg("server").args(arguments);
+        self.says(PROGRAM.as_ref(), &[&["server"], arguments].concat())
+    }
+
+    fn says(&self, program: &Path, arguments: &[&str]) -> (bool, String) {
+        let mut command = Command::new(program);
+        command.env_clear().envs(self.environment()).args(arguments);
         let done = command.stdin(Stdio::null()).output().unwrap();
         let text = [done.stdout, done.stderr].concat();
         (done.status.success(), String::from_utf8(text).unwrap())
@@ -178,15 +183,18 @@ impl Computer {
 
     /// Types into the first tab.
     fn enter(&self, line: &str) {
-        let mut window = self.connect();
-        let state = ask(&mut window, json!("get_state"));
-        let tab = &state["state"]["workspaces"][0]["tabs"][0]["id"];
-        let data = format!("{line}\n").into_bytes();
-        ask(
-            &mut window,
-            json!({"write_input": {"tab_id": tab, "data": data}}),
-        );
+        type_into(self.connect(), line);
     }
+}
+
+fn type_into(mut window: UnixStream, line: &str) {
+    let state = ask(&mut window, json!("get_state"));
+    let tab = &state["state"]["workspaces"][0]["tabs"][0]["id"];
+    let data = format!("{line}\n").into_bytes();
+    ask(
+        &mut window,
+        json!({"write_input": {"tab_id": tab, "data": data}}),
+    );
 }
 
 impl Drop for Computer {
@@ -464,6 +472,41 @@ fn switching_it_off_asks_before_it_stops_what_runs() {
 }
 
 #[test]
+fn starts_again_even_from_its_own_terminal() {
+    let computer = Computer::new();
+    computer.told(&["on"]);
+    computer.enter("cd; echo $$ > first");
+    until("the shell", || {
+        computer.path("first").exists().then_some(())
+    });
+    computer.enter(&format!("{PROGRAM} server restart"));
+    let first = computer.read("first");
+    until("another shell", || {
+        if let Ok(window) = UnixStream::connect(computer.path("sock")) {
+            type_into(window, "cd; echo $$ > second");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let second = computer.read("second");
+        (!second.is_empty() && second != first).then_some(())
+    });
+    assert!(computer.told(&["restart"]).0);
+    assert!(computer.runs());
+}
+
+#[test]
+fn a_window_uses_the_service_if_it_is_on() {
+    let mut computer = Computer::new();
+    computer.told(&["on"]);
+    ask(&mut computer.connect(), json!("shutdown"));
+    until("the end", || (!computer.runs()).then_some(()));
+    // What the window does when it finds none.
+    computer.start(&[]);
+    let mut started = computer.daemon.take().unwrap();
+    let status = until("the hand-over", || started.try_wait().unwrap());
+    assert!(status.success() && computer.runs());
+}
+
+#[test]
 fn windows_hear_that_it_stays_on() {
     let mut computer = Computer::new();
     computer.start(&[]);
@@ -496,6 +539,94 @@ fn says_what_is_missing_from_tailscale() {
 #[cfg(target_os = "linux")]
 mod linux {
     use super::*;
+
+    /// Everything is one file there, called `tabmux`.
+    fn package() -> Computer {
+        let computer = Computer::new();
+        std::fs::copy(PROGRAM, computer.path("bin/tabmux")).unwrap();
+        computer
+    }
+
+    fn tabmux(computer: &Computer, arguments: &[&str]) -> (bool, String) {
+        computer.says(&computer.path("bin/tabmux"), arguments)
+    }
+
+    #[test]
+    fn the_package_for_servers_explains_itself() {
+        let computer = package();
+        for arguments in [&[][..], &["--help"]] {
+            let (fine, said) = tabmux(&computer, arguments);
+            assert!(fine && said.contains("tabmux server on"), "{said}");
+        }
+        assert!(!computer.runs());
+        let version = concat!("tabmux ", env!("CARGO_PKG_VERSION"), "\n");
+        assert_eq!(tabmux(&computer, &["--version"]), (true, version.into()));
+        let (fine, said) = tabmux(&computer, &["open", "a.md"]);
+        assert!(!fine && said.contains("tabmux server on"), "{said}");
+    }
+
+    const CURL: &str = r#"#!/bin/sh
+case "$*" in *api.github.com*) cat "$HOME/release.json"; exit ;; esac
+echo "curl $*" >> "$HOME/asked"
+while [ "$1" != -o ]; do shift; done
+cp "$HOME/new.tar.gz" "$2"
+"#;
+
+    #[test]
+    fn the_package_for_servers_updates_itself() {
+        let computer = package();
+        computer.write("bin/curl", CURL);
+        let release = |version: &str| {
+            let name = format!("tabmux-server-linux-{}.tar.gz", std::env::consts::ARCH);
+            let assets = [("tabmux_9.9.9_amd64.deb", "deb"), (&name, "server")];
+            let assets = assets.map(|(name, at)| {
+                json!({"name": name, "browser_download_url": format!("https://example.com/{at}")})
+            });
+            let release = json!({"tag_name": version, "assets": assets});
+            computer.write("release.json", &release.to_string());
+        };
+        release(concat!("v", env!("CARGO_PKG_VERSION")));
+        let (fine, said) = tabmux(&computer, &["update"]);
+        assert!(fine && said.contains("up to date"), "{said}");
+
+        let pack = |content: &[u8]| {
+            std::fs::create_dir_all(computer.path("new")).unwrap();
+            std::fs::write(computer.path("new/tabmux"), content).unwrap();
+            let executable = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(computer.path("new/tabmux"), executable).unwrap();
+            let mut tar = Command::new("tar");
+            tar.current_dir(computer.path("new"));
+            let packed = tar.args(["czf", "../new.tar.gz", "tabmux"]).status();
+            assert!(packed.unwrap().success());
+        };
+        let installed = || std::fs::read(computer.path("bin/tabmux")).unwrap();
+        release("v99.0.0");
+        let (fine, said) = tabmux(&computer, &["update", "--check"]);
+        assert!(fine && said.contains("v99.0.0"), "{said}");
+
+        // Something that does not run must not replace what works.
+        let old = installed();
+        pack(b"not a program");
+        let (fine, said) = tabmux(&computer, &["update"]);
+        assert!(!fine && said.contains("Nothing was changed"), "{said}");
+        assert!(installed() == old);
+
+        // The new version is the same program with something behind it.
+        let new = [&old[..], b"new"].concat();
+        pack(&new);
+        assert!(tabmux(&computer, &["server", "on"]).0);
+        let (fine, said) = tabmux(&computer, &["update", "--restart"]);
+        assert!(fine && said.contains("It runs again."), "{said}");
+        let asked = computer.read("asked");
+        assert!(asked.contains("https://example.com/server"), "{asked}");
+        assert!(installed() == new);
+        assert!(tabmux(&computer, &["--version"]).0);
+        assert!(computer.runs());
+        // Nothing is left behind.
+        let files = std::fs::read_dir(computer.path("bin")).unwrap();
+        let names = files.map(|f| f.unwrap().file_name().into_string().unwrap());
+        assert_eq!(names.filter(|n| n.contains("tabmux")).count(), 1);
+    }
 
     #[test]
     fn it_also_runs_while_nobody_is_signed_in() {
@@ -541,10 +672,11 @@ mod linux {
         let mut computer = Computer::new();
         computer.write(".profile", "export FROM_PROFILE=here");
         computer.start(&["serve"]);
-        computer.enter("cd; echo \"$FROM_PROFILE $LANG\" > new; mv new found");
+        computer
+            .enter("cd; echo \"$FROM_PROFILE $LANG $WAYLAND_DISPLAY$SECRET\" > new; mv new found");
         until("the terminal", || {
             computer.path("found").exists().then_some(())
         });
-        assert_eq!(computer.read("found"), "here C.UTF-8\n");
+        assert_eq!(computer.read("found"), "here C.UTF-8 wayland-7\n");
     }
 }

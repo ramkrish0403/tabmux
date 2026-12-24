@@ -3,6 +3,15 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
+const DESKTOP: [&str; 6] = [
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "XAUTHORITY",
+    "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE",
+    "DBUS_SESSION_BUS_ADDRESS",
+];
+
 static SERVES: AtomicBool = AtomicBool::new(false);
 
 /// Call once, before anything else runs.
@@ -19,6 +28,21 @@ pub fn start() {
 /// Nobody has signed in where this was started, so shells have to read what belongs to that.
 pub fn starts_login_shells() -> bool {
     cfg!(target_os = "macos") || SERVES.load(Ordering::Relaxed)
+}
+
+/// What programs need to open windows. The system may have started this before anybody
+/// signed in at the desktop, and the desktop tells systemd later.
+pub fn desktop() -> Vec<(String, String)> {
+    if !cfg!(target_os = "linux") || !SERVES.load(Ordering::Relaxed) {
+        return Vec::new();
+    }
+    let mut asked = std::process::Command::new("systemctl");
+    let told = asked.args(["--user", "show-environment"]).output();
+    let told = told.map(|done| done.stdout).unwrap_or_default();
+    let told = String::from_utf8_lossy(&told);
+    let variables = told.lines().filter_map(|line| line.split_once('='));
+    let known = variables.filter(|(name, _)| DESKTOP.contains(name));
+    known.map(|(name, is)| (name.into(), is.into())).collect()
 }
 
 /// There is no window on this computer where somebody could answer.

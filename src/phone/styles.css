@@ -299,6 +299,7 @@ textarea:focus-visible { outline-offset: 0; }
 .gate { padding: 15vh 26px 26px; text-align: center; }
 .gate h1 { margin-bottom: 14px; font-size: 25px; text-wrap: balance; }
 .gate p { max-width: 340px; margin: 0 auto; color: var(--ink2); }
+.gate p + p { margin-top: 12px; }
 .gate p code { padding: 2px 6px; border-radius: 6px; background: var(--raised); color: var(--ink); font: 14px var(--mono); white-space: nowrap; }
 .gate .go { display: block; margin: 28px auto 0; padding: 0 34px; }
 .not-now { min-height: 50px; margin-top: 14px; padding: 0 26px; border-radius: 14px; background: var(--field); color: var(--ink2); font-weight: 600; }

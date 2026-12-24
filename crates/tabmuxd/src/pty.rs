@@ -297,6 +297,9 @@ impl PtySession {
         if Path::new(cwd).is_dir() {
             cmd.cwd(cwd);
         }
+        for (name, value) in crate::background::desktop() {
+            cmd.env(name, value);
+        }
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
         cmd.env("TABMUX_TAB_ID", &tab_id);

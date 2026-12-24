@@ -1,44 +1,13 @@
-use serde::Deserialize;
-use std::io::{self, IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+use tabmux_protocol::release::{download_file, find_update, prompt_yes, ReleaseAsset};
+pub use tabmux_protocol::release::{parse_update_args, UpdateOptions};
 use tabmux_protocol::{default_socket_path, ClientRequest, RequestEnvelope};
 
-pub const REPO: &str = "ramkrish0403/tabmux";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct UpdateOptions {
-    pub check_only: bool,
-    pub restart: bool,
-}
-
-pub fn parse_update_args(args: &[String]) -> UpdateOptions {
-    let mut opts = UpdateOptions::default();
-    for arg in args {
-        match arg.as_str() {
-            "--check" => opts.check_only = true,
-            "--restart" | "-r" => opts.restart = true,
-            _ => {}
-        }
-    }
-    opts
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReleaseAsset {
-    pub name: String,
-    pub browser_download_url: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct GithubRelease {
-    pub tag_name: String,
-    #[serde(default)]
-    pub assets: Vec<ReleaseAsset>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallKind {
@@ -46,26 +15,6 @@ pub enum InstallKind {
     LinuxRpm,
     LinuxAppImage,
     MacosDmg,
-}
-
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let clean = raw.trim().trim_start_matches('v');
-    let core = clean.split('-').next()?;
-    let mut parts = core.split('.');
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    let patch = parts.next()?.parse().ok()?;
-    Some((major, minor, patch))
-}
-
-pub fn is_newer(remote_tag: &str, current_version: &str) -> bool {
-    match (parse_semver(remote_tag), parse_semver(current_version)) {
-        (Some(remote), Some(current)) => remote > current,
-        _ => {
-            remote_tag.trim().trim_start_matches('v')
-                != current_version.trim().trim_start_matches('v')
-        }
-    }
 }
 
 pub fn select_asset<'a>(
@@ -136,65 +85,10 @@ fn command_exists(bin: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn fetch_latest_release() -> Result<GithubRelease, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let output = Command::new("curl")
-        .args([
-            "-4",
-            "-fsSL",
-            "-H",
-            "Accept: application/vnd.github+json",
-            "-H",
-            "User-Agent: tabmux-updater",
-            &url,
-        ])
-        .output()
-        .map_err(|e| format!("failed to run curl: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "failed to query GitHub Releases ({url}): {}",
-            stderr.trim()
-        ));
-    }
-
-    serde_json::from_slice::<GithubRelease>(&output.stdout)
-        .map_err(|e| format!("invalid GitHub release JSON: {e}"))
-}
-
-fn download_file(url: &str, dest: &Path) -> Result<(), String> {
-    println!("Downloading {url}...");
-    let status = Command::new("curl")
-        .args(["-4", "-fL", "--progress-bar", url, "-o"])
-        .arg(dest)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| format!("failed to execute curl: {e}"))?;
-
-    if !status.success() {
-        return Err(format!("download failed with status {status}"));
-    }
-    Ok(())
-}
-
 pub fn run_update(opts: UpdateOptions) -> Result<(), String> {
-    println!("Current version: v{CURRENT_VERSION}");
-    println!("Checking GitHub Releases ({REPO})...");
-
-    let release = fetch_latest_release()?;
-    if !is_newer(&release.tag_name, CURRENT_VERSION) {
-        println!("tabmux v{CURRENT_VERSION} is already up to date.");
+    let Some(release) = find_update(CURRENT_VERSION, opts)? else {
         return Ok(());
-    }
-
-    println!("Update available: v{CURRENT_VERSION} -> {}", release.tag_name);
-    if opts.check_only {
-        println!("Run `tabmux update` to install {}.", release.tag_name);
-        return Ok(());
-    }
+    };
 
     let kind = detect_install_kind()?;
     let arch = std::env::consts::ARCH;
@@ -225,7 +119,9 @@ pub fn run_update(opts: UpdateOptions) -> Result<(), String> {
         let should_restart = if opts.restart {
             true
         } else {
-            prompt_restart()?
+            prompt_yes(
+                "Restart tabmux & tabmuxd now? (saves & resumes claude/codex/agy/pi; stops other live shells)",
+            )?
         };
 
         if should_restart {
@@ -241,22 +137,6 @@ pub fn run_update(opts: UpdateOptions) -> Result<(), String> {
 
 fn is_daemon_running(socket_path: &Path) -> bool {
     UnixStream::connect(socket_path).is_ok()
-}
-
-fn prompt_restart() -> Result<bool, String> {
-    if !io::stdin().is_terminal() {
-        return Ok(false);
-    }
-    print!(
-        "Restart tabmux & tabmuxd now? (saves & resumes claude/codex/agy/pi; stops other live shells) [y/N]: "
-    );
-    let _ = io::stdout().flush();
-    let mut line = String::new();
-    io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| format!("failed to read input: {e}"))?;
-    let trimmed = line.trim().to_ascii_lowercase();
-    Ok(trimmed == "y" || trimmed == "yes")
 }
 
 fn resolve_installed_exe() -> Result<PathBuf, String> {
@@ -484,40 +364,6 @@ fn install_macos_dmg(dmg_path: &Path) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
-
-    #[test]
-    fn parses_update_cli_flags() {
-        assert_eq!(
-            parse_update_args(&[]),
-            UpdateOptions {
-                check_only: false,
-                restart: false
-            }
-        );
-        assert_eq!(
-            parse_update_args(&["--check".into()]),
-            UpdateOptions {
-                check_only: true,
-                restart: false
-            }
-        );
-        assert_eq!(
-            parse_update_args(&["--restart".into()]),
-            UpdateOptions {
-                check_only: false,
-                restart: true
-            }
-        );
-    }
-
-    #[test]
-    fn compares_semver_tags_correctly() {
-        assert!(is_newer("v0.1.2", "0.1.1"));
-        assert!(is_newer("v0.2.0", "0.1.9"));
-        assert!(is_newer("v1.0.0", "0.9.9"));
-        assert!(!is_newer("v0.1.1", "0.1.1"));
-        assert!(!is_newer("v0.1.0", "0.1.1"));
-    }
 
     #[test]
     fn selects_correct_release_asset_per_platform() {

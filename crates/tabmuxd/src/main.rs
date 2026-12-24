@@ -2,12 +2,14 @@ use tabmux_protocol::{default_config_dir, default_data_dir, default_socket_path}
 use tracing_subscriber::EnvFilter;
 
 mod hook;
+mod package;
 mod server_command;
 mod setup;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
+    let first = args.next();
+    match first.as_deref() {
         Some("hook") => {
             let tool = args.next().unwrap_or_default();
             hook::report(&tool);
@@ -17,23 +19,31 @@ fn main() {
             }
         }
         Some("hooks") => {
-            if let Err(err) = setup::run(&args.collect::<Vec<_>>()) {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
+            finish(setup::run(&args.collect::<Vec<_>>()));
         }
         Some("server") => {
-            if let Err(err) = server_command::run(&args.collect::<Vec<_>>()) {
-                eprintln!("{err}");
-                std::process::exit(1);
-            }
+            finish(server_command::run(&args.collect::<Vec<_>>()));
         }
         Some("serve") => {
             tabmuxd::background::start();
             run();
         }
+        _ if package::is_this() => {
+            finish(package::run(
+                &first.into_iter().chain(args).collect::<Vec<_>>(),
+            ));
+        }
+        // A window starts it like this. If it also runs without one, the system does that.
+        None if server_command::start_service() => {}
         None => run(),
         _ => std::process::exit(2),
+    }
+}
+
+fn finish(result: Result<(), String>) {
+    if let Err(err) = result {
+        eprintln!("{err}");
+        std::process::exit(1);
     }
 }
 

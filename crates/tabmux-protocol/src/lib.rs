@@ -1,4 +1,5 @@
 pub mod files;
+pub mod release;
 
 use files::ResolvedPreview;
 use serde::{Deserialize, Serialize};
