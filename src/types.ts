@@ -89,6 +89,10 @@ export interface TabDto {
   agent?: DetectedAgent | null;
   browser?: BrowserTab | null;
   attention?: Attention | null;
+  /** An agent in it is at work. */
+  working?: boolean;
+  /** What it said it is working on. */
+  doing?: string | null;
   size?: TermSize | null;
   /** Another device decides the size at the moment. */
   on_phone?: boolean;
@@ -101,6 +105,18 @@ export interface ResolvedPreview {
   canonical_path: string;
   file_name: string;
   kind: TabKind;
+}
+
+/** A file that a workspace has to do with. */
+export interface ListedFile {
+  path: string;
+  name: string;
+  /** The folder as people write it. */
+  folder: string;
+  kind: TabKind;
+  modified_ms: number;
+  /** It is one of those the user opened last. */
+  opened?: boolean;
 }
 
 export interface PreviewFileContent {
@@ -131,6 +147,10 @@ export interface StateSnapshot {
   supports_session_binding?: boolean;
   supports_browser_tabs?: boolean;
   supports_images?: boolean;
+  supports_file_lists?: boolean;
+  supports_agent_tabs?: boolean;
+  /** What this computer is called. */
+  computer?: string | null;
   /** Missing with a daemon from before the phone page. */
   phone?: PhoneState | null;
   /** Missing with a daemon that cannot connect to them. */

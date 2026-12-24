@@ -35,11 +35,14 @@ export function getActiveTab(ws: WorkspaceDto | null): TabDto | null {
   return ws.tabs[0];
 }
 
-/** Label shown under each workspace in the vertical sidebar. */
-export function getWorkspaceSubtitle(ws: WorkspaceDto): string {
-  const active = getActiveTab(ws);
-  if (!active) return "No tabs";
-  return active.name;
+/** Whether nothing can be done there at the moment. */
+export function isAwayFrom(laptop: LaptopDto): boolean {
+  return laptop.status !== "open";
+}
+
+/** A folder as people write it, on whichever computer it is. */
+export function shortPath(path: string): string {
+  return path.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, "~");
 }
 
 export function getAdjacentWorkspaceId(

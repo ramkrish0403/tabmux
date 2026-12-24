@@ -1,0 +1,249 @@
+import { h } from "./dom";
+
+interface Opening {
+  /** Opening the same thing again closes it. */
+  name: string;
+  /** What it belongs to. Without it, the popup opens in the middle. */
+  at?: HTMLElement | MouseEvent;
+  side?: "below" | "above" | "beside";
+  content: Node[];
+  className?: string;
+  closed?: () => void;
+}
+
+interface Choice {
+  text: string;
+  /** A second, quieter line. */
+  sub?: string;
+  icon?: Node | null;
+  /** The key that does the same. */
+  key?: string;
+  sign?: Node | null;
+  /** Cannot be used at the moment. `sub` should say why. */
+  off?: boolean;
+  bad?: boolean;
+  /** The popup stays, usually to show something else. */
+  stays?: boolean;
+  action?: () => void;
+}
+
+interface Question {
+  title: string;
+  text: string;
+  confirm: string;
+}
+
+interface PopupHooks {
+  /** Where it is now, or null once it closed. Web pages make room for it. */
+  placed: (popup: DOMRect | null) => void;
+  opened: () => void;
+  closed: () => void;
+}
+
+const EDGE = 8;
+
+/** Menus, lists and questions that open above the content, one at a time. */
+export class Popup {
+  public readonly element = h("div", { class: "pop", hidden: true });
+  private opening: Opening | null = null;
+  private anchor: DOMRect | null = null;
+  private answer: ((yes: boolean) => void) | null = null;
+
+  constructor(root: HTMLElement, private readonly hooks: PopupHooks) {
+    root.appendChild(this.element);
+    this.element.addEventListener("mousedown", (ev) => {
+      // Leaves the keyboard where it is.
+      if (!(ev.target as Element).closest("input")) ev.preventDefault();
+    });
+    this.element.addEventListener("mousemove", (ev) => {
+      const choice = (ev.target as Element).closest<HTMLElement>(".choice:not(:disabled)");
+      if (choice) this.mark(choice);
+    });
+    document.addEventListener("mousedown", (ev) => {
+      const { at } = this.opening ?? {};
+      const target = ev.target as Node;
+      if (!this.opening || this.element.contains(target)) return;
+      if (at instanceof HTMLElement && at.contains(target)) return;
+      this.close();
+    });
+    // A click into a web page only shows this way.
+    window.addEventListener("blur", () => {
+      if (!this.answer) this.close();
+    });
+    window.addEventListener("resize", () => {
+      if (this.anchor) this.close();
+      else this.place();
+    });
+    window.addEventListener("keydown", (ev) => this.pressed(ev), true);
+  }
+
+  public get isOpen(): boolean {
+    return this.opening !== null;
+  }
+
+  public shows(name: string): boolean {
+    return this.opening?.name === name;
+  }
+
+  public toggle(opening: Opening): void {
+    if (this.shows(opening.name)) this.close();
+    else this.open(opening);
+  }
+
+  public open(opening: Opening): void {
+    this.end();
+    this.hooks.opened();
+    this.opening = opening;
+    const { at } = opening;
+    this.anchor = null;
+    if (at instanceof HTMLElement) {
+      this.anchor = at.getBoundingClientRect();
+      at.classList.add("open");
+    } else if (at) this.anchor = new DOMRect(at.clientX, at.clientY);
+    this.element.className = `pop ${opening.className ?? ""}`;
+    this.element.hidden = false;
+    this.draw(opening.content);
+  }
+
+  /** Shows something else in the same place. */
+  public draw(content: Node[]): void {
+    if (!this.opening) return;
+    this.element.replaceChildren(...content);
+    this.place();
+  }
+
+  public close(): void {
+    if (!this.opening) return;
+    this.end();
+    this.hooks.placed(null);
+    this.hooks.closed();
+  }
+
+  /** Asks before something that cannot be undone. */
+  public ask({ title, text, confirm }: Question): Promise<boolean> {
+    const no = h("button", { class: "button" }, "Cancel");
+    const yes = h("button", { class: "button bad" }, confirm);
+    this.open({
+      name: "question",
+      className: "question",
+      content: [h("h2", {}, title), h("p", {}, text), h("footer", {}, no, yes)],
+    });
+    const answered = new Promise<boolean>((resolve) => { this.answer = resolve; });
+    const finish = (answer: boolean) => {
+      this.settle(answer);
+      this.close();
+    };
+    no.addEventListener("click", () => finish(false));
+    yes.addEventListener("click", () => finish(true));
+    yes.focus();
+    return answered;
+  }
+
+  private settle(answer: boolean): void {
+    this.answer?.(answer);
+    this.answer = null;
+  }
+
+  private end(): void {
+    const { opening } = this;
+    if (!opening) return;
+    this.opening = null;
+    if (opening.at instanceof HTMLElement) opening.at.classList.remove("open");
+    this.element.hidden = true;
+    this.settle(false);
+    opening.closed?.();
+  }
+
+  /** Call after its content changed. */
+  public place(): void {
+    const { element, anchor, opening } = this;
+    if (!opening) return;
+    const { offsetWidth: width, offsetHeight: height } = element;
+    let [x, y] = [(window.innerWidth - width) / 2, Math.max(84, (window.innerHeight - height) * 0.3)];
+    if (opening.className?.includes("go-to")) y = 84;
+    if (anchor) {
+      [x, y] = {
+        below: [anchor.left, anchor.bottom + 4],
+        above: [anchor.left, anchor.top - height - 6],
+        beside: [anchor.right + 4, anchor.top],
+      }[opening.side ?? "below"];
+    }
+    const within = (at: number, room: number, size: number) => Math.round(Math.max(EDGE, Math.min(at, room - size - EDGE)));
+    element.style.left = `${within(x, window.innerWidth, width)}px`;
+    element.style.top = `${within(y, window.innerHeight, height)}px`;
+    this.hooks.placed(element.getBoundingClientRect());
+  }
+
+  private choices(): HTMLElement[] {
+    return [...this.element.querySelectorAll<HTMLElement>(".choice:not(:disabled)")];
+  }
+
+  /** Marks the choice that Enter takes. */
+  public mark(choice: HTMLElement | undefined): void {
+    for (const other of this.element.querySelectorAll(".choice.marked")) other.classList.remove("marked");
+    choice?.classList.add("marked");
+  }
+
+  private pressed(ev: KeyboardEvent): void {
+    if (!this.opening) return;
+    const handled = () => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    };
+    if (ev.key === "Escape") {
+      handled();
+      this.close();
+      return;
+    }
+    if (this.answer) {
+      // Only its two buttons can be used, and Enter takes the one with the keyboard.
+      if (["Tab", "ArrowLeft", "ArrowRight"].includes(ev.key)) {
+        handled();
+        const buttons = [...this.element.querySelectorAll("button")];
+        buttons.find((button) => button !== document.activeElement)?.focus();
+      } else if (["Enter", " "].includes(ev.key)) ev.stopPropagation();
+      else handled();
+      return;
+    }
+    if (ev.isComposing) return;
+    const choices = this.choices();
+    const marked = choices.findIndex((choice) => choice.classList.contains("marked"));
+    if (choices.length > 0 && (ev.key === "ArrowDown" || ev.key === "ArrowUp")) {
+      handled();
+      const from = marked < 0 && ev.key === "ArrowUp" ? 0 : marked;
+      const next = choices[(from + (ev.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length];
+      this.mark(next);
+      next.scrollIntoView({ block: "nearest" });
+    } else if (ev.key === "Enter" && marked >= 0) {
+      handled();
+      choices[marked].click();
+    } else if (!["Control", "Shift", "Alt", "Meta"].includes(ev.key) && !(ev.target instanceof HTMLInputElement && this.element.contains(ev.target))) {
+      // Typed for what is below.
+      this.close();
+    }
+  }
+
+  /** A button in a popup that does one thing. */
+  public choice(choice: Choice): HTMLButtonElement {
+    const { text, sub, icon, key, sign, off, bad, stays, action } = choice;
+    const button = h("button", { class: `choice${bad ? " bad" : ""}`, disabled: off === true },
+      icon ?? h("i", { class: "no-icon" }),
+      h("span", {}, h("b", {}, text), sub ? h("small", {}, sub) : null),
+      key ? h("kbd", {}, key) : null,
+      sign,
+    );
+    button.addEventListener("click", () => {
+      if (!stays) this.close();
+      action?.();
+    });
+    return button;
+  }
+}
+
+export function title(text: string, note?: string | null): HTMLElement {
+  return h("header", {}, h("b", {}, text), note ? h("small", {}, note) : null);
+}
+
+export function separator(): HTMLElement {
+  return h("hr", {});
+}

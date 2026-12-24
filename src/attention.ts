@@ -1,63 +1,51 @@
+import { MARKS, ageText, detail, sign, sortByState, stateOf, words, type State } from "./agentState";
+import { h } from "./dom";
+import { title } from "./popup";
 import { allWorkspaces, getActiveTab, getActiveWorkspace } from "./state";
-import type { Attention, StateSnapshot, TabDto, WorkspaceDto } from "./types";
+import type { StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
-/** Orange for tabs that wait for the user, green for finished ones. */
-export type Mark = "needs" | "done";
-
-export interface AttentionItem {
-  tab: TabDto;
-  attention: Attention;
-  mark: Mark;
-}
-
-/** The tabs of a workspace that want the user, those that wait for an answer first.
+/** The tabs of a workspace that want the user or are at work, the most urgent first.
  * The tab on screen speaks for itself. */
-export function attentionItems(state: StateSnapshot, ws: WorkspaceDto): AttentionItem[] {
+export function telling(state: StateSnapshot, ws: WorkspaceDto): TabDto[] {
   const onScreen = getActiveTab(getActiveWorkspace(state))?.id;
-  const items = ws.tabs.flatMap((tab): AttentionItem[] => {
-    if (!tab.attention || tab.id === onScreen) return [];
-    const mark = tab.attention.reason === "finished" ? "done" : "needs";
-    return [{ tab, attention: tab.attention, mark }];
-  });
-  return [...items.filter((i) => i.mark === "needs"), ...items.filter((i) => i.mark === "done")];
+  return sortByState(ws.tabs.filter((tab) => {
+    const is = stateOf(tab);
+    return is !== null && (is === "work" || tab.id !== onScreen);
+  }));
 }
 
-export function strongestMark(state: StateSnapshot): Mark | null {
-  const marks = allWorkspaces(state).flatMap((ws) => attentionItems(state, ws)).map((i) => i.mark);
-  return marks.includes("needs") ? "needs" : (marks[0] ?? null);
+export interface Waiting {
+  ws: WorkspaceDto;
+  tab: TabDto;
 }
 
-const REASONS: Record<Attention["reason"], string> = {
-  permission: "Needs permission",
-  question: "Has a question",
-  sign_in: "Needs you to sign in",
-  waiting: "Needs you",
-  error: "Stopped with an error",
-  finished: "Finished",
-};
-
-export function reasonText(reason: Attention["reason"]): string {
-  return REASONS[reason] ?? REASONS.waiting;
+/** Every tab on every computer that wants the user, the most urgent first. */
+export function waiting(state: StateSnapshot): Waiting[] {
+  const all = allWorkspaces(state).flatMap((ws) => telling(state, ws).map((tab) => ({ ws, tab })));
+  return MARKS.flatMap((mark) => all.filter(({ tab }) => stateOf(tab) === mark));
 }
 
-export function summary(needs: number, done: number): string {
-  const parts = [];
-  if (needs > 0) parts.push(needs === 1 ? "1 needs you" : `${needs} need you`);
-  if (done > 0) parts.push(`${done} finished`);
-  return parts.join(", ");
+/** What the list says under the name of a workspace, and the tab it is about. */
+export function rowText(state: StateSnapshot, ws: WorkspaceDto): { tab: TabDto | null; state: State | null; text: string } {
+  const [first] = telling(state, ws);
+  if (first) return { tab: first, state: stateOf(first), text: words(first) };
+  const tab = getActiveTab(ws);
+  return { tab, state: null, text: tab?.name ?? "No tabs" };
 }
 
-export function ageText(sinceMs: number, nowMs: number): string {
-  const minutes = Math.floor((nowMs - sinceMs) / 60_000);
-  if (minutes < 1) return "now";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
+/** What the card shows for a workspace, or for the line at the top. */
+export interface CardContent {
+  title: string;
+  note?: string;
+  rows: (Waiting & { where?: string })[];
 }
 
 interface CardHooks {
-  items: (workspaceId: string) => AttentionItem[];
-  icon: (tab: TabDto) => HTMLElement | null;
+  /** `key` is the `data-peek` of what the mouse is on. */
+  content: (key: string) => CardContent | null;
+  /** Whether there is something the user should see soon. */
+  isUrgent: (key: string) => boolean;
+  icon: (tab: TabDto) => Element | null;
   open: (workspaceId: string, tabId: string) => void;
   /** False while something else is open in its place. */
   mayOpen: () => boolean;
@@ -79,18 +67,20 @@ export function headsFor(from: Point, to: Point, card: Pick<DOMRect, "left" | "t
 }
 
 /** Long enough to pass over a workspace on the way to something else. */
-const OPEN_AFTER = 120;
+const OPEN_AFTER = 140;
+/** Cards that only list the tabs are for those who stay. */
+const OPEN_QUIET_AFTER = 450;
 const CLOSE_AFTER = 180;
 /** How long the mouse may rest on its way to the card. */
 const REACH_WITHIN = 250;
 
-/** The numbers on workspaces, and the card with details that opens beside a workspace
- * when the mouse is on it. The list stays free, so the mouse can move along it. */
-export class AttentionCard {
-  public readonly element = document.createElement("div");
-  private workspaceId: string | null = null;
-  /** What is about to be shown, or closed if there is no ID. */
-  private next: { id: string | null; due: number; timer: number } | null = null;
+/** The card that opens beside a workspace when the mouse is on it. The list stays free,
+ * so the mouse can move along it. */
+export class PeekCard {
+  public readonly element = h("div", { class: "pop peek", hidden: true });
+  private key: string | null = null;
+  /** What is about to be shown, or closed if there is no key. */
+  private next: { key: string | null; due: number; timer: number } | null = null;
   /** Follows the mouse a little late, which shows where it is going. */
   private trail: Point = { x: 0, y: 0 };
   /** Stays closed after a click until the mouse was somewhere else. */
@@ -98,11 +88,9 @@ export class AttentionCard {
 
   constructor(
     root: HTMLElement,
-    private readonly list: HTMLElement,
+    private readonly sidebar: HTMLElement,
     private readonly hooks: CardHooks,
   ) {
-    this.element.className = "attention-card";
-    this.element.hidden = true;
     root.appendChild(this.element);
     // The lists are redrawn at any time, and what is replaced under the mouse never
     // hears that the mouse left. So this follows the mouse itself.
@@ -112,53 +100,46 @@ export class AttentionCard {
     document.documentElement.addEventListener("mouseleave", () => this.follow(null));
     window.addEventListener("blur", () => this.close());
     window.addEventListener("resize", () => this.refresh());
-    list.addEventListener("scroll", () => this.refresh());
-    list.addEventListener("mousedown", (ev) => {
+    sidebar.addEventListener("scroll", () => this.refresh(), true);
+    sidebar.addEventListener("mousedown", (ev) => {
       this.close();
-      this.clicked = workspaceAt(ev);
+      this.clicked = keyAt(ev);
     });
-  }
-
-  /** The numbers for a workspace, or null when nothing wants the user. */
-  public marks(ws: WorkspaceDto): HTMLElement | null {
-    const marks = countMarks(this.hooks.items(ws.id));
-    if (marks) marks.dataset.workspace = ws.id;
-    return marks;
   }
 
   /** Call after the workspaces were drawn again or moved. */
   public refresh(): void {
-    if (this.workspaceId) this.show(this.workspaceId);
+    if (this.key) this.show(this.key);
   }
 
   private follow(ev: MouseEvent | null): void {
     const onCard = ev !== null && this.element.contains(ev.target as Node);
-    let over = onCard ? this.workspaceId : workspaceAt(ev);
+    let over = onCard ? this.key : keyAt(ev);
     if (over !== this.clicked) this.clicked = null;
     else over = null;
 
     const reaching =
       ev !== null &&
-      this.workspaceId !== null &&
+      this.key !== null &&
       headsFor(this.trail, { x: ev.clientX, y: ev.clientY }, this.element.getBoundingClientRect());
     if (ev) {
       this.trail.x += (ev.clientX - this.trail.x) * 0.4;
       this.trail.y += (ev.clientY - this.trail.y) * 0.4;
     }
 
-    if (over === this.workspaceId) this.forgetNext();
-    else if (this.workspaceId === null) this.go(over, OPEN_AFTER);
+    if (over === this.key) this.forgetNext();
+    else if (this.key === null) this.go(over, over && this.hooks.isUrgent(over) ? OPEN_AFTER : OPEN_QUIET_AFTER);
     else if (reaching) this.go(over, REACH_WITHIN, true);
     else this.go(over, over ? 0 : CLOSE_AFTER);
   }
 
-  /** Shows a workspace's card, or closes it, unless the mouse changes its mind. */
-  private go(id: string | null, ms: number, again = false): void {
+  /** Shows a card, or closes it, unless the mouse changes its mind. */
+  private go(key: string | null, ms: number, again = false): void {
     const due = performance.now() + ms;
-    if (this.next?.id === id && this.next.due <= due && !again) return;
+    if (this.next?.key === key && this.next.due <= due && !again) return;
     this.forgetNext();
-    const timer = window.setTimeout(() => (id ? this.show(id) : this.close()), ms);
-    this.next = { id, due, timer };
+    const timer = window.setTimeout(() => (key ? this.show(key) : this.close()), ms);
+    this.next = { key, due, timer };
   }
 
   private forgetNext(): void {
@@ -168,52 +149,46 @@ export class AttentionCard {
 
   public close(): void {
     this.forgetNext();
-    if (this.workspaceId === null) return;
-    this.workspaceId = null;
+    if (this.key === null) return;
+    this.key = null;
     this.element.hidden = true;
     this.highlight(null);
     this.hooks.placed(null);
   }
 
-  private show(workspaceId: string): void {
-    const items = this.hooks.items(workspaceId);
-    const row = [...this.list.querySelectorAll<HTMLElement>(".ws-marks")]
-      .find((marks) => marks.dataset.workspace === workspaceId)
-      ?.closest<HTMLElement>(".ws-item");
-    if (items.length === 0 || !row || !this.hooks.mayOpen()) {
+  private show(key: string): void {
+    const content = this.hooks.content(key);
+    const row = [...this.sidebar.querySelectorAll<HTMLElement>("[data-peek]")].find((row) => row.dataset.peek === key);
+    if (!content?.rows.length || !row || !this.hooks.mayOpen()) {
       this.close();
       return;
     }
-    if (this.next?.id === workspaceId) this.forgetNext();
-    this.workspaceId = workspaceId;
-    this.element.replaceChildren(...items.map((item) => this.row(workspaceId, item)));
+    if (this.next?.key === key) this.forgetNext();
+    this.key = key;
+    this.element.replaceChildren(title(content.title, content.note), ...content.rows.map((row) => this.row(row)));
     this.element.hidden = false;
     this.highlight(row);
     this.place(row.getBoundingClientRect());
   }
 
   private highlight(row: HTMLElement | null): void {
-    for (const other of this.list.querySelectorAll(".ws-item")) {
+    for (const other of this.sidebar.querySelectorAll("[data-peek]")) {
       other.classList.toggle("has-card", other === row);
     }
   }
 
-  private row(workspaceId: string, { tab, attention, mark }: AttentionItem): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "attention-row";
-    const icon = this.hooks.icon(tab);
-    row.append(
-      icon ?? document.createElement("span"),
-      textElement("b", "", tab.name),
-      textElement("time", "", ageText(attention.since_ms, Date.now())),
+  private row({ ws, tab, where }: CardContent["rows"][number]): HTMLElement {
+    const state = stateOf(tab);
+    const age = tab.attention && ageText(tab.attention.since_ms, Date.now());
+    const says = [detail(tab), age].filter(Boolean).join(" · ");
+    const row = h("button", { class: "choice" },
+      this.hooks.icon(tab),
+      h("span", {}, h("b", {}, tab.name, where && h("i", {}, where)), says ? h("small", { class: `says-${state}` }, says) : null),
+      sign(state),
     );
-    const text = document.createElement("p");
-    text.appendChild(textElement("em", mark, reasonText(attention.reason)));
-    if (attention.message) text.append(` · ${attention.message}`);
-    row.appendChild(text);
     row.addEventListener("click", () => {
       this.close();
-      this.hooks.open(workspaceId, tab.id);
+      this.hooks.open(ws.id, tab.id);
     });
     return row;
   }
@@ -222,37 +197,16 @@ export class AttentionCard {
   private place(row: DOMRect): void {
     const [gap, edge] = [4, 8];
     const { style, offsetHeight } = this.element;
+    const right = this.sidebar.getBoundingClientRect().right;
     const lowest = window.innerHeight - edge - offsetHeight;
-    style.left = `${Math.round(row.right + gap)}px`;
+    style.left = `${Math.round(Math.max(right - gap, row.right + gap))}px`;
     style.top = `${Math.round(Math.max(edge, Math.min(row.top, lowest)))}px`;
     this.hooks.placed(this.element.getBoundingClientRect());
   }
 }
 
-/** The two numbers, or null when nothing wants the user. */
-export function countMarks(items: AttentionItem[]): HTMLElement | null {
-  if (items.length === 0) return null;
-  const needs = items.filter((i) => i.mark === "needs").length;
-  const done = items.length - needs;
-  const marks = document.createElement("span");
-  marks.className = "ws-marks";
-  marks.setAttribute("role", "img");
-  marks.setAttribute("aria-label", summary(needs, done));
-  for (const [mark, count] of [["needs", needs], ["done", done]] as const) {
-    if (count > 0) marks.appendChild(textElement("span", `ws-mark ${mark}`, String(count)));
-  }
-  return marks;
-}
-
-/** The workspace under the mouse, if anything in it wants the user. */
-function workspaceAt(ev: MouseEvent | null): string | null {
-  const row = ev?.target instanceof Element ? ev.target.closest(".ws-item") : null;
-  return row?.querySelector<HTMLElement>(".ws-marks")?.dataset.workspace ?? null;
-}
-
-function textElement(tag: string, className: string, text: string): HTMLElement {
-  const element = document.createElement(tag);
-  element.className = className;
-  element.textContent = text;
-  return element;
+/** What the mouse is on that has a card. Buttons on it have something else to do. */
+function keyAt(ev: MouseEvent | null): string | null {
+  if (!(ev?.target instanceof Element) || ev.target.closest(".more")) return null;
+  return ev.target.closest<HTMLElement>("[data-peek]")?.dataset.peek ?? null;
 }

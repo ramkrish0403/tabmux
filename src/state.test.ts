@@ -7,11 +7,11 @@ import {
   getActiveWorkspace,
   getAdjacentTabId,
   getAdjacentWorkspaceId,
-  getWorkspaceSubtitle,
   isMacPlatform,
   laptopIdOf,
   laptopOf,
   linkTarget,
+  shortPath,
 } from "./state";
 import type { StateSnapshot } from "./types";
 
@@ -37,12 +37,18 @@ const sampleState: StateSnapshot = {
 };
 
 describe("workspace & tab state helpers", () => {
-  it("resolves active workspace and its active tab subtitle", () => {
+  it("resolves the active workspace and its active tab", () => {
     const activeWs = getActiveWorkspace(sampleState);
     expect(activeWs?.name).toBe("Frontend");
     expect(getActiveTab(activeWs)?.name).toBe("dev-server");
-    expect(getWorkspaceSubtitle(sampleState.workspaces[0])).toBe("claude");
-    expect(getWorkspaceSubtitle(sampleState.workspaces[1])).toBe("dev-server");
+  });
+
+  it("writes folders as people do, on Linux and on a Mac", () => {
+    expect(shortPath("/home/sam/dev/shop")).toBe("~/dev/shop");
+    expect(shortPath("/Users/sam")).toBe("~");
+    expect(shortPath("/root/x")).toBe("~/x");
+    expect(shortPath("/srv/home/sam")).toBe("/srv/home/sam");
+    expect(shortPath("/rooted")).toBe("/rooted");
   });
 
   it("wraps workspace and tab cycling cleanly", () => {

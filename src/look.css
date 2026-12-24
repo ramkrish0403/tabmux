@@ -1,0 +1,114 @@
+/* What the window and the phone have in common: colours, letters and signs. */
+
+@font-face {
+  font-family: "Inter";
+  font-weight: 100 900;
+  font-display: block;
+  src: url("./fonts/inter.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: dark;
+  /* Around the content, the content itself, and what opens above it. */
+  --frame: #1c1e27;
+  --paper: #0f1015;
+  --raised: #272a35;
+  /* Under the mouse, and chosen. Chosen things are brighter and never coloured. */
+  --hover: #ffffff0d;
+  --on: #ffffff1a;
+  --field: #ffffff12;
+  --line: #ffffff17;
+  --ink: #eceef5;
+  --ink2: #a9b0c3;
+  --ink3: #8f96ab;
+  --accent: #56d4dd;
+  --on-accent: #08282b;
+  --needs: #ffb454;
+  --failed: #ff8088;
+  --done: #7ddc9a;
+  --ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "Fira Mono", ui-monospace, "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
+}
+
+/* --- What an agent is doing: a shape and a colour for each --- */
+.sign {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  font: 700 10px/1 var(--ui);
+}
+
+.sign::before {
+  content: "";
+}
+
+.sign.needs::before {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--needs);
+}
+
+.sign.failed {
+  background: var(--failed);
+  color: #2a0c0f;
+}
+
+.sign.failed::before {
+  content: "!";
+}
+
+.sign.done::before {
+  width: 9px;
+  height: 5px;
+  transform: translateY(-1px) rotate(-45deg);
+  border: solid var(--done);
+  border-width: 0 0 2px 2px;
+}
+
+.sign.work {
+  width: 12px;
+  height: 12px;
+  margin: 1px;
+  border: 2px solid #56d4dd40;
+  border-top-color: var(--accent);
+  animation: turn 1.1s linear infinite;
+}
+
+@keyframes turn {
+  to { transform: rotate(1turn); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sign.work { animation: none; }
+}
+
+.numbers {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.number {
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  color: #17130a;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.number.needs { background: var(--needs); }
+.number.failed { background: var(--failed); }
+.number.done { background: #7ddc9a2e; color: var(--done); }
+
+.says-needs { color: var(--needs); }
+.says-failed { color: var(--failed); }

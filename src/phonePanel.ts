@@ -1,6 +1,7 @@
 import { encode } from "uqr";
 import { backend, run } from "./backend";
-import { h } from "./dom";
+import { h, icon } from "./dom";
+import { separator } from "./popup";
 import { isMacPlatform } from "./state";
 import type { PhoneRequest, PhoneState } from "./types";
 
@@ -16,16 +17,18 @@ export function openRequest(phone: PhoneState | null, putOff: ReadonlySet<string
   return phone?.requests.find((r) => !putOff.has(r.id)) ?? null;
 }
 
-/** A connected laptop is nothing special, because laptops stay connected. */
-export function phoneStatus(phone: PhoneState | null): "connected" | "on" | "off" {
-  if (phone?.devices.some((d) => d.connected && !d.laptop)) return "connected";
+/** What the button says about them. */
+export function devicesText(phone: PhoneState | null): string {
+  if (phone?.requests.length) return `${phone.requests.length} ${phone.requests.length === 1 ? "asks" : "ask"}`;
+  const connected = phone?.devices.filter((d) => d.connected).length ?? 0;
+  if (connected > 0) return `${connected} connected`;
   return phone?.enabled ? "on" : "off";
 }
 
-/** Opens beside the sidebar: the page for the phone, who may use it, and whether this
- * computer stays awake. Opens by itself when a phone asks to be let in. */
+/** Opens above its button: who may use this computer, the page for a new phone, and
+ * whether it stays awake. Opens by itself when a device asks to be let in. */
 export class PhonePanel {
-  public readonly element = h("div", { class: "phone-panel", role: "dialog", "aria-label": "Phone and laptops", hidden: true });
+  public readonly element = h("div", { class: "pop devices", role: "dialog", "aria-label": "Devices", hidden: true });
   private phone: PhoneState | null = null;
   /** Requests the user closed the panel on. */
   private readonly putOff = new Set<string>();
@@ -38,6 +41,8 @@ export class PhonePanel {
   constructor(
     root: HTMLElement,
     private readonly button: HTMLElement,
+    /** Where the button says how many are connected. */
+    private readonly note: HTMLElement,
     private readonly hooks: PanelHooks,
   ) {
     root.appendChild(this.element);
@@ -46,8 +51,14 @@ export class PhonePanel {
     for (const element of [this.element, button]) element.addEventListener("mousedown", (ev) => ev.preventDefault());
     document.addEventListener("mousedown", (ev) => {
       const at = ev.target as Node;
-      if (this.isOpen && !this.element.contains(at) && !button.contains(at)) this.close();
+      if (!this.element.contains(at) && !button.contains(at)) this.close();
     });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || !this.isOpen) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.close();
+    }, true);
     window.addEventListener("resize", () => this.place());
   }
 
@@ -58,8 +69,8 @@ export class PhonePanel {
   public update(phone: PhoneState | null): void {
     this.phone = phone;
     this.button.hidden = !phone;
-    this.button.dataset.phone = phoneStatus(phone);
-    this.button.dataset.mark = phone?.requests.length ? "needs" : "";
+    this.button.classList.toggle("asks", Boolean(phone?.requests.length));
+    this.note.textContent = devicesText(phone);
 
     const request = openRequest(phone, this.putOff);
     if (!this.isOpen && request) {
@@ -68,21 +79,24 @@ export class PhonePanel {
     } else if (this.openedFor && !request) {
       this.close();
     }
-    if (!phone && this.isOpen) this.close();
+    if (!phone) this.close();
     this.draw();
   }
 
-  private open(): void {
-    this.element.hidden = false;
+  public open(): void {
     this.hooks.opened();
+    this.element.hidden = false;
+    this.button.classList.add("open");
     this.draw();
   }
 
-  private close(): void {
+  public close(): void {
+    if (!this.isOpen) return;
     for (const request of this.phone?.requests ?? []) this.putOff.add(request.id);
     this.openedFor = null;
     this.adding = false;
     this.element.hidden = true;
+    this.button.classList.remove("open");
     this.hooks.placed(null);
     this.hooks.closed();
   }
@@ -95,15 +109,14 @@ export class PhonePanel {
     if (key !== this.drawn || !this.element.firstChild) {
       this.drawn = key;
       this.element.replaceChildren(
-        h("header", {}, h("b", {}, "Phone and laptops"), this.act("×", "phone-close", () => this.close(), "Close")),
         ...phone.requests.map((request) => this.request(request)),
-        this.toggle("Use tabmux from your other devices", phone.enabled, (enabled) => backend.setPhone({ enabled })),
+        this.toggle(h("b", {}, "Devices"), phone.enabled, (enabled) => backend.setPhone({ enabled }), "Use tabmux from other devices"),
         ...this.page(phone),
-        ...(phone.devices.length > 0 ? [this.devices(phone)] : []),
-        this.toggle("Stay awake while agents work", phone.keep_awake, (keepAwake) => backend.setPhone({ keepAwake })),
-        h("p", {}, isMacPlatform()
+        separator(),
+        this.toggle(h("span", {}, "Stay awake while agents work", h("small", {}, isMacPlatform()
           ? "Until 30 minutes after they finish. Leave the lid open, a Mac always sleeps when it is closed."
-          : "Until 30 minutes after they finish, even with the lid closed. Switch it off before you pack the laptop."),
+          : "Until 30 minutes after they finish, even with the lid closed. Switch it off before you pack the laptop.")),
+        phone.keep_awake, (keepAwake) => backend.setPhone({ keepAwake })),
       );
     }
     this.place();
@@ -111,59 +124,60 @@ export class PhonePanel {
 
   private request(request: PhoneRequest): HTMLElement {
     const answer = (allow: boolean) => run(backend.answerPhone(request.id, allow));
-    return h("section", { class: "phone-request" },
+    return h("section", { class: "request" },
       request.laptop
         ? h("p", {}, h("b", {}, request.name), ` wants to connect. You can then use the terminals of each laptop on the other. Allow it only if ${request.name} shows this number:`)
         : h("p", {}, h("b", {}, request.name), " wants to use your terminals. Allow it only if it shows this number:"),
       h("strong", {}, request.code),
-      h("div", {}, this.act("Refuse", "phone-btn", () => answer(false)), this.act("Allow", "phone-btn main", () => answer(true))),
+      h("footer", {}, this.act("Refuse", "button", () => answer(false)), this.act("Allow", "button go", () => answer(true))),
     );
   }
 
   private page(phone: PhoneState): Node[] {
     if (!phone.enabled) {
-      return [h("p", {}, "Opens a page with your terminals for the phone's browser, and lets your other laptops find this one. Only devices signed in to your own Tailscale can reach it, and each new one has to be allowed here.")];
+      return [h("p", {}, "Use your terminals from your phone and your other laptops. Only devices signed in to your own Tailscale can reach this one, and each new one has to be allowed here.")];
     }
-    if (phone.problem) return [h("p", { class: "phone-problem" }, phone.problem), ...this.fix(phone)];
+    const devices = phone.devices.map((device) => this.device(device));
+    if (phone.problem) return [...devices, h("p", { class: "problem" }, phone.problem), ...this.fix(phone)];
     const [address, other] = phone.addresses;
-    if (!address) return [h("p", {}, "Starting…")];
-    const nodes: Node[] = [];
+    if (!address) return [...devices, h("p", {}, "Starting…")];
+    const intro = h("p", {}, "Your phone and your other laptops, over Tailscale.");
     // Whoever asks has already found the page.
-    if (phone.requests.length === 0 && (phone.devices.every((d) => d.laptop) || this.adding)) {
-      nodes.push(qrCode(address), h("p", {}, "Scan this with your phone. Tailscale has to be on there too, with the same account."));
+    if (phone.requests.length > 0) return [intro, ...devices];
+    if (!this.adding) {
+      const add = h("button", { class: "choice", id: "btn-add-phone" }, icon("plus", 2), h("span", {}, h("b", {}, "Add a phone")));
+      add.addEventListener("click", () => {
+        this.adding = true;
+        this.draw();
+      });
+      return [intro, ...devices, add];
     }
-    nodes.push(this.act(this.copied ? "Copied" : address, "phone-address", () => this.copy(address), "Copy the address"));
-    if (other && this.adding) nodes.push(h("p", {}, `If that does not open: ${other}`));
-    return nodes;
+    return [intro, ...devices,
+      qrCode(address),
+      this.act(this.copied ? "Copied" : address, "address", () => this.copy(address), "Copy the address"),
+      h("p", {}, "Scan this with the phone. Tailscale has to be on there too, with the same account.",
+        other && ` If it does not open: ${other}`),
+      h("p", {}, "Another laptop shows up in the list by itself once you switch this on there too."),
+    ];
   }
 
   private fix({ fix }: PhoneState): Node[] {
     if (!fix) return [];
     if ("open" in fix) {
-      return [this.act("Get Tailscale", "phone-address", () => run(backend.openExternalUrl(fix.open)), fix.open),
+      return [this.act("Get Tailscale", "address", () => run(backend.openExternalUrl(fix.open)), fix.open),
         h("p", {}, "Install it here and on your phone, and sign in to the same account on both.")];
     }
-    return [this.act(this.copied ? "Copied" : fix.run, "phone-address command", () => this.copy(fix.run), "Copy the command"),
+    return [this.act(this.copied ? "Copied" : fix.run, "address command", () => this.copy(fix.run), "Copy the command"),
       h("p", {}, "Run this in a terminal tab. The page starts by itself a few seconds later.")];
   }
 
-  private devices(phone: PhoneState): HTMLElement {
-    const list = h("section", { class: "phone-devices" });
-    for (const device of phone.devices) {
-      list.append(h("div", {},
-        h("i", { class: device.connected ? "on" : "", title: device.connected ? "Connected" : "Not connected" }),
-        h("span", {}, device.name, device.laptop && h("small", {}, "laptop")),
-        this.act("Remove", "phone-link", () => run(backend.forgetPhone(device.id))),
-      ));
-    }
-    if (phone.enabled && phone.addresses.length > 0) {
-      const hasPhone = phone.devices.some((d) => !d.laptop);
-      list.append(...(hasPhone ? [this.act(this.adding ? "Hide the code" : "Add another phone", "phone-link add", () => {
-        this.adding = !this.adding;
-        this.draw();
-      })] : []), h("p", {}, "Your other laptops show up in the sidebar, and on the same page, once you switch this on there too."));
-    }
-    return list;
+  private device(device: PhoneState["devices"][number]): HTMLElement {
+    return h("div", { class: "device" },
+      icon(device.laptop ? "laptop" : "phone", 2),
+      h("span", {}, device.name),
+      h("small", {}, device.connected ? "connected" : "not connected"),
+      this.act("Remove", "link", () => run(backend.forgetPhone(device.id))),
+    );
   }
 
   private copy(text: string): void {
@@ -177,13 +191,13 @@ export class PhonePanel {
   }
 
   private act(text: string, className: string, action: () => void, label?: string): HTMLButtonElement {
-    const button = h("button", { class: className, title: label ?? false, "aria-label": label && text.length < 2 ? label : false }, text);
+    const button = h("button", { class: className, title: label ?? false }, text);
     button.addEventListener("click", action);
     return button;
   }
 
-  private toggle(text: string, on: boolean, change: (on: boolean) => Promise<void>): HTMLElement {
-    const button = h("button", { class: "phone-switch", role: "switch", "aria-checked": String(on) }, h("span", {}, text), h("i", {}));
+  private toggle(text: HTMLElement, on: boolean, change: (on: boolean) => Promise<void>, label?: string): HTMLElement {
+    const button = h("button", { class: "switch", role: "switch", "aria-checked": String(on), "aria-label": label ?? false }, text, h("i", {}));
     button.addEventListener("click", () => run(change(!on)));
     return button;
   }
@@ -191,8 +205,10 @@ export class PhonePanel {
   /** Call after the sidebar changed. */
   public place(): void {
     if (!this.isOpen) return;
-    const sidebar = this.button.closest(".sidebar")?.getBoundingClientRect();
-    this.element.style.left = `${Math.round((sidebar?.right ?? 0) + 4)}px`;
+    const { left, top, height } = this.button.getBoundingClientRect();
+    // The button is gone while the list is hidden.
+    this.element.style.left = `${Math.max(8, Math.round(left))}px`;
+    this.element.style.bottom = `${height > 0 ? Math.round(window.innerHeight - top + 6) : 8}px`;
     this.hooks.placed(this.element.getBoundingClientRect());
   }
 }
@@ -207,7 +223,7 @@ function qrCode(text: string): HTMLElement {
   svg.setAttribute("viewBox", `-3 -3 ${size + 6} ${size + 6}`);
   svg.setAttribute("shape-rendering", "crispEdges");
   svg.append(path);
-  const code = h("div", { class: "phone-code", role: "img", "aria-label": `QR code for ${text}` });
+  const code = h("div", { class: "code", role: "img", "aria-label": `QR code for ${text}` });
   code.append(svg);
   return code;
 }

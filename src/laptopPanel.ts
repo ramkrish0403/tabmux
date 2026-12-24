@@ -35,7 +35,7 @@ export function connecting(laptop: LaptopDto | null, name: string, asked: boolea
 
 /** Opens beside the sidebar, to connect another laptop or to choose a folder there. */
 export class LaptopPanel {
-  public readonly element = h("div", { class: "laptop-panel", role: "dialog", hidden: true });
+  public readonly element = h("div", { class: "pop laptop-panel", role: "dialog", hidden: true });
   private shown: Shown | null = null;
 
   constructor(root: HTMLElement, private readonly hooks: PanelHooks) {
@@ -45,6 +45,12 @@ export class LaptopPanel {
     document.addEventListener("mousedown", (ev) => {
       if (this.isOpen && !this.element.contains(ev.target as Node)) this.close();
     });
+    window.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Escape" || !this.isOpen) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.close();
+    }, true);
     window.addEventListener("resize", () => this.place());
   }
 
@@ -121,16 +127,16 @@ export class LaptopPanel {
       this.close();
     };
     return [
-      h("h3", {}, `Connect ${laptop.name}`),
+      h("h2", {}, `Connect ${laptop.name}`),
       h("p", {}, state.text),
       ...(state.code ? [h("strong", {}, state.code)] : []),
-      h("footer", {}, button(state.over ? "Close" : "Not now", "", stop)),
+      h("footer", {}, button(state.over ? "Close" : "Not now", "button", stop)),
     ];
   }
 
   private folders(laptop: LaptopDto, folder: FolderDto | null, problem: string): Node[] {
-    const cancel = button("Cancel", "", () => this.close());
-    const nodes: Node[] = [h("h3", {}, `New workspace on ${laptop.name}`)];
+    const cancel = button("Cancel", "button", () => this.close());
+    const nodes: Node[] = [h("h2", {}, `New workspace on ${laptop.name}`)];
     if (!folder) return [...nodes, h("p", {}, problem || "Looking for your folders…"), h("footer", {}, cancel)];
 
     const { path, label, parent } = folder;
@@ -144,7 +150,7 @@ export class LaptopPanel {
       }),
       folder.folders.length === 0 && h("p", {}, "No folders in here."),
     );
-    const start = button(`Open ${path.split("/").pop() || "/"}`, "main", async () => {
+    const start = button(`Open ${path.split("/").pop() || "/"}`, "button go", async () => {
       start.disabled = true;
       try {
         await backend.createWorkspace(undefined, path, laptop.id);

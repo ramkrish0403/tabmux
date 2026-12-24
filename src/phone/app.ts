@@ -1,7 +1,6 @@
-import { ageText, reasonText, type Mark } from "../attention";
+import { ageText, words, type Mark } from "../agentState";
 import { h, icon } from "../dom";
 import { fileKindOf } from "../paths";
-import { PREVIEW_KINDS } from "../previewKinds";
 import { AGENTS } from "../tabIcons";
 import { choices } from "./choices";
 import { FileView } from "./fileView";
@@ -830,7 +829,7 @@ export class PhoneApp {
         h(
           "span",
           { class: "why" },
-          h("em", { class: markOf(tab)! }, reasonText(attention.reason)),
+          h("em", { class: markOf(tab)! }, words({ attention: { reason: attention.reason } })),
           attention.message && ` · ${attention.message}`,
         ),
       ),
@@ -872,7 +871,7 @@ export class PhoneApp {
     if (tab.ended) return h("span", { class: "state" }, "ended");
     if (tab.working) return h("span", { class: "state" }, h("i", { class: "busy" }), "working");
     const mark = markOf(tab);
-    return mark && h("i", { class: `mark ${mark}`, "aria-label": reasonText(tab.attention!.reason) });
+    return mark && h("i", { class: `mark ${mark}`, "aria-label": words(tab) });
   }
 
   private logo(tab: PhoneTab): Node {
@@ -960,7 +959,7 @@ export class PhoneApp {
     if (tab && isAsking) {
       const { reason, message } = tab.attention!;
       said.disabled = false;
-      said.replaceChildren(this.logo(tab), h("span", {}, h("em", { class: "needs" }, reasonText(reason)), message && ` · ${message}`));
+      said.replaceChildren(this.logo(tab), h("span", {}, h("em", { class: "needs" }, words({ attention: { reason } })), message && ` · ${message}`));
     } else if (tab?.working) {
       said.replaceChildren(h("i", { class: "busy" }), h("span", {}, `${agent} is working…`));
     } else if (tab?.said) {
@@ -1143,8 +1142,5 @@ export class PhoneApp {
 }
 
 function fileIcon(name: string): SVGSVGElement {
-  const kind = fileKindOf(name);
-  const svg = icon(kind === "image" ? "image" : "file", 1.8);
-  svg.classList.add("kind", PREVIEW_KINDS[kind].style);
-  return svg;
+  return icon(fileKindOf(name) === "image" ? "image" : "file", 1.8);
 }

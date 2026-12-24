@@ -1,9 +1,9 @@
 /** The colours of terminals, on the laptop and on the phone. */
 export const THEME = {
-  background: "#14151c",
+  background: "#0f1015",
   foreground: "#d7dce8",
   cursor: "#56d4dd",
-  cursorAccent: "#14151c",
+  cursorAccent: "#0f1015",
   selectionBackground: "rgba(86, 212, 221, 0.24)",
   black: "#1b1d26",
   red: "#f38ba8",

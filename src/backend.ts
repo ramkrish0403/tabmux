@@ -2,6 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   BrowserProfile,
   FolderDto,
+  ListedFile,
   PreviewFileContent,
   ResolvedPreview,
   ServerEvent,
@@ -66,12 +67,19 @@ export const backend = {
     return invoke<void>("select_workspace", { workspaceId });
   },
 
-  createTab(workspaceId: string, name?: string, cwd?: string): Promise<TabDto> {
+  /** Starts an agent in it if one is given. Not every daemon can, see `supports_agent_tabs`. */
+  createTab(workspaceId: string, agent?: { tool: string; name: string }): Promise<TabDto> {
     return invoke<TabDto>("create_tab", {
       workspaceId,
-      name: name ?? null,
-      cwd: cwd ?? null,
+      name: agent?.name ?? null,
+      cwd: null,
+      agent: agent?.tool ?? null,
     });
+  },
+
+  /** The files to show in a workspace. Only if the daemon reports `supports_file_lists`. */
+  listFiles(workspaceId: string): Promise<ListedFile[]> {
+    return invoke("list_files", { workspaceId });
   },
 
   /** Files are on this laptop unless `laptopId` names another one. */

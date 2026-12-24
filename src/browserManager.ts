@@ -260,7 +260,9 @@ export class BrowserManager {
     const { left, top } = this.area.getBoundingClientRect();
     if (isMacPlatform()) {
       // Pages cannot have holes there, so they step aside.
-      this.aside = this.current && card && card.bottom > top ? card.right + 4 - left : 0;
+      const isBeside = card && card.left < left + 40;
+      const covers = this.current && card && card.bottom > top;
+      this.aside = !covers ? 0 : isBeside ? card.right + 4 - left : window.innerWidth;
       this.reportArea();
       return;
     }
@@ -472,7 +474,7 @@ export class BrowserManager {
       const row = document.createElement("div");
       for (const profile of this.profiles) {
         const button = document.createElement("button");
-        button.className = "footer-btn";
+        button.className = "button";
         button.textContent = `Open in ${profile.name}`;
         button.addEventListener("click", () => void this.moveTo(profile.id));
         row.appendChild(button);

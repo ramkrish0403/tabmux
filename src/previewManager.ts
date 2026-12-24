@@ -2,8 +2,9 @@ import { backend } from "./backend";
 import { ImageFrame, showImages } from "./images";
 import { renderMarkdown } from "./markdown";
 import { PageFrame } from "./pageFrame";
-import { PREVIEW_KINDS, isPreviewKind, type PreviewKind } from "./previewKinds";
-import { laptopIdOf } from "./state";
+import { icon } from "./dom";
+import { isPreviewKind, type PreviewKind } from "./previewKinds";
+import { laptopIdOf, shortPath } from "./state";
 import type { PreviewFileContent, ResolvedPreview, TabDto } from "./types";
 
 type ViewMode = "rendered" | "source";
@@ -40,6 +41,8 @@ interface ManagedPreview {
 }
 
 const POLL_INTERVAL_MS = 1500;
+/** Stands there while there is no news. */
+const STATUS = "updates by itself";
 /** After that many failures it is the image that is broken, not the way to it. */
 const MAX_FAILURES = 3;
 
@@ -103,7 +106,7 @@ export class PreviewManager {
     }
 
     if (!entry.loaded) {
-      await this.loadEntry(entry, false);
+      await this.loadEntry(entry);
     }
   }
 
@@ -150,24 +153,20 @@ export class PreviewManager {
     const left = document.createElement("div");
     left.className = "preview-toolbar-left";
 
-    const badge = document.createElement("span");
-    badge.className = `kind-pill ${PREVIEW_KINDS[kind].style}`;
-    badge.textContent = PREVIEW_KINDS[kind].short;
-
     const pathBtn = document.createElement("button");
     pathBtn.type = "button";
     pathBtn.className = "preview-path-btn";
-    pathBtn.textContent = filePath || "(unknown path)";
+    pathBtn.textContent = shortPath(filePath) || "(unknown path)";
     pathBtn.title = `${filePath}\nClick to copy path`;
 
-    left.appendChild(badge);
-    left.appendChild(pathBtn);
+    left.append(icon(kind === "image" ? "image" : "file", 2), pathBtn);
 
     const right = document.createElement("div");
     right.className = "preview-toolbar-right";
 
     const statusEl = document.createElement("span");
     statusEl.className = "preview-status";
+    statusEl.textContent = STATUS;
 
     const sizeEl = document.createElement("span");
     sizeEl.className = "preview-size";
@@ -190,16 +189,9 @@ export class PreviewManager {
     seg.appendChild(btnRendered);
     seg.appendChild(btnSource);
 
-    const btnReload = document.createElement("button");
-    btnReload.type = "button";
-    btnReload.className = "preview-action-btn";
-    btnReload.title = "Reload from disk";
-    btnReload.textContent = "Reload";
-
     right.appendChild(statusEl);
     right.appendChild(sizeEl);
     right.appendChild(seg);
-    right.appendChild(btnReload);
 
     toolbar.appendChild(left);
     toolbar.appendChild(right);
@@ -257,10 +249,6 @@ export class PreviewManager {
     btnRendered.addEventListener("click", () => setMode("rendered"));
     btnSource.addEventListener("click", () => setMode("source"));
 
-    btnReload.addEventListener("click", () => {
-      void this.loadEntry(entry, true);
-    });
-
     return entry;
   }
 
@@ -271,15 +259,15 @@ export class PreviewManager {
 
   private flashStatus(entry: ManagedPreview, label: string): void {
     entry.statusEl.textContent = label;
-    entry.statusEl.classList.add("visible");
+    entry.statusEl.classList.add("news");
     window.setTimeout(() => {
-      if (entry.statusEl.textContent === label) {
-        entry.statusEl.classList.remove("visible");
-      }
+      if (entry.statusEl.textContent !== label) return;
+      entry.statusEl.textContent = STATUS;
+      entry.statusEl.classList.remove("news");
     }, 1800);
   }
 
-  private async loadEntry(entry: ManagedPreview, manual: boolean): Promise<void> {
+  private async loadEntry(entry: ManagedPreview): Promise<void> {
     if (!entry.filePath) {
       entry.bodyEl.innerHTML = `<div class="preview-error">No file path associated with this tab.</div>`;
       entry.loaded = true;
@@ -292,19 +280,15 @@ export class PreviewManager {
       entry.lastContent = data;
       entry.lastVersion = data.version;
       entry.loaded = true;
-      entry.pathBtn.textContent = data.canonical_path;
+      entry.pathBtn.textContent = shortPath(data.canonical_path);
       entry.pathBtn.title = `${data.canonical_path} (${formatBytes(data.size_bytes)})\nClick to copy path`;
       if (changed) entry.failures = 0;
       this.renderBody(entry, true);
-      if (manual) {
-        this.flashStatus(entry, "Reloaded");
-      } else if (changed && !entry.image) {
-        this.flashStatus(entry, "Updated");
-      }
+      if (changed && !entry.image) this.flashStatus(entry, "Updated");
     } catch (err) {
       entry.loaded = true;
       // The next look at the file may work again.
-      if (entry.lastContent && !manual) return;
+      if (entry.lastContent) return;
       this.closePage(entry);
       entry.lastVersion = 0;
       entry.bodyEl.replaceChildren(problem(`Unable to load preview: ${String(err)}`));
@@ -470,7 +454,7 @@ export class PreviewManager {
     try {
       const version = await backend.previewVersion(entry.filePath, entry.laptopId);
       if (version !== null && version !== entry.lastVersion) {
-        await this.loadEntry(entry, false);
+        await this.loadEntry(entry);
       }
     } catch {
       // Ignore transient stat failures while file is being rewritten

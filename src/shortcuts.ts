@@ -10,6 +10,7 @@ export type AppAction =
   | "toggle-sidebar"
   | "full-quit"
   | "address-bar"
+  | "go-to"
   | "next-workspace"
   | "prev-workspace"
   | "next-tab"
@@ -36,7 +37,27 @@ const LETTERS = new Map<string, AppAction>([
   ["b", "toggle-sidebar"],
   ["q", "full-quit"],
   ["l", "address-bar"],
+  ["p", "go-to"],
 ]);
+
+/** The shortcuts by what they do, as they are written on Linux and on a Mac. */
+export const SHORTCUT_NAMES: readonly [name: string, linux: string, mac: string][] = [
+  ["Go to…", "Ctrl ⇧ P", "⌘P"],
+  ["New tab", "Ctrl ⇧ T", "⌘T"],
+  ["Close tab", "Ctrl ⇧ W", "⌘W"],
+  ["Rename tab", "Ctrl ⇧ E", "⌘E"],
+  ["New workspace", "Ctrl ⇧ N", "⌘N"],
+  ["Rename workspace", "Ctrl ⇧ R", "⌘R"],
+  ["Workspace 1 to 9", "Alt 1–9", "⌥1–9"],
+  ["Next workspace", "Ctrl ⇧ ↓", "⌃⇧↓"],
+  ["Previous workspace", "Ctrl ⇧ ↑", "⌃⇧↑"],
+  ["Next tab", "Ctrl Tab", "⌃Tab"],
+  ["Previous tab", "Ctrl ⇧ Tab", "⌃⇧Tab"],
+  ["Address bar", "Ctrl ⇧ L", "⌘L"],
+  ["Hide the list", "Ctrl ⇧ B", "⌘B"],
+  ["Text size", "Ctrl + − 0", "⌘+ − 0"],
+  ["Quit", "Ctrl ⇧ Q", "⌘Q"],
+];
 
 const ZOOM = new Map<string, AppAction>([
   ["=", "zoom-in"],

@@ -3,6 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { backend } from "./backend";
+import { h, icon } from "./dom";
 import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLinks";
 import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isFar, isMacPlatform } from "./state";
@@ -22,6 +23,8 @@ export interface TerminalManagerHooks {
 const DEFAULT_FONT_SIZE = 13.5;
 const MIN_FONT_SIZE = 9;
 const MAX_FONT_SIZE = 24;
+const JUMPS_NEAR_EDGE = 60;
+const JUMPS_AFTER_WHEEL_MS = 2500;
 const MODIFIERS = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta", "CapsLock"]);
 
 interface ManagedTerminal {
@@ -84,9 +87,13 @@ export class TerminalManager {
       this.terminals.set(tabId, entry);
     }
 
+    const isBack = entry.attached && !entry.container.classList.contains("active");
     for (const [id, item] of this.terminals) {
       item.container.classList.toggle("active", id === tabId);
     }
+    // xterm.js measures letters while it draws. What it drew just as the tab was hidden
+    // got widths of 0, and would stay stretched.
+    if (isBack) entry.term.refresh(0, entry.term.rows - 1);
 
     // Repeated state updates can arrive while resize/attach is still in flight.
     if (entry.attaching) return;
@@ -363,7 +370,9 @@ export class TerminalManager {
     this.watchScrolling(container, term, keeper);
     const hint = document.createElement("div");
     hint.className = "term-on-phone";
-    container.append(this.jumpButton(tabId, "top"), this.jumpButton(tabId, "bottom"), hint);
+    const jumps = h("div", { class: "term-jumps" }, this.jumpButton(tabId, "top"), this.jumpButton(tabId, "bottom"));
+    container.append(jumps, hint);
+    this.watchForJumps(container, jumps, term);
     container.addEventListener("pointerdown", () => this.usedHere(tabId), true);
 
     answerOnlyWhile(term, () =>
@@ -497,13 +506,32 @@ export class TerminalManager {
     term.onWriteParsed(() => keeper.keep());
   }
 
+  /** The buttons would cover what an agent writes at the bottom. So they only show to
+   * somebody who has scrolled or whose mouse is where scroll bars are. */
+  private watchForJumps(container: HTMLElement, jumps: HTMLElement, term: Terminal): void {
+    let timer = 0;
+    const look = () => {
+      const { baseY, viewportY } = term.buffer.active;
+      jumps.classList.toggle("away", viewportY < baseY);
+    };
+    container.querySelector(".xterm-viewport")?.addEventListener("scroll", look);
+    term.onWriteParsed(look);
+    container.addEventListener("mousemove", (ev) => {
+      const { right } = container.getBoundingClientRect();
+      jumps.classList.toggle("near", right - ev.clientX < JUMPS_NEAR_EDGE || jumps.contains(ev.target as Node));
+    });
+    container.addEventListener("mouseleave", () => jumps.classList.remove("near"));
+    // Programs that keep their own history never tell where in it they are.
+    container.addEventListener("wheel", () => {
+      jumps.classList.add("used");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => jumps.classList.remove("used"), JUMPS_AFTER_WHEEL_MS);
+    }, { capture: true, passive: true });
+  }
+
   private jumpButton(tabId: string, to: JumpTarget): HTMLButtonElement {
-    const button = document.createElement("button");
-    button.className = `term-jump ${to}`;
-    button.title = to === "top" ? "Jump to the top" : "Jump to the bottom";
-    button.setAttribute("aria-label", button.title);
-    const path = to === "top" ? "M4 3.5h8M8 13V6.5M4.8 9.5L8 6.3l3.2 3.2" : "M4 12.5h8M8 3v6.5M4.8 6.5L8 9.7l3.2-3.2";
-    button.innerHTML = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${path}"/></svg>`;
+    const [name, arrow, title] = to === "top" ? ["Top", "up", "Jump to the top"] as const : ["Latest", "down", "Jump to the bottom"] as const;
+    const button = h("button", { class: `term-jump ${to}`, title }, icon(arrow, 2), name);
     // Keeps the keyboard in the terminal.
     button.addEventListener("mousedown", (ev) => ev.preventDefault());
     button.addEventListener("click", () => this.jump(tabId, to));

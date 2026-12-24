@@ -10,7 +10,7 @@ const terminal = vi.hoisted(() => ({
   attachCustomKeyEventHandler: vi.fn(), onData: vi.fn(), onBinary: vi.fn(),
   reset: vi.fn(), write: vi.fn(), scrollToBottom: vi.fn(), focus: vi.fn(),
   resize: vi.fn((cols: number, rows: number): void => void Object.assign(terminal, { cols, rows })),
-  input: vi.fn(), onWriteParsed: vi.fn(), scrollToTop: vi.fn(),
+  input: vi.fn(), onWriteParsed: vi.fn(), scrollToTop: vi.fn(), refresh: vi.fn(),
   modes: { mouseTrackingMode: "any", applicationCursorKeysMode: false },
   parser: { registerCsiHandler: vi.fn(), registerDcsHandler: vi.fn(), registerOscHandler: vi.fn() },
   element: { style: {} as Record<string, string> },
@@ -69,14 +69,13 @@ function classList() {
 function newManager(mayTakeFocus = () => true, onOpenUrl = vi.fn(), onOpenPreview = vi.fn()): TerminalManager {
   vi.stubGlobal("ResizeObserver", class { observe() {} });
   vi.stubGlobal("window", { addEventListener: vi.fn() });
-  vi.stubGlobal("document", {
-    createElement: () => ({
-      classList: classList(),
-      clientWidth: 900, clientHeight: 600,
-      append: vi.fn(), addEventListener: vi.fn(), setAttribute: vi.fn(),
-      querySelector: () => null,
-    }),
+  const createElement = () => ({
+    classList: classList(),
+    clientWidth: 900, clientHeight: 600,
+    append: vi.fn(), addEventListener: vi.fn(), setAttribute: vi.fn(),
+    querySelector: () => null,
   });
+  vi.stubGlobal("document", { createElement, createElementNS: createElement });
   return new TerminalManager({ appendChild: vi.fn() } as unknown as HTMLElement, {
     getTabContext: () => ({ cwd: "/site", workspaceId: "w", laptopId: null }) as never,
     onOpenPreview, onOpenUrl, mayTakeFocus,
@@ -92,6 +91,17 @@ it("leaves the keyboard alone while a name is being typed", async () => {
   typing = false;
   await manager.showTab("one");
   expect(terminal.focus).toHaveBeenCalledTimes(1);
+});
+
+it("draws a terminal again when its tab comes back", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const manager = newManager();
+  await manager.showTab("one");
+  await manager.showTab("one");
+  expect(terminal.refresh).not.toHaveBeenCalled();
+  manager.hideAll();
+  await manager.showTab("one");
+  expect(terminal.refresh).toHaveBeenCalledWith(0, 29);
 });
 
 it("opens links that programs mark themselves", async () => {

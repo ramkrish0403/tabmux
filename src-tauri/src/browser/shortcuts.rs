@@ -21,6 +21,7 @@ pub fn match_shortcut(
         "b" => Some("toggle-sidebar"),
         "q" => Some("full-quit"),
         "l" => Some("address-bar"),
+        "p" => Some("go-to"),
         _ => None,
     };
     let action = match key {
