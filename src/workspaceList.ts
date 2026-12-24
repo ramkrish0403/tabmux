@@ -108,7 +108,7 @@ function workspaceRow(
   row.dataset.peek = ws.id;
   const says = rowText(state, ws);
   const label = `More for ${ws.name}`;
-  const more = h("button", { class: `square more${view.menuOf === ws.id ? " open" : ""}`, title: "More", "aria-label": label }, icon("more", 3.2));
+  const more = h("button", { class: `square more${view.menuOf === ws.id ? " open" : ""}`, "aria-label": label }, icon("more", 3.2));
   row.append(
     h("div", { class: "ws-content" },
       h("b", { class: "ws-title" }, ws.name),

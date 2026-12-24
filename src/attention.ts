@@ -205,8 +205,8 @@ export class PeekCard {
   }
 }
 
-/** What the mouse is on that has a card. Buttons on it have something else to do. */
+/** What the mouse is on that has a card. */
 function keyAt(ev: MouseEvent | null): string | null {
-  if (!(ev?.target instanceof Element) || ev.target.closest(".more")) return null;
+  if (!(ev?.target instanceof Element)) return null;
   return ev.target.closest<HTMLElement>("[data-peek]")?.dataset.peek ?? null;
 }
