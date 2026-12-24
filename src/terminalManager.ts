@@ -4,6 +4,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { backend } from "./backend";
 import { h, icon } from "./dom";
+import { FindBar } from "./findBar";
 import { registerPreviewLinkProvider, type TerminalTabContext } from "./pathLinks";
 import { keyPress, matchShortcut } from "./shortcuts";
 import { computePreservedScrollLine, isFar, isMacPlatform } from "./state";
@@ -55,11 +56,13 @@ export class TerminalManager {
   private activeTabId: string | null = null;
   private fontSize = DEFAULT_FONT_SIZE;
   private resizeObserver: ResizeObserver;
+  private readonly findBar: FindBar;
   private resizeTimer: number | null = null;
 
   constructor(host: HTMLElement, hooks: TerminalManagerHooks) {
     this.host = host;
     this.hooks = hooks;
+    this.findBar = new FindBar(host);
     this.resizeObserver = new ResizeObserver(() => {
       this.scheduleFitActive();
     });
@@ -72,7 +75,13 @@ export class TerminalManager {
     }
   }
 
+  /** The tab whose terminal is on the screen. */
+  public get isShowing(): string | null {
+    return this.activeTabId;
+  }
+
   public hideAll(): void {
+    this.findBar.close();
     this.activeTabId = null;
     for (const item of this.terminals.values()) {
       item.container.classList.remove("active");
@@ -80,6 +89,7 @@ export class TerminalManager {
   }
 
   public async showTab(tabId: string): Promise<void> {
+    if (this.activeTabId !== tabId) this.findBar.close();
     this.activeTabId = tabId;
     let entry = this.terminals.get(tabId);
     if (!entry) {
@@ -123,7 +133,7 @@ export class TerminalManager {
     requestAnimationFrame(() => {
       if (this.activeTabId !== tabId || this.terminals.get(tabId) !== entry) return;
       void this.fitTabAndSync(tabId, false);
-      if (this.hooks.mayTakeFocus()) entry.term.focus();
+      if (this.hooks.mayTakeFocus() && !this.findBar.isOpen) entry.term.focus();
     });
   }
 
@@ -230,6 +240,7 @@ export class TerminalManager {
   public pruneRemovedTabs(liveIds: Set<string>): void {
     for (const [id, entry] of this.terminals) {
       if (!liveIds.has(id)) {
+        if (id === this.activeTabId) this.findBar.close();
         entry.term.dispose();
         entry.container.remove();
         this.terminals.delete(id);
@@ -250,8 +261,16 @@ export class TerminalManager {
   }
 
   public focusActive(): void {
-    if (!this.activeTabId) return;
-    this.terminals.get(this.activeTabId)?.term.focus();
+    if (this.findBar.isOpen) this.findBar.focus();
+    else if (this.activeTabId) this.terminals.get(this.activeTabId)?.term.focus();
+  }
+
+  /** Lets the user look for text in the terminal on the screen. False if there is none. */
+  public find(): boolean {
+    const entry = this.activeTabId && this.terminals.get(this.activeTabId);
+    if (!entry) return false;
+    this.findBar.open(entry);
+    return true;
   }
 
   /** Jumps to the first or last line of a tab's history. */

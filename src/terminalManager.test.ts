@@ -28,6 +28,8 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
+const bar = vi.hoisted(() => ({ isOpen: false, open: vi.fn(), close: vi.fn(), focus: vi.fn() }));
+vi.mock("./findBar", () => ({ FindBar: class { constructor() { return bar; } } }));
 vi.mock("./backend", () => ({
   backend: {
     resolvePreviewPaths: vi.fn(async () => []),
@@ -40,6 +42,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.clearAllMocks();
   Object.assign(terminal, { cols: 100, rows: 30 });
+  bar.isOpen = false;
 });
 
 /** What xterm.js does with everything written so far, in order. */
@@ -91,6 +94,36 @@ it("leaves the keyboard alone while a name is being typed", async () => {
   typing = false;
   await manager.showTab("one");
   expect(terminal.focus).toHaveBeenCalledTimes(1);
+});
+
+// Agents change what is known about their tab all the time.
+it("leaves the keyboard to the search", async () => {
+  vi.stubGlobal("requestAnimationFrame", (draw: () => void) => draw());
+  const manager = newManager();
+  expect(manager.find()).toBe(false);
+  await manager.showTab("one");
+  terminal.focus.mockClear();
+  expect(manager.find()).toBe(true);
+  expect(bar.open).toHaveBeenCalledTimes(1);
+  bar.isOpen = true;
+  bar.close.mockClear();
+  await manager.showTab("one");
+  manager.focusActive();
+  expect(terminal.focus).not.toHaveBeenCalled();
+  expect(bar.focus).toHaveBeenCalled();
+  expect(bar.close).not.toHaveBeenCalled();
+});
+
+it("ends the search with its tab", async () => {
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  const manager = newManager();
+  await manager.showTab("one");
+  bar.isOpen = true;
+  bar.close.mockClear();
+  await manager.showTab("two");
+  expect(bar.close).toHaveBeenCalledTimes(1);
+  manager.hideAll();
+  expect(bar.close).toHaveBeenCalledTimes(2);
 });
 
 it("draws a terminal again when its tab comes back", async () => {

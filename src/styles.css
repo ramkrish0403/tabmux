@@ -737,6 +737,73 @@ b {
   color: var(--ink);
 }
 
+.find-bar {
+  position: absolute;
+  top: 10px;
+  right: 24px;
+  z-index: 13;
+  width: min(420px, calc(100% - 48px));
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  box-shadow: 0 8px 24px #0008;
+}
+
+.find-bar[hidden] {
+  display: none;
+}
+
+.find-bar > div {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 40px;
+  padding: 0 5px 0 12px;
+}
+
+.find-bar svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--ink3);
+}
+
+.find-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+}
+
+.find-bar span {
+  padding-right: 6px;
+  color: var(--ink2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.find-bar button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+
+.find-bar button:hover {
+  background: var(--on);
+}
+
+.find-bar p {
+  margin: 0;
+  padding: 0 12px 10px;
+  color: var(--ink2);
+}
+
 .terminal-host.away .term-surface {
   opacity: 0.45;
 }

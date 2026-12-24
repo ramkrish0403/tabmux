@@ -22,6 +22,7 @@ pub fn match_shortcut(
         "q" => Some("full-quit"),
         "l" => Some("address-bar"),
         "p" => Some("go-to"),
+        "f" => Some("find"),
         _ => None,
     };
     let action = match key {
@@ -41,6 +42,19 @@ pub fn match_shortcut(
         _ => return None,
     };
     Some(action.into())
+}
+
+/// The shortcuts that count while a page has the keyboard. Finding is not one of them:
+/// it looks through terminals only, and many sites use that key themselves.
+fn page_shortcut(
+    key: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    meta: bool,
+    mac: bool,
+) -> Option<String> {
+    match_shortcut(key, ctrl, shift, alt, meta, mac).filter(|action| action != "find")
 }
 
 /// The name a browser gives this key, or nothing for keys no shortcut uses.
@@ -99,7 +113,7 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
                 return gtk::glib::Propagation::Proceed;
             }
             let held = |modifier| event.state().contains(modifier);
-            let action = match_shortcut(
+            let action = page_shortcut(
                 &key_name(event.keyval()),
                 held(ModifierType::CONTROL_MASK),
                 held(ModifierType::SHIFT_MASK),
@@ -170,7 +184,7 @@ pub fn install(app: &tauri::AppHandle) -> tauri::Result<()> {
             };
             let key = mac_key_name(event.keyCode(), &text.unwrap_or_default().to_string());
             let (shift, alt) = (held(Flags::Shift), held(Flags::Option));
-            let action = match_shortcut(&key, ctrl, shift, alt, meta, true)
+            let action = page_shortcut(&key, ctrl, shift, alt, meta, true)
                 // Quitting any other way would leave the shells running.
                 .filter(|action| tab || action == "full-quit");
             if let Some(action) = action {
@@ -224,6 +238,15 @@ mod tests {
             let got = match_shortcut(&c.key, c.ctrl, c.shift, c.alt, c.meta, c.mac);
             assert_eq!(got, c.action, "{c:?}");
         }
+    }
+
+    // Many sites have a search of their own, and tabmux only finds text in terminals.
+    #[test]
+    fn a_page_keeps_the_key_for_finding() {
+        assert_eq!(page_shortcut("f", false, false, false, true, true), None);
+        assert_eq!(page_shortcut("F", true, true, false, false, false), None);
+        let close = page_shortcut("w", false, false, false, true, true);
+        assert_eq!(close.as_deref(), Some("close-tab"));
     }
 
     #[test]

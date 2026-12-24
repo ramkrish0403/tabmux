@@ -6,6 +6,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 - **Workspaces in a list on the left**, each with its name and what is going on in it: an agent that waits for you, or the tab you used last.
 - **Tabs along the top** for the workspace on screen. **+** starts an agent, a terminal or a web page in the workspace's folder.
 - **Go to…** (`Ctrl+Shift+P`, `Cmd+P` on a Mac) finds any tab, file or command by its name, on all your laptops.
+- **Find text in a terminal** with `Ctrl+Shift+F`, or `Cmd+F` on a Mac. The newest match comes first, and `Enter` goes further up.
 - **Read-only preview tabs for Markdown, HTML & images:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` or image (`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.avif`/`.svg`/`.bmp`) path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and a switch between the page and its source. **Files** at the end of the tab bar lists the workspace's files: the last three you opened, then the newest. Images fit the window, and a click shows them in actual size. Markdown shows the images that are in its folder. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
 - **Browser tabs** beside your terminals. Each one stays in its workspace, while logins are shared by every workspace. Add profiles to stay signed in to several accounts at once. Needs macOS 14 or newer on a Mac. [More below](#browser-tabs).
 - **Low RAM architecture:**
@@ -210,6 +211,7 @@ Shared servers can hide the conversation ID from the terminal. To associate a ch
 | Copy / Paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` | `Cmd+C` / `Cmd+V` |
 | Jump to the top or the latest line | Buttons at the bottom right, once you scroll | Buttons at the bottom right, once you scroll |
 | Preview Markdown, HTML or image path in output | `Ctrl+Click` | `Cmd+Click` |
+| Find text in a terminal | `Ctrl+Shift+F` | `Cmd+F` |
 | Address bar, or a new browser tab | `Ctrl+Shift+L` | `Cmd+L` |
 | Font zoom, or page zoom in a browser tab | `Ctrl` + `+` / `-` / `0` | `Cmd` + `+` / `-` / `0` |
 | **Restart the window (shells go on)** | **⋯** at the bottom of the list | **⋯** at the bottom of the list |

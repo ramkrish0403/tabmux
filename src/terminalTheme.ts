@@ -22,3 +22,11 @@ export const THEME = {
   brightCyan: "#89dceb",
   brightWhite: "#f5f7ff",
 };
+
+/** Marks for text that was looked for. The second pair is the one the user is at. */
+export const FOUND = {
+  matchBackground: "#4a3d1f",
+  matchOverviewRuler: "#4a3d1f",
+  activeMatchBackground: "#8f5600",
+  activeMatchColorOverviewRuler: "#8f5600",
+};

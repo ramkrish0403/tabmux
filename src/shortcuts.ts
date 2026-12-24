@@ -11,6 +11,7 @@ export type AppAction =
   | "full-quit"
   | "address-bar"
   | "go-to"
+  | "find"
   | "next-workspace"
   | "prev-workspace"
   | "next-tab"
@@ -38,11 +39,13 @@ const LETTERS = new Map<string, AppAction>([
   ["q", "full-quit"],
   ["l", "address-bar"],
   ["p", "go-to"],
+  ["f", "find"],
 ]);
 
 /** The shortcuts by what they do, as they are written on Linux and on a Mac. */
 export const SHORTCUT_NAMES: readonly [name: string, linux: string, mac: string][] = [
   ["Go to…", "Ctrl ⇧ P", "⌘P"],
+  ["Find in a terminal", "Ctrl ⇧ F", "⌘F"],
   ["New tab", "Ctrl ⇧ T", "⌘T"],
   ["Close tab", "Ctrl ⇧ W", "⌘W"],
   ["Rename tab", "Ctrl ⇧ E", "⌘E"],

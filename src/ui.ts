@@ -534,6 +534,7 @@ export class TabmuxApp {
     return [...tabs, ...files,
       command("New tab…", "plus", () => this.toggleNewTabMenu()),
       command("New workspace…", "folder", () => void this.chooseFolder(), this.key("New workspace")),
+      ...(this.terminals.isShowing ? [command("Find in this terminal", "find", () => this.terminals.find(), this.key("Find in a terminal"))] : []),
       ...(this.state.phone ? [command("Devices", "phone", () => this.phone.open())] : []),
       command(this.sidebarCollapsed ? "Show the list" : "Hide the list", "side", () => this.toggleSidebar(), this.key("Hide the list")),
       command("Keyboard shortcuts", "keys", () => this.openShortcuts()),
@@ -690,6 +691,8 @@ export class TabmuxApp {
       title(tab.name, laptop && `on ${laptop.name}`),
       popup.choice({ text: "Rename", icon: icon("pencil", 2), key: this.key("Rename tab"), action: () => this.startRename({ tabId: tab.id }) }),
       popup.choice({ text: url ? "Copy address" : tab.file_path ? "Copy file path" : "Copy folder path", icon: icon("copy", 2), action: () => run(copy()) }),
+      ...(isTerminal && this.terminals.isShowing === tab.id
+        ? [popup.choice({ text: "Find…", icon: icon("find", 2), key: this.key("Find in a terminal"), action: () => this.terminals.find() })] : []),
       ...(this.state.supports_session_binding && !laptop && isTerminal && !hasEnded
         ? [popup.choice({ text: "Save chat ID from clipboard", sub: "For agents that are not recognised", icon: icon("tick", 2), action: () => run(saveChat()) })] : []),
       ...(hasEnded ? [popup.choice({
@@ -836,6 +839,8 @@ export class TabmuxApp {
       case "go-to":
         this.openGoTo();
         return true;
+      case "find":
+        return this.terminals.find();
       case "new-tab":
         if (ws) run(backend.createTab(ws.id));
         return true;
