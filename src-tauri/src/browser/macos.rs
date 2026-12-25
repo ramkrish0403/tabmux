@@ -263,8 +263,11 @@ extern "C-unwind" fn do_command(view: &NSResponder, name: Sel, command: Sel) {
     // SAFETY: macOS calls this on the main thread.
     let window = unsafe { view.nextResponder() };
     // While WebKit asks, it listens behind the window. At other times nobody does, and
-    // the window would beep.
-    let asked = |window: &NSResponder| unsafe { window.nextResponder() }.is_some();
+    // the window would beep. It asks with `noop:` about keys without a meaning. Others
+    // mean something to the window too: for Escape it leaves full screen.
+    let asked = |window: &NSResponder| {
+        command == sel!(noop:) && unsafe { window.nextResponder() }.is_some()
+    };
     if let Some(window) = window.filter(|window| asked(window)) {
         return unsafe { window.doCommandBySelector(command) };
     }
@@ -683,6 +686,10 @@ mod tests {
             window.setNextResponder(Some(&webkit));
             view.doCommandBySelector(sel!(noop:));
         }
+        assert_eq!(webkit.ivars().get(), 1);
+
+        // A window in full screen leaves it for Escape, wherever that was pressed.
+        unsafe { view.doCommandBySelector(sel!(cancelOperation:)) };
         assert_eq!(webkit.ivars().get(), 1);
 
         // At other times the window is the last one, and would beep.
