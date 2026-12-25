@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::{resolve_preview_path, ResolvedPreview};
 use tabmux_protocol::{
-    ClientRequest, FileDto, FolderDto, ListedFile, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, TabDto,
+    ClientRequest, FileDto, FolderDto, ListedFile, ResponsePayload, ServerEvent, SizeChange, StateSnapshot, StayAwake, TabDto,
     WorkspaceDto,
 };
 use tauri::{ipc::Channel, AppHandle, Emitter, EventTarget, Manager, State};
@@ -522,17 +522,22 @@ async fn set_phone(
     app: AppHandle,
     state: State<'_, AppState>,
     enabled: Option<bool>,
-    keep_awake: Option<bool>,
 ) -> Result<(), String> {
     let client = state.client(&app).await?;
-    expect_ok(
-        client
-            .request(ClientRequest::SetPhone {
-                enabled,
-                keep_awake,
-            })
-            .await?,
-    )
+    expect_ok(client.request(ClientRequest::SetPhone { enabled }).await?)
+}
+
+/// On this computer if no other is named.
+#[tauri::command]
+async fn set_stay_awake(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    laptop_id: Option<String>,
+    when: StayAwake,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::SetStayAwake { laptop_id, when };
+    expect_ok(client.request(request).await?)
 }
 
 #[tauri::command]
@@ -905,6 +910,7 @@ pub fn run() {
             use_tab_here,
             set_window_focus,
             set_phone,
+            set_stay_awake,
             answer_phone,
             forget_phone,
             connect_laptop,

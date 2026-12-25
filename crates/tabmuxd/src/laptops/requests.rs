@@ -113,7 +113,10 @@ impl Errand {
             }
             | ListFolder { .. }
             | FindFiles { .. }
-            | GetFile { .. } => Ok(Self::Slow(request)),
+            | GetFile { .. }
+            | SetStayAwake {
+                laptop_id: Some(_), ..
+            } => Ok(Self::Slow(request)),
             OpenPreviewTab {
                 workspace_id: Some(workspace_id),
                 ..
@@ -329,6 +332,13 @@ impl Laptops {
                     opened_in: None,
                 };
                 (laptop_id, message)
+            }
+            ClientRequest::SetStayAwake {
+                laptop_id: Some(laptop),
+                when,
+            } => {
+                let id = id.clone();
+                (laptop, FromDevice::StayAwake { id, when })
             }
             _ => return Err("not possible on another laptop".into()),
         };

@@ -2,13 +2,14 @@ import { ageText, closeQuestion, countMarks, detail, MARKS, numbers, sign, state
 import { h, icon } from "../dom";
 import { fileGroups } from "../files";
 import { fileKindOf } from "../paths";
+import { AWAKE_CHOICES, AWAKE_NOW, awakeText } from "../stayAwake";
 import { AGENTS } from "../tabIcons";
 import { agentActions, moreKeys } from "./agentActions";
 import { choices, type Choice } from "./choices";
 import { CopyView } from "./copyView";
 import { FileView } from "./fileView";
 import { Laptops, type Laptop } from "./laptops";
-import type { ListedFile } from "../types";
+import type { AwakeWhen, ListedFile } from "../types";
 import type { FromLaptop, PhoneTab, PhoneWorkspace, SharedFile } from "./link";
 import { FileNames } from "./names";
 import { NewTab } from "./newTab";
@@ -68,6 +69,8 @@ export class PhoneApp {
   private joining: Laptop | null = null;
   /** The only laptop in the overview, if the user chose one. */
   private onlyId: string | null = null;
+  /** The laptop for which the user chooses when it stays awake. */
+  private awakeOf: Laptop | null = null;
   /** This phone decides how wide the open terminal is. */
   private holds = false;
   private closedReason: string | null = null;
@@ -176,6 +179,7 @@ export class PhoneApp {
       },
       onStatus: (laptop) => {
         if (laptop === this.openOn && !laptop.isOpen && this.closing === "asked") this.closing = "unsure";
+        if (laptop === this.awakeOf && !laptop.isOpen) this.awakeOf = null;
         this.newTab.update(this.laptops.shown);
         this.draw();
       },
@@ -224,7 +228,7 @@ export class PhoneApp {
     const isTyping = (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
       && (field.value !== "" || hasKeyboard);
     return document.hidden || !this.laptops.own.isOpen || this.joining !== null || this.pressed || isTyping
-      || this.menuShows !== null || this.newTab.isOpen || this.view.isOpen || this.copying.isOpen;
+      || this.awakeOf !== null || this.menuShows !== null || this.newTab.isOpen || this.view.isOpen || this.copying.isOpen;
   }
 
   private receive(laptop: Laptop, message: FromLaptop): void {
@@ -240,6 +244,9 @@ export class PhoneApp {
         this.newTab.update(this.laptops.shown);
         this.forgetOldDrafts();
         this.seeIfClosed();
+        this.draw();
+        return;
+      case "stays_awake":
         this.draw();
         return;
       case "created":
@@ -370,10 +377,12 @@ export class PhoneApp {
   private clicked(target: Element): void {
     const button = target.closest<HTMLElement>("button");
     if (!button) return;
-    const { tab, ws, laptop, file } = button.dataset;
+    const { tab, ws, laptop, file, when } = button.dataset;
     if (tab) this.goTo(tab);
     else if (file) this.openFile(file, null, true);
     else if (ws) this.toggleWorkspace(ws);
+    else if (when) this.stayAwake(when as AwakeWhen);
+    else if (button.classList.contains("awake")) this.chooseAwake(this.laptops.find(laptop ?? ""));
     else if (button.classList.contains("back")) this.goBack();
     else if (button.classList.contains("again")) (this.joining ?? this.laptops.own).link.ask();
     else if (button.classList.contains("start-again")) {
@@ -386,6 +395,19 @@ export class PhoneApp {
       this.pressed = false;
       this.draw();
     }
+  }
+
+  /** Opens the choices below the name of the laptop, or closes them. */
+  private chooseAwake(laptop: Laptop | null): void {
+    this.awakeOf = laptop === this.awakeOf ? null : laptop;
+    this.pressed = false;
+    this.draw();
+  }
+
+  /** The laptop says so itself once it is changed. */
+  private stayAwake(when: AwakeWhen): void {
+    this.awakeOf?.link.send({ type: "stay_awake", id: newId(), when });
+    this.chooseAwake(null);
   }
 
   private goTo(tabId: string): void {
@@ -494,6 +516,7 @@ export class PhoneApp {
       this.openId = tabId;
       this.openOn = laptop;
       this.menuShows = null;
+      this.awakeOf = null;
       this.closing = null;
       this.closedReason = null;
       this.names.clear();
@@ -792,8 +815,8 @@ export class PhoneApp {
     const several = this.hasSeveral;
     const { only } = this;
     const minute = Math.floor(Date.now() / 60_000);
-    const shown = this.laptops.shown.map((l) => [l.id, l.name, l.kind, this.stateOf(l), l.workspaces]);
-    const key = JSON.stringify([shown, only?.id, this.closedWorkspaces(), minute]);
+    const shown = this.laptops.shown.map((l) => [l.id, l.name, l.kind, this.stateOf(l), l.workspaces, l.staysAwake]);
+    const key = JSON.stringify([shown, only?.id, this.awakeOf?.id, this.closedWorkspaces(), minute]);
     if (this.home.dataset.shows === key) return;
     this.homeOutdated = this.pressed;
     if (this.pressed) return;
@@ -820,10 +843,27 @@ export class PhoneApp {
       h("h2", {}, waiting.length > 0 ? "Waiting for you" : "Nothing waits for you"),
       ...waiting.map((place) => this.waitingRow(place)),
       ...laptops.flatMap((laptop) => [
-        several ? h("h2", {}, icon(laptop.kind, 1.8), laptop.name) : h("h2", {}, "Workspaces"),
+        ...this.heading(laptop, several),
         ...laptop.workspaces!.map((ws) => this.workspace(laptop, ws, !closed.includes(ws.id))),
       ]),
     );
+  }
+
+  private heading(laptop: Laptop, several: boolean): Node[] {
+    const title = h("h2", {}, several && icon(laptop.kind, 1.8), h("span", {}, several ? laptop.name : "Workspaces"));
+    const { staysAwake: now } = laptop;
+    if (!now) return [title];
+    const isOpen = laptop === this.awakeOf;
+    title.append(h("button", { class: "awake", "data-laptop": laptop.id, "aria-expanded": String(isOpen) },
+      AWAKE_NOW[now.when], icon("chevron", 2.4)));
+    if (!isOpen) return [title];
+    const choices = AWAKE_CHOICES.map(([when, name]) => h(
+      "button",
+      { class: "row", "data-when": when, "aria-pressed": String(when === now.when) },
+      h("span", { class: "about" }, h("b", {}, name), h("small", {}, awakeText({ ...now, when }, laptop.isServer))),
+      when === now.when && icon("tick", 2.4),
+    ));
+    return [title, h("div", { class: "group choose-awake" }, h("h3", {}, "Stay awake"), ...choices)];
   }
 
   /** What to say about a laptop that does not answer. Null while it may only take a moment. */

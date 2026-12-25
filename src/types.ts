@@ -37,10 +37,21 @@ export interface TabSnapshot {
   sizes: { at: number; size: TermSize }[];
 }
 
+/** Off means that it sleeps as usual. */
+export type AwakeWhen = "off" | "working" | "always";
+
+/** When a computer stays awake. */
+export interface StaysAwake {
+  when: AwakeWhen;
+  /** While agents work, it does even with the lid closed. */
+  ignores_lid: boolean;
+}
+
 /** The page for the user's phone. */
 export interface PhoneState {
   enabled: boolean;
-  keep_awake: boolean;
+  /** Missing with a daemon that cannot be asked for it. */
+  stays_awake?: StaysAwake | null;
   awake: boolean;
   /** It also runs without this window, and starts with the computer. */
   stays_on?: boolean;
@@ -73,6 +84,8 @@ export interface LaptopDto {
   shows_files?: boolean;
   /** It has no window, so somebody has to answer in a terminal there. */
   server?: boolean;
+  /** Missing while it is not connected, or if its version cannot be asked for it. */
+  stays_awake?: StaysAwake | null;
 }
 
 /** A folder of another laptop. */

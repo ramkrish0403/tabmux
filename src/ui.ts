@@ -28,6 +28,7 @@ import {
   linkTarget,
   shortPath,
 } from "./state";
+import { computersAwake } from "./stayAwake";
 import { tabBar } from "./tabBar";
 import { AGENTS, TabIcons } from "./tabIcons";
 import { TerminalManager } from "./terminalManager";
@@ -219,7 +220,7 @@ export class TabmuxApp {
     this.browser.pruneRemovedTabs(liveIds);
     this.icons.prune(liveIds);
     this.files.prune(new Set(workspaces.map((ws) => ws.id)));
-    this.phone.update(next.phone ?? null);
+    this.phone.update(next.phone ?? null, computersAwake(next));
     this.terminals.setSizes(tabs);
     // Somebody may have started a new shell on the other laptop.
     for (const tab of tabs) {

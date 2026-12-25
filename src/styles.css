@@ -1450,6 +1450,57 @@ b {
   background: var(--on-accent);
 }
 
+/* When computers stay awake */
+.devices h3 {
+  padding: 4px 10px 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.awake {
+  padding-top: 6px;
+}
+
+.awake > b {
+  display: block;
+  padding: 0 10px 4px;
+  overflow: hidden;
+  color: var(--ink2);
+  font-size: 12px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.segments {
+  display: flex;
+  gap: 2px;
+  margin: 0 10px 6px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--field);
+}
+
+.segments button {
+  flex: auto;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: var(--ink2);
+  font-size: 12px;
+  text-align: center;
+}
+
+.segments button:hover {
+  color: var(--ink);
+}
+
+.segments [aria-pressed="true"] {
+  background: #ffffff2b;
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .device {
   display: flex;
   align-items: center;

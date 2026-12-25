@@ -64,11 +64,9 @@ fn switch_on() -> Result<(), String> {
     let starts = service::switch_on(&program)?;
     start(&program)?;
     println!("tabmux now runs in the background{}", when(&starts));
-    let request = ClientRequest::SetPhone {
+    ask(ClientRequest::SetPhone {
         enabled: Some(true),
-        keep_awake: None,
-    };
-    ask(request)?;
+    })?;
     let phone = reachable("Do that, then run `tabmux server on` again.")?;
     if !phone.devices.is_empty() {
         println!("Open it at {}\n", phone.addresses.join(" or "));
@@ -205,10 +203,7 @@ fn switch_off() -> Result<(), String> {
         return Ok(());
     };
     // Windows hear about it this way.
-    let _ = ask(ClientRequest::SetPhone {
-        enabled: None,
-        keep_awake: None,
-    });
+    let _ = ask(ClientRequest::SetPhone { enabled: None });
     let tabs = state.workspaces.iter().flat_map(|ws| &ws.tabs);
     let working = match tabs.filter(|tab| tab.working).count() {
         0 => String::new(),

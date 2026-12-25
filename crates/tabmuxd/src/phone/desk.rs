@@ -1,10 +1,10 @@
 //! What the user switched on, who may use the page, and who asks to.
 use super::tailscale::{Me, Peer, Problem};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use std::sync::Arc;
-use tabmux_protocol::{PhoneDevice, PhoneRequest, PhoneState};
+use tabmux_protocol::{PhoneDevice, PhoneRequest, PhoneState, StayAwake};
 use tokio::sync::{oneshot, Notify};
 use uuid::Uuid;
 
@@ -17,7 +17,8 @@ const MAX_REQUESTS: usize = 5;
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
-    pub keep_awake: bool,
+    #[serde(alias = "keep_awake", deserialize_with = "stay_awake")]
+    pub stay_awake: StayAwake,
     pub port: u16,
     devices: Vec<Device>,
     keys: Vec<Key>,
@@ -26,11 +27,26 @@ pub struct Settings {
     servers: Vec<String>,
 }
 
+/// Until version 0.1.21 it was only on or off.
+fn stay_awake<'de, D: Deserializer<'de>>(from: D) -> Result<StayAwake, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Old(bool),
+        New(StayAwake),
+    }
+    Ok(match Saved::deserialize(from)? {
+        Saved::Old(true) => StayAwake::Working,
+        Saved::Old(false) => StayAwake::Off,
+        Saved::New(when) => when,
+    })
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            keep_awake: false,
+            stay_awake: StayAwake::Off,
             port: DEFAULT_PORT,
             devices: Vec::new(),
             keys: Vec::new(),
@@ -115,7 +131,7 @@ impl Desk {
         });
         PhoneState {
             enabled: self.settings.enabled,
-            keep_awake: self.settings.keep_awake,
+            stays_awake: Some(super::awake::about(self.settings.stay_awake)),
             awake: self.awake,
             addresses: self.addresses(),
             problem: self.problem.as_ref().map(|p| p.text.clone()),
@@ -320,4 +336,26 @@ fn new_token() -> String {
 fn hash(token: &str) -> String {
     let digest = Sha256::digest(token.as_bytes());
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_what_older_versions_saved() {
+        let saved = |text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join(FILE), text).unwrap();
+            let settings = Desk::open(dir.path()).settings;
+            (settings.port, settings.stay_awake)
+        };
+        let old = r#"{"enabled":true,"keep_awake":true,"port":7}"#;
+        assert_eq!(saved(old), (7, StayAwake::Working));
+        let off = r#"{"enabled":true,"keep_awake":false,"port":7}"#;
+        assert_eq!(saved(off), (7, StayAwake::Off));
+        let new = r#"{"enabled":true,"stay_awake":"always","port":7}"#;
+        assert_eq!(saved(new), (7, StayAwake::Always));
+        assert_eq!(saved(r#"{"port":7}"#), (7, StayAwake::Off));
+    }
 }

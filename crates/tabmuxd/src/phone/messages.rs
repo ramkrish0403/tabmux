@@ -4,7 +4,7 @@
 use super::new_tab::NewTab;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use tabmux_protocol::{Attention, StateSnapshot, TabDto, TabKind, TermSize};
+use tabmux_protocol::{Attention, StateSnapshot, StayAwake, TabDto, TabKind, TermSize};
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -91,6 +91,11 @@ pub(crate) enum FromDevice {
     Restart {
         id: String,
         tab_id: String,
+    },
+    /// Decides when this laptop stays awake.
+    StayAwake {
+        id: String,
+        when: StayAwake,
     },
     /// Asks which folders are in one. Without a path the laptop chooses it.
     Folder {

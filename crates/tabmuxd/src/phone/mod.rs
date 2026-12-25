@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, MutexGuard};
 use std::time::{Duration, Instant};
-use tabmux_protocol::files::Shares;
+use tabmux_protocol::{files::Shares, StayAwake};
 pub(crate) use tailscale::Other;
 use tailscale::{Me, Peer};
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -190,20 +190,25 @@ impl Phone {
         self.end_shares_after(forgotten).await
     }
 
-    pub async fn set(&self, enabled: Option<bool>, keep_awake: Option<bool>) -> Result<(), String> {
+    pub async fn set(&self, enabled: Option<bool>) -> Result<(), String> {
         self.change(|desk| {
             if let Some(enabled) = enabled {
                 desk.settings.enabled = enabled;
                 desk.problem = None;
-            }
-            if let Some(keep_awake) = keep_awake {
-                desk.settings.keep_awake = keep_awake;
             }
             Ok(())
         })
         .await?;
         self.changed.notify_one();
         Ok(())
+    }
+
+    pub async fn stay_awake_when(&self, when: StayAwake) -> Result<(), String> {
+        self.change(|desk| {
+            desk.settings.stay_awake = when;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn answer(&self, request_id: &str, allow: bool) -> Result<(), String> {
@@ -317,7 +322,7 @@ impl Phone {
             let changed = {
                 let mut desk = self.desk();
                 let working = working || desk.anyone_connected();
-                let is_awake = awake.update(desk.settings.keep_awake, working);
+                let is_awake = awake.update(desk.settings.stay_awake, working);
                 std::mem::replace(&mut desk.awake, is_awake) != is_awake
             };
             if changed {

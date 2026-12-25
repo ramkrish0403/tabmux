@@ -1,5 +1,5 @@
 import type { PreviewKind } from "../previewKinds";
-import type { Attention, ListedFile } from "../types";
+import type { Attention, ListedFile, StaysAwake } from "../types";
 import type { NewTabAnswer } from "./newTab";
 import type { Answer } from "./outbox";
 
@@ -57,6 +57,7 @@ export type FileAnswer =
 /** What `tabmuxd` tells the page. See `crates/tabmuxd/src/phone/connection.rs`. */
 export type FromLaptop =
   | { type: "state"; workspaces: PhoneWorkspace[] }
+  | ({ type: "stays_awake" } & StaysAwake)
   | { type: "picture"; tab_id: string }
   | { type: "size"; cols: number; rows: number }
   | { type: "ready" }

@@ -193,6 +193,9 @@ pub struct LaptopDto {
     /// It has no desktop, so somebody has to answer in a terminal there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server: bool,
+    /// Missing while it is not connected, and if its version cannot be asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays_awake: Option<StaysAwake>,
 }
 
 /// A file of another laptop that can be shown.
@@ -262,11 +265,33 @@ pub struct FolderDto {
     pub folders: Vec<String>,
 }
 
+/// When the user wants a computer to stay awake.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StayAwake {
+    #[default]
+    Off,
+    /// While agents work, and for a while after that.
+    Working,
+    Always,
+}
+
+/// What a computer says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaysAwake {
+    pub when: StayAwake,
+    /// While agents work, it stays awake even with the lid closed.
+    #[serde(default)]
+    pub ignores_lid: bool,
+}
+
 /// The phone page as the interface shows it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PhoneState {
     pub enabled: bool,
-    pub keep_awake: bool,
+    /// Missing from a daemon that cannot be asked for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stays_awake: Option<StaysAwake>,
     /// This computer is being kept awake right now.
     pub awake: bool,
     /// Where the page can be opened, the best address first. Empty while it cannot.
@@ -437,8 +462,12 @@ pub enum ClientRequest {
     SetPhone {
         #[serde(default)]
         enabled: Option<bool>,
+    },
+    /// On this computer if no other is named.
+    SetStayAwake {
         #[serde(default)]
-        keep_awake: Option<bool>,
+        laptop_id: Option<String>,
+        when: StayAwake,
     },
     AnswerPhone {
         request_id: String,

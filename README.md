@@ -100,7 +100,12 @@ The page shows which agents need you, and all your workspaces. Open a terminal t
 - **Copying text:** hold a word in the terminal, or choose **Copy text** in the menu at the top. Then select as on any page. Long links are copied in one piece.
 - **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
 - **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.
-- **Stay awake while agents work** keeps the computer from sleeping until 30 minutes after the last agent finished. On Linux that includes a closed lid, so switch it off before you pack the laptop. A Mac always sleeps when its lid is closed.
+- **Stay awake**, in the **Devices** panel, has three choices for each connected computer. The phone has the same beside the name of each laptop.
+  - **Off:** it sleeps as usual.
+  - **While agents work:** until 30 minutes after the last agent finished. On Linux that includes a closed lid, so switch it off before you pack the laptop.
+  - **Always:** it never sleeps while the lid is open. The screen still turns off. Plug it in, or the battery runs empty.
+
+  A Mac always sleeps when its lid is closed. A laptop that already sleeps cannot be woken up from another device.
 - **Who can open it:** only devices signed in to your own Tailscale account, and only those you allowed. Tailscale encrypts the connection. The phone's browser may still say "not secure", because it cannot know that.
 - On a Mac, the firewall may ask whether `tabmuxd` may accept connections. Allow it.
 

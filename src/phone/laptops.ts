@@ -1,3 +1,4 @@
+import type { StaysAwake } from "../types";
 import { Link, type FromLaptop, type LaptopInfo, type PhoneWorkspace, type Status } from "./link";
 import { Outbox } from "./outbox";
 
@@ -23,6 +24,8 @@ export class Laptop {
   public startId: string | null = null;
   /** Its version can show files here. */
   public showsFiles = false;
+  /** While it is connected, if its version can be asked for it. */
+  public staysAwake: StaysAwake | null = null;
   /** It has no window where somebody could answer. */
   public isServer: boolean;
   public readonly link: Link;
@@ -47,6 +50,7 @@ export class Laptop {
       },
       onMessage: (message) => {
         if (message.type === "state") this.workspaces = message.workspaces;
+        if (message.type === "stays_awake") this.staysAwake = { when: message.when, ignores_lid: message.ignores_lid };
         hooks.onMessage(this, message);
       },
       onOutput: (bytes) => hooks.onOutput(this, bytes),
@@ -55,6 +59,7 @@ export class Laptop {
         if (status.state === "compare") this.isServer = status.isServer;
         if (status.state !== "open") {
           this.startId = null;
+          this.staysAwake = null;
           this.outbox.disconnected();
         }
         // It no longer knows this phone, so what it showed is not for this phone either.

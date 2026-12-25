@@ -5,7 +5,7 @@ use crate::phone::{Other, LAPTOP_PATH};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::time::{Duration, SystemTime};
-use tabmux_protocol::{files::ResolvedPreview, ListedFile, TermSize};
+use tabmux_protocol::{files::ResolvedPreview, ListedFile, StaysAwake, TermSize};
 use tokio::net::TcpStream;
 use tokio::time::{sleep_until, timeout, Instant};
 use tokio_tungstenite::tungstenite::{self, http::StatusCode, protocol::WebSocketConfig, Message};
@@ -53,6 +53,7 @@ pub enum FromLaptop {
     State {
         workspaces: Vec<Workspace>,
     },
+    StaysAwake(StaysAwake),
     Picture,
     Size {
         #[serde(flatten)]

@@ -27,6 +27,9 @@ const SYSTEMCTL: &str = r#"#!/bin/sh
 [ -e "$HOME/no-desktop" ] && echo LoadState=not-found || echo LoadState=loaded
 "#;
 
+/// The real ones would keep the computer that runs the tests awake.
+const HELPER: &str = "#!/bin/sh\nexec cat\n";
+
 /// Prints how it was started, then waits.
 const AGENT: &str = "#!/bin/sh\necho started\nexec sleep 60\n";
 
@@ -182,6 +185,8 @@ impl Laptop {
         for (name, script) in [
             ("tailscale", TAILSCALE),
             ("systemctl", SYSTEMCTL),
+            ("systemd-inhibit", HELPER),
+            ("caffeinate", HELPER),
             ("claude", AGENT),
         ] {
             std::fs::write(bin.join(name), script).unwrap();
@@ -398,6 +403,23 @@ fn one_permission_counts_for_both() {
     linux.kill();
     linux.start_again();
     linux.until("the Mac is back", |s| status(s) == "open");
+}
+
+#[test]
+fn one_decides_whether_the_other_stays_awake() {
+    let (mut linux, mut mac) = friends();
+    let there =
+        |when: &'static str| move |s: &Value| s["laptops"][0]["stays_awake"]["when"] == when;
+    linux.until("what the Mac does", there("off"));
+    let request = json!({"set_stay_awake": {"laptop_id": MAC.node, "when": "always"}});
+    let answer = linux.ask(request);
+    assert_eq!(answer["type"], "ok", "{answer}");
+    assert!(there("always")(&linux.state()), "known with the answer");
+    mac.until("awake", |s| s["phone"]["awake"] == true);
+    assert_eq!(linux.state()["phone"]["stays_awake"]["when"], "off");
+
+    mac.ask(json!({"set_stay_awake": {"when": "working"}}));
+    linux.until("the change over there", there("working"));
 }
 
 /// A Mac always has a desktop.

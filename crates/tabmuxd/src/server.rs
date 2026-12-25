@@ -258,10 +258,8 @@ async fn handle_client(
                 Ok(tab) => ResponsePayload::TabCreated { workspace_id, tab },
                 Err(message) => ResponsePayload::Error { message },
             },
-            ClientRequest::SetPhone {
-                enabled,
-                keep_awake,
-            } => done(phone.set(enabled, keep_awake).await),
+            ClientRequest::SetPhone { enabled } => done(phone.set(enabled).await),
+            ClientRequest::SetStayAwake { when, .. } => done(phone.stay_awake_when(when).await),
             ClientRequest::AnswerPhone { request_id, allow } => {
                 done(phone.answer(&request_id, allow).await)
             }
@@ -460,6 +458,7 @@ async fn handle_client(
                         ResponsePayload::Ok
                     }
                     ClientRequest::SetPhone { .. }
+                    | ClientRequest::SetStayAwake { .. }
                     | ClientRequest::AnswerPhone { .. }
                     | ClientRequest::ForgetPhone { .. }
                     | ClientRequest::ConnectLaptop { .. }

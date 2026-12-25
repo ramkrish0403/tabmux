@@ -2,7 +2,7 @@ import { encode } from "uqr";
 import { backend, run } from "./backend";
 import { h, icon } from "./dom";
 import { separator } from "./popup";
-import { isMacPlatform } from "./state";
+import { AWAKE_CHOICES, awakeText, type ComputerAwake } from "./stayAwake";
 import type { PhoneRequest, PhoneState } from "./types";
 
 interface PanelHooks {
@@ -25,11 +25,12 @@ export function devicesText(phone: PhoneState | null): string {
   return phone?.enabled ? "on" : "off";
 }
 
-/** Opens above its button: who may use this computer, the page for a new phone, and
- * whether it stays awake. Opens by itself when a device asks to be let in. */
+/** Opens above its button: who may use this computer, the page for a new phone, and when
+ * this computer and the connected ones stay awake. Opens by itself when a device asks to be let in. */
 export class PhonePanel {
   public readonly element = h("div", { class: "pop devices", role: "dialog", "aria-label": "Devices", hidden: true });
   private phone: PhoneState | null = null;
+  private computers: ComputerAwake[] = [];
   /** Requests the user closed the panel on. */
   private readonly putOff = new Set<string>();
   /** The request that opened the panel. It closes again after the answer. */
@@ -66,8 +67,9 @@ export class PhonePanel {
     return !this.element.hidden;
   }
 
-  public update(phone: PhoneState | null): void {
+  public update(phone: PhoneState | null, computers: ComputerAwake[]): void {
     this.phone = phone;
+    this.computers = computers;
     this.button.hidden = !phone;
     this.button.classList.toggle("asks", Boolean(phone?.requests.length));
     this.note.textContent = devicesText(phone);
@@ -105,18 +107,14 @@ export class PhonePanel {
     const phone = this.phone;
     if (!phone || !this.isOpen) return;
     // Replacing a button while it is pressed would lose the click.
-    const key = JSON.stringify([phone, this.adding, this.copied]);
+    const key = JSON.stringify([phone, this.computers, this.adding, this.copied]);
     if (key !== this.drawn || !this.element.firstChild) {
       this.drawn = key;
       this.element.replaceChildren(
         ...phone.requests.map((request) => this.request(request)),
-        this.toggle(h("b", {}, "Devices"), phone.enabled, (enabled) => backend.setPhone({ enabled }), "Use tabmux from other devices"),
+        this.toggle(h("b", {}, "Devices"), phone.enabled, (enabled) => backend.setPhone(enabled), "Use tabmux from other devices"),
         ...this.page(phone),
-        separator(),
-        this.toggle(h("span", {}, "Stay awake while agents work", h("small", {}, isMacPlatform()
-          ? "Until 30 minutes after they finish. Leave the lid open, a Mac always sleeps when it is closed."
-          : "Until 30 minutes after they finish, even with the lid closed. Switch it off before you pack the laptop.")),
-        phone.keep_awake, (keepAwake) => backend.setPhone({ keepAwake })),
+        ...this.stayAwake(),
       );
     }
     this.place();
@@ -178,6 +176,23 @@ export class PhonePanel {
       h("small", {}, device.connected ? "connected" : "not connected"),
       this.act("Remove", "link", () => run(backend.forgetPhone(device.id))),
     );
+  }
+
+  private stayAwake(): Node[] {
+    if (this.computers.length === 0) return [];
+    const several = this.computers.length > 1;
+    return [separator(), h("h3", {}, "Stay awake"), ...this.computers.map(({ id, name, isServer, awake }) => {
+      const choices = AWAKE_CHOICES.map(([when, text]) => {
+        const button = h("button", { "aria-pressed": String(when === awake.when) }, text);
+        button.addEventListener("click", () => run(backend.setStayAwake(id, when)));
+        return button;
+      });
+      return h("section", { class: "awake" },
+        several && h("b", {}, name),
+        h("div", { class: "segments", role: "group", "aria-label": `When ${name} stays awake` }, ...choices),
+        h("p", {}, awakeText(awake, isServer)),
+      );
+    })];
   }
 
   private copy(text: string): void {

@@ -13,7 +13,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tabmux_protocol::files::ResolvedPreview;
-use tabmux_protocol::{ListedFile, ServerEvent, StateSnapshot, TermSize};
+use tabmux_protocol::{ListedFile, ServerEvent, StateSnapshot, StaysAwake, TermSize};
 use tokio::net::TcpStream;
 use tokio::sync::{broadcast, Notify};
 use tokio::time::{timeout, Instant, MissedTickBehavior};
@@ -62,6 +62,8 @@ enum ToDevice<'a> {
     State {
         workspaces: &'a [Workspace],
     },
+    /// When this laptop stays awake.
+    StaysAwake(StaysAwake),
     /// The user's other laptops. The page connects to them itself.
     Laptops {
         laptops: &'a [Laptop],
@@ -241,6 +243,7 @@ pub(super) async fn run(
         open: None,
         size: None,
         listed: Vec::new(),
+        stays_awake: None,
         laptops: Vec::new(),
         heard: Instant::now(),
     };
@@ -423,6 +426,7 @@ struct Visit {
     size: Option<(TermSize, bool)>,
     /// The list the page knows.
     listed: Vec<Workspace>,
+    stays_awake: Option<StaysAwake>,
     laptops: Vec<Laptop>,
     heard: Instant,
 }
@@ -533,6 +537,10 @@ impl Visit {
                 return Ok(());
             }
             FromDevice::Folder { id, path } => return self.show_folder(id, path).await,
+            FromDevice::StayAwake { id, when } => {
+                let set = self.phone.stay_awake_when(when).await;
+                return self.report(&id, Some(&set.map(|()| Done::Changed))).await;
+            }
             FromDevice::Message { id, tab_id, text } => (Some(id), Task::Message { tab_id, text }),
             FromDevice::Keys { id, tab_id, data } => (id, Task::Keys { tab_id, keys: data }),
             FromDevice::Create { id, new } => (Some(id), Task::Open(new)),
@@ -784,6 +792,11 @@ impl Visit {
         }
         if self.quiet {
             return Ok(());
+        }
+        let stays_awake = state.phone.as_ref().and_then(|p| p.stays_awake);
+        if let Some(now) = stays_awake.filter(|_| stays_awake != self.stays_awake) {
+            self.stays_awake = stays_awake;
+            self.socket.send(ToDevice::StaysAwake(now)).await?;
         }
         let listed = listed(state, self.reader);
         if first || listed != self.listed {

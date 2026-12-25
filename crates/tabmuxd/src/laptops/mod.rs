@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 use tabmux_protocol::{
-    far_id, split_far_id, DetectedAgent, LaptopDto, LaptopStatus, TabDto, WorkspaceDto,
+    far_id, split_far_id, DetectedAgent, LaptopDto, LaptopStatus, StaysAwake, TabDto, WorkspaceDto,
 };
 use terminal::Terminal;
 use tokio::sync::{mpsc, watch, Mutex, Notify};
@@ -47,6 +47,8 @@ struct Laptop {
     shows_files: bool,
     /// It has no window.
     server: bool,
+    /// While it is connected, if its version can be asked for it.
+    stays_awake: Option<StaysAwake>,
     /// Stay listed while it sleeps.
     workspaces: Vec<Workspace>,
     /// While it is connected.
@@ -81,6 +83,7 @@ impl Laptop {
             workspaces: workspaces.collect(),
             shows_files: self.shows_files,
             server: self.server,
+            stays_awake: self.stays_awake,
         })
     }
 
@@ -123,6 +126,7 @@ impl Laptop {
     /// The connection is gone. Whoever waits for an answer hears so.
     fn hang_up(&mut self) {
         self.questions = None;
+        self.stays_awake = None;
         for terminal in self.terminals.values_mut() {
             terminal.hang_up();
         }
@@ -231,6 +235,7 @@ impl Laptops {
                     asking: false,
                     shows_files: false,
                     server: false,
+                    stays_awake: None,
                     workspaces: Vec::new(),
                     questions: None,
                     terminals: HashMap::new(),
@@ -420,6 +425,10 @@ impl Laptops {
                     FromLaptop::Tick => link.say(&FromDevice::Tick).await?,
                     FromLaptop::State { workspaces } => {
                         self.list(id, workspaces, std::mem::take(&mut is_new)).await;
+                    }
+                    FromLaptop::StaysAwake(now) => {
+                        self.with(id, |l| l.stays_awake = Some(now));
+                        self.publish().await;
                     }
                     heard => {
                         if let Some((question, answer)) = requests::answer(heard) {

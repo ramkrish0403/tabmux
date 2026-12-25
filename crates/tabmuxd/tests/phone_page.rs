@@ -624,36 +624,102 @@ async fn a_slow_phone_gets_the_current_screen() {
     assert!(page.screen.len() < 2_000_000, "{}", page.screen.len());
 }
 
-/// The real program would keep the computer that runs the tests awake.
-#[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread")]
-async fn stays_awake_while_agents_work() {
-    let mut laptop = Laptop::new();
-    let helper = laptop.dir.path().join("bin/systemd-inhibit");
+/// Stands in for the program that keeps the computer awake, and shows how it was started.
+/// The real one would keep the computer that runs the tests awake.
+fn watch_helper(laptop: &Laptop) -> PathBuf {
     let script = "#!/bin/sh\necho \"$@\" > \"$HOME/awake\"; cat; echo over > \"$HOME/awake\"\n";
-    std::fs::write(&helper, script).unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["systemd-inhibit", "caffeinate"] {
+        let helper = laptop.dir.path().join("bin").join(name);
+        std::fs::write(&helper, script).unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    laptop.saved("awake")
+}
+
+/// The helper takes a moment to write it.
+fn until_helper(said: &Path, what: &str, fits: impl Fn(&str) -> bool) {
+    let end = Instant::now() + PATIENCE;
+    while !std::fs::read_to_string(said).is_ok_and(|s| !s.is_empty() && fits(&s)) {
+        assert!(Instant::now() < end, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn start_work(laptop: &mut Laptop) {
     let report = "printf '\\033]7501;state=working\\007'; sleep 60\r";
     let tab = laptop.tab.clone();
     laptop.ask(json!({"write_input": {"tab_id": tab, "data": report.as_bytes()}}));
-    std::thread::sleep(Duration::from_secs(6));
-    assert!(!laptop.saved("awake").exists(), "switched off");
+}
 
-    laptop.ask(json!({"set_phone": {"keep_awake": true}}));
+const LID: &str = "handle-lid-switch";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stays_awake_while_agents_work() {
+    let mut laptop = Laptop::new();
+    let said = watch_helper(&laptop);
+    start_work(&mut laptop);
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(!said.exists(), "switched off");
+
+    laptop.ask(json!({"set_stay_awake": {"when": "working"}}));
     laptop.until("awake", |p| p["awake"] == true);
-    let said = laptop.saved("awake");
-    let helper_says = |what: &str| {
-        let end = Instant::now() + PATIENCE;
-        // The helper takes a moment to write it.
-        while !std::fs::read_to_string(&said).is_ok_and(|s| s.contains(what)) {
-            assert!(Instant::now() < end, "no {what}");
-            std::thread::sleep(Duration::from_millis(30));
-        }
-    };
-    helper_says("handle-lid-switch");
+    let ignores_lid = cfg!(target_os = "linux");
+    until_helper(&said, "the helper", |s| s.contains(LID) == ignores_lid);
     // It ends with `tabmuxd`, even if that crashes.
     laptop.daemon.kill().unwrap();
-    helper_says("over");
+    until_helper(&said, "its end", |s| s.contains("over"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stays_awake_always() {
+    let mut laptop = Laptop::new();
+    let said = watch_helper(&laptop);
+    let about = laptop.state()["phone"]["stays_awake"].clone();
+    let ignores_lid = cfg!(target_os = "linux");
+    assert_eq!(about, json!({"when": "off", "ignores_lid": ignores_lid}));
+
+    // Nobody works, so a closed lid still counts.
+    let answer = laptop.ask(json!({"set_stay_awake": {"when": "always"}}));
+    assert_eq!(answer["type"], "ok", "{answer}");
+    laptop.until("awake", |p| p["awake"] == true);
+    until_helper(&said, "the helper", |s| !s.contains(LID));
+    if ignores_lid {
+        start_work(&mut laptop);
+        until_helper(&said, "the lid", |s| s.contains(LID));
+    }
+    assert_eq!(laptop.state()["phone"]["awake"], true);
+
+    laptop.ask(json!({"set_stay_awake": {"when": "off"}}));
+    laptop.until("asleep as usual", |p| p["awake"] == false);
+    laptop.ask(json!({"set_stay_awake": {"when": "always"}}));
+    let saved = std::fs::read(laptop.saved("phone.json")).unwrap();
+    let saved: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(saved["stay_awake"], "always");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_decides_whether_the_laptop_stays_awake() {
+    let mut laptop = Laptop::switched_on();
+    watch_helper(&laptop);
+    let (_, token) = laptop.allowed().await;
+    let mut page = laptop.page().await;
+    page.say(json!({"type": "hello", "token": token})).await;
+    let when = |when: &str| {
+        let when = when.to_string();
+        move |m: &Value| m["when"] == when.as_str()
+    };
+    page.hears_that("stays_awake", when("off")).await;
+    page.say(json!({"type": "stay_awake", "id": "a1", "when": "always"}))
+        .await;
+    page.hears_that("stays_awake", when("always")).await;
+    page.hears_that("sent", |m| m["id"] == "a1").await;
+    laptop.until("awake", |p| {
+        p["awake"] == true && p["stays_awake"]["when"] == "always"
+    });
+
+    // Whoever changes it, the phone hears so.
+    laptop.ask(json!({"set_stay_awake": {"when": "working"}}));
+    page.hears_that("stays_awake", when("working")).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -5,7 +5,7 @@ import type { PhoneState } from "./types";
 it("shows the first phone that asks and was not put off", () => {
   const request = (id: string) => ({ id, name: "phone", code: "12 34" });
   const phone: PhoneState = {
-    enabled: true, keep_awake: false, awake: false, addresses: [], devices: [],
+    enabled: true, awake: false, addresses: [], devices: [],
     requests: [request("a"), request("b")],
   };
   expect(openRequest(phone, new Set())?.id).toBe("a");
@@ -16,7 +16,7 @@ it("shows the first phone that asks and was not put off", () => {
 
 it("counts what is connected", () => {
   const phone = (devices: PhoneState["devices"]): PhoneState => ({
-    enabled: true, keep_awake: false, awake: false, addresses: [], requests: [], devices,
+    enabled: true, awake: false, addresses: [], requests: [], devices,
   });
   const device = (connected: boolean, laptop?: boolean) => ({ id: "a", name: "a", connected, laptop });
   expect(devicesText(phone([device(true), device(true, true), device(false)]))).toBe("2 connected");

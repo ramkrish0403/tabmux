@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  AwakeWhen,
   BrowserProfile,
   FolderDto,
   ListedFile,
@@ -230,8 +231,13 @@ export const backend = {
     return invoke("set_window_focus", { focused });
   },
 
-  setPhone(change: { enabled?: boolean; keepAwake?: boolean }): Promise<void> {
-    return invoke("set_phone", { enabled: change.enabled ?? null, keepAwake: change.keepAwake ?? null });
+  setPhone(enabled: boolean): Promise<void> {
+    return invoke("set_phone", { enabled });
+  },
+
+  /** On this computer without an ID. Only for those that say when they stay awake. */
+  setStayAwake(laptopId: string | null, when: AwakeWhen): Promise<void> {
+    return invoke("set_stay_awake", { laptopId, when });
   },
 
   answerPhone(requestId: string, allow: boolean): Promise<void> {
