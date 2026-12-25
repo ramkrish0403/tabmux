@@ -11,7 +11,8 @@ use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel};
 use objc2::{define_class, ffi, msg_send, sel, DefinedClass, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSControlStateValueOn, NSEventModifierFlags,
-    NSModalResponse, NSTextField, NSUserInterfaceItemIdentification,
+    NSModalResponse, NSResponder, NSStandardKeyBindingResponding, NSTextField,
+    NSUserInterfaceItemIdentification,
 };
 use objc2_foundation::{
     ns_string, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
@@ -57,6 +58,12 @@ pub fn start(app: &AppHandle) {
     // macOS gives the keyboard to the window, not to the interface inside it.
     if let Some(interface) = app.get_webview("main") {
         let _ = interface.set_focus();
+    }
+    let view = app.get_window("main").and_then(|window| window.ns_view().ok());
+    if let Some(view) = view {
+        // SAFETY: This is the view around all pages, which lives as long as the window.
+        let view: &AnyObject = unsafe { &*view.cast() };
+        pass_on_commands(view.class());
     }
 }
 
@@ -221,6 +228,51 @@ pub fn watch(page: &PlatformWebview, origin: Origin) -> Watch {
         }
     }
     Watch(MainThreadBound::new(observer, mtm))
+}
+
+// --- Keys no page uses ---
+
+type DoCommand = extern "C-unwind" fn(&NSResponder, Sel, Sel);
+
+/// Tauri's own code, which `do_command` calls.
+static TAURI_COMMAND: OnceLock<Imp> = OnceLock::new();
+
+/// Lets `Cmd` keys that no page uses reach the menu bar. WebKit first asks the views
+/// around the page whether they use the key. Tauri's view says nothing, and WebKit takes
+/// that for a yes.
+fn pass_on_commands(class: &AnyClass) {
+    let name = sel!(doCommandBySelector:);
+    let Some(method) = class.instance_method(name) else {
+        return;
+    };
+    if TAURI_COMMAND.set(method.implementation()).is_err() {
+        return;
+    }
+    // SAFETY: The function has the parameters macOS documents for this method.
+    unsafe {
+        ffi::class_replaceMethod(
+            std::ptr::from_ref(class).cast_mut(),
+            name,
+            std::mem::transmute::<DoCommand, Imp>(do_command),
+            c"v@::".as_ptr(),
+        );
+    }
+}
+
+extern "C-unwind" fn do_command(view: &NSResponder, name: Sel, command: Sel) {
+    // SAFETY: macOS calls this on the main thread.
+    let window = unsafe { view.nextResponder() };
+    // While WebKit asks, it listens behind the window. At other times nobody does, and
+    // the window would beep.
+    let asked = |window: &NSResponder| unsafe { window.nextResponder() }.is_some();
+    if let Some(window) = window.filter(|window| asked(window)) {
+        return unsafe { window.doCommandBySelector(command) };
+    }
+    if let Some(original) = TAURI_COMMAND.get() {
+        // SAFETY: This is the function `pass_on_commands` replaced with this one.
+        let original = unsafe { std::mem::transmute::<Imp, DoCommand>(*original) };
+        original(view, name, command);
+    }
 }
 
 // --- What Tauri's web view leaves out ---
@@ -578,4 +630,67 @@ fn ask(
         question.answer((button == NSAlertFirstButtonReturn).then(typed));
     });
     alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::{ClassType, MainThreadMarker};
+
+    define_class!(
+        // SAFETY: `NSResponder` has no rules for subclasses.
+        #[unsafe(super(NSResponder))]
+        #[thread_kind = MainThreadOnly]
+        struct SilentView;
+
+        impl SilentView {
+            #[unsafe(method(doCommandBySelector:))]
+            fn do_command(&self, _command: Sel) {}
+        }
+    );
+
+    define_class!(
+        // SAFETY: `NSResponder` has no rules for subclasses.
+        #[unsafe(super(NSResponder))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = Cell<u32>]
+        struct Listener;
+
+        impl Listener {
+            #[unsafe(method(doCommandBySelector:))]
+            fn do_command(&self, _command: Sel) {
+                self.ivars().set(self.ivars().get() + 1);
+            }
+        }
+    );
+
+    // WebKit takes silence for a yes. Then `Cmd+A` and others never reach the menu bar.
+    #[test]
+    fn webkit_hears_that_nobody_uses_a_key() {
+        // SAFETY: No other thread sees these objects, and none of them is on a screen.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let listener = || -> Retained<Listener> {
+            let listener = mtm.alloc::<Listener>().set_ivars(Cell::new(0));
+            unsafe { msg_send![super(listener), init] }
+        };
+        let view: Retained<SilentView> = unsafe { msg_send![mtm.alloc::<SilentView>(), init] };
+        pass_on_commands(SilentView::class());
+
+        // While WebKit asks, it listens behind the window.
+        let (window, webkit) = (NSResponder::new(mtm), listener());
+        unsafe {
+            view.setNextResponder(Some(&window));
+            window.setNextResponder(Some(&webkit));
+            view.doCommandBySelector(sel!(noop:));
+        }
+        assert_eq!(webkit.ivars().get(), 1);
+
+        // At other times the window is the last one, and would beep.
+        let window = listener();
+        unsafe {
+            view.setNextResponder(Some(&window));
+            view.doCommandBySelector(sel!(noop:));
+        }
+        assert_eq!(window.ivars().get(), 0);
+    }
 }
