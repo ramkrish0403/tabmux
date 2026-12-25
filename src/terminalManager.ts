@@ -436,7 +436,9 @@ export class TerminalManager {
       const key = ev.key.toLowerCase();
 
       // Copy selection via native OS clipboard
-      if (mod && key === "c" && term.hasSelection()) {
+      // Option marks text where a program uses the mouse. While it is still held, C types "ç".
+      const copies = key === "c" || (this.isMac && ev.altKey && ev.code === "KeyC");
+      if (mod && copies && term.hasSelection()) {
         ev.preventDefault();
         const selected = term.getSelection();
         term.clearSelection();

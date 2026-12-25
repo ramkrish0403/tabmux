@@ -10,6 +10,7 @@ const terminal = vi.hoisted(() => ({
   attachCustomKeyEventHandler: vi.fn(), onData: vi.fn(), onBinary: vi.fn(),
   reset: vi.fn(), write: vi.fn(), scrollToBottom: vi.fn(), focus: vi.fn(),
   resize: vi.fn((cols: number, rows: number): void => void Object.assign(terminal, { cols, rows })),
+  hasSelection: vi.fn(() => false), getSelection: vi.fn(() => "marked"), clearSelection: vi.fn(),
   input: vi.fn(), onWriteParsed: vi.fn(), scrollToTop: vi.fn(), refresh: vi.fn(),
   modes: { mouseTrackingMode: "any", applicationCursorKeysMode: false },
   parser: { registerCsiHandler: vi.fn(), registerDcsHandler: vi.fn(), registerOscHandler: vi.fn() },
@@ -34,6 +35,7 @@ vi.mock("./backend", () => ({
   backend: {
     resolvePreviewPaths: vi.fn(async () => []),
     resizeTab: vi.fn(), writeInput: vi.fn(), useTabHere: vi.fn(async () => {}),
+    writeClipboard: vi.fn(async () => {}),
     attachTab: vi.fn(async (): Promise<TabSnapshot> => ({ data: [65], sizes: [] })),
   },
 }));
@@ -184,6 +186,22 @@ it("sends a line feed for Shift+Enter only", async () => {
     expect(press(held)).toEqual({ passedOn: true, prevented: false });
   }
   expect(terminal.input).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  ["MacIntel", { key: "c", metaKey: true }, true],
+  // Option is still held from marking the text.
+  ["MacIntel", { key: "ç", metaKey: true, altKey: true }, true],
+  ["MacIntel", { key: "ç", altKey: true }, false],
+  ["Linux x86_64", { key: "C", ctrlKey: true, shiftKey: true }, true],
+])("copies marked text (%s, %o)", async (platform, held, copies) => {
+  vi.stubGlobal("navigator", { platform });
+  vi.stubGlobal("requestAnimationFrame", vi.fn());
+  await newManager().showTab("one");
+  const onKey = terminal.attachCustomKeyEventHandler.mock.calls[0][0];
+  terminal.hasSelection.mockReturnValueOnce(true);
+  onKey({ type: "keydown", code: "KeyC", preventDefault: vi.fn(), ...held });
+  expect(vi.mocked(backend.writeClipboard).mock.calls).toEqual(copies ? [["marked"]] : []);
 });
 
 it("attaches once across overlapping state updates and scrolls after xterm parses the replay", async () => {
