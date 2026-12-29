@@ -164,7 +164,9 @@ Choose **Web page** under **+**, press `Ctrl+Shift+L` (`Cmd+L` on a Mac), click 
 
 **Restart and quit.** Browser tabs come back after both and load when you first look at them. Pages do not keep running through a restart of the window like shells do. Sites that forget you when the browser closes ask you to sign in again.
 
-**Where logins are stored.** On Linux they are in `~/.local/share/tabmux/browser`, in a folder only your user can open. On a Mac, the system keeps them in `~/Library/WebKit/dev.tabmux.terminal`. tabmux does not encrypt the cookies, so assume that any program running as you can read them, and so can anyone with a copy of your home folder. Leave these folders out of backups and synced folders you share. On Linux, sites embedded in other pages may keep cookies too, as in Chrome.
+**Where logins are stored.** Cookies, which hold most logins, are encrypted on disk, as in Chrome. The key is in your keyring (GNOME Keyring or KWallet), or in Keychain on a Mac. If the keyring is locked, your system asks for its password when the first page opens. Without a keyring, cookies are not encrypted, and the profile menu says so. The first start after updating from v0.1.22 or older encrypts the logins you have. On a Mac you sign in once more instead.
+
+Encryption helps when somebody gets a copy of your files. Programs running as you can still ask for the key, and what sites keep outside cookies stays readable. So leave these folders out of backups and synced folders you share: `~/.local/share/tabmux/browser` on Linux, `~/Library/WebKit/dev.tabmux.terminal` on a Mac. On Linux, sites embedded in other pages may keep cookies too, as in Chrome.
 
 **Limits**
 - Passkeys and security keys do not work in these pages. Use the arrow to open such sites in your default browser.

@@ -943,8 +943,13 @@ pub fn run() {
             browser::open_browser_tab,
             browser::set_workspace_browser_profile,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tabmux");
+        .build(tauri::generate_context!())
+        .expect("error while running tabmux")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                browser::save_logins();
+            }
+        });
 }
 
 #[cfg(test)]

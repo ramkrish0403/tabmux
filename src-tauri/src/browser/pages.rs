@@ -1,11 +1,11 @@
 //! The live pages. Each browser tab is a native view placed over the page area
 //! of the interface. Sign-in popups are small windows of their own.
 
-use super::icons;
 #[cfg(target_os = "macos")]
 use super::macos;
 use super::policy::{navigation_for, opens_as_tab, popup_title, unique_download_path, Navigation};
 use super::throttle::{Next, PageChange, Throttle};
+use super::{cookies, icons, Logins};
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -444,10 +444,15 @@ impl Origin {
         self.look_for_icon(false);
     }
 
+    pub fn has_loaded(&self) {
+        cookies::look(&self.profile_id);
+        self.look_for_icon(true);
+    }
+
     /// Finds the icon of the site a tab shows. A page can change its icon at any
     /// time, mostly together with its title. Without `reload`, nothing is fetched
     /// unless the page names other icons than before.
-    pub fn look_for_icon(&self, reload: bool) {
+    fn look_for_icon(&self, reload: bool) {
         let origin = self.clone();
         // WebKit may call from inside `Pages`, which is locked then.
         tauri::async_runtime::spawn(async move {
@@ -591,6 +596,10 @@ fn open_page(origin: &Origin, url: Url, rect: Rect) -> Result<Page, String> {
         url: Some(url.to_string()),
         title: None,
     });
+    #[cfg(target_os = "macos")]
+    if let Ok(Logins::Encrypted(vault)) = origin.pages().logins() {
+        macos::protect_logins(&origin.profile_id, &vault);
+    }
     let titled = origin.clone();
     let builder = with_page_rules!(
         WebviewBuilder::new(label, WebviewUrl::External(url)),
@@ -736,12 +745,27 @@ fn decide_navigation(view: &webkit2gtk::WebView, origin: Origin) {
             origin.open_tab_beside(url.to_string());
             return true;
         }
-        if new_window || origin.may_load(&url) {
+        if new_window {
             return false;
+        }
+        if origin.may_load(&url) {
+            // The first page of a profile waits until its logins are in.
+            let held = decision.clone();
+            return cookies::wait(&origin.profile_id, move || held.use_());
         }
         decision.ignore();
         true
     });
+}
+
+/// Takes the cookies away from WebKit, which would write them down as plain text.
+#[cfg(target_os = "linux")]
+fn protect_logins(view: &webkit2gtk::WebView, origin: &Origin) {
+    use webkit2gtk::{WebContextExt, WebViewExt};
+    if let Ok(Logins::Encrypted(vault)) = origin.pages().logins() {
+        let store = || Some(cookies::Store::new(view.context()?.cookie_manager()?));
+        cookies::protect(store, &vault, &origin.profile_id);
+    }
 }
 
 /// Lets pages embedded in other sites keep their logins, as Chrome does. WebKit
@@ -762,6 +786,7 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
     page.with_webview(move |view| {
         let view = view.inner();
         view.set_widget_name(PAGE_WIDGET);
+        protect_logins(&view, &origin);
         accept_embedded_cookies(&view);
         remove_injected_scripts(&view);
         decide_navigation(&view, origin.clone());
@@ -781,7 +806,7 @@ fn watch_page(page: &Webview, origin: Origin) -> Result<(), String> {
         let loaded = origin.clone();
         view.connect_is_loading_notify(move |view| {
             if !view.is_loading() {
-                loaded.look_for_icon(true);
+                loaded.has_loaded();
             }
         });
         view.connect_uri_notify(report);

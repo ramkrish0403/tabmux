@@ -130,7 +130,8 @@ export const backend = {
     return invoke("set_workspace_browser_profile", { workspaceId, profileId });
   },
 
-  browserAvailability(): Promise<{ available: boolean; reason: string | null }> {
+  /** Waits while the system asks for the password of its keyring. */
+  browserAvailability(): Promise<{ available: boolean; reason: string | null; encrypted: boolean }> {
     return invoke("browser_availability");
   },
 

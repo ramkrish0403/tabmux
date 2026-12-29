@@ -1,9 +1,11 @@
 //! The parts of browser tabs that talk to macOS directly.
 
+use super::cookies;
 use super::messages::{Decision, Messages};
 use super::pages::{tab_url, Go, Origin};
 use super::policy::{error_page, safari_user_agent};
 use super::throttle::PageChange;
+use super::vault::Vault;
 use block2::{DynBlock, RcBlock};
 use dispatch2::MainThreadBound;
 use objc2::rc::Retained;
@@ -15,9 +17,10 @@ use objc2_app_kit::{
     NSUserInterfaceItemIdentification,
 };
 use objc2_foundation::{
-    ns_string, NSDictionary, NSError, NSKeyValueChangeKey, NSKeyValueObservingOptions,
-    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSSize, NSString, NSTimer,
-    NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
+    ns_string, NSBundle, NSDictionary, NSError, NSHomeDirectory, NSKeyValueChangeKey,
+    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol,
+    NSProcessInfo, NSSize, NSString, NSTimer, NSURLErrorCancelled, NSURLErrorDomain,
+    NSURLErrorFailingURLErrorKey, NSURLRequest, NSURL,
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
@@ -25,13 +28,15 @@ use objc2_web_kit::{
 };
 use std::cell::Cell;
 use std::ffi::{c_void, CStr};
+use std::path::PathBuf;
 use std::process::Command;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::webview::PlatformWebview;
 use tauri::{AppHandle, Manager};
+use uuid::Uuid;
 
 /// WebKit calls some of the functions below without saying which app they belong to.
 static APP: OnceLock<AppHandle> = OnceLock::new();
@@ -89,6 +94,37 @@ pub fn erase_logins(profiles: Vec<(String, [u8; 16])>) {
         }
         app.state::<super::Browser>().forget_erased(&gone);
     });
+}
+
+/// Where WebKit has a folder for each profile, called by its ID.
+pub fn data_dir() -> PathBuf {
+    let app = NSBundle::mainBundle().bundleIdentifier();
+    // Started without the app around it, WebKit takes the name of the program.
+    let app = app.unwrap_or_else(|| NSProcessInfo::processInfo().processName());
+    let library = PathBuf::from(NSHomeDirectory().to_string()).join("Library/WebKit");
+    library.join(app.to_string()).join("WebsiteDataStore")
+}
+
+/// Puts the saved logins of these profiles into WebKit, and waits until they are in.
+pub async fn restore_logins(profiles: Vec<String>, vault: Vault) {
+    let Some(app) = APP.get() else { return };
+    // Every profile holds one end until it is ready. Nothing is ever sent.
+    let (ready, mut all_ready) = tokio::sync::mpsc::channel::<()>(1);
+    let _ = app.run_on_main_thread(move || {
+        for id in profiles {
+            protect_logins(&id, &vault);
+            let ready = ready.clone();
+            cookies::wait(&id, move || drop(ready));
+        }
+    });
+    // Should WebKit never answer, pages still open, though signed out.
+    let _ = tokio::time::timeout(Duration::from_secs(5), all_ready.recv()).await;
+}
+
+/// Call this before the first page of a profile opens.
+pub fn protect_logins(profile_id: &str, vault: &Vault) {
+    let store = || cookies::Store::new(Uuid::parse_str(profile_id).ok()?.into_bytes());
+    cookies::protect(store, vault, profile_id);
 }
 
 fn view_of(page: &PlatformWebview) -> &WKWebView {
@@ -186,7 +222,7 @@ define_class!(
             unsafe { origin.report_status(view.isLoading(), view.canGoBack(), view.canGoForward()) };
             let loading = key.is_some_and(|key| key.isEqualToString(ns_string!("loading")));
             if loading && !unsafe { view.isLoading() } {
-                origin.look_for_icon(true);
+                origin.has_loaded();
             }
         }
     }

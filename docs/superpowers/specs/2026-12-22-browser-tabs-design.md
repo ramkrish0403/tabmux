@@ -166,8 +166,8 @@ Anything that must overlap a page has to be native. tabmux's menus already are; 
 - Linux logins: one folder per profile ID, `<data dir>/browser/profiles/<id>/`, passed as the webview's
   data directory. macOS logins: the same ID passed as Tauri's `profile_identifier`.
 - Default has its own ID and storage. It never shares storage with tabmux's own interface.
-- `<data dir>/browser` is readable only by the user. Cookies on Linux are stored as plain text, so any
-  program the user runs, including agents in tabs, can read them. The README must say so.
+- `<data dir>/browser` is readable only by the user. Since 2026-12-29 cookies are encrypted too, see
+  `2026-12-29-encrypted-logins-design.md`.
 - `session.json` will now hold page addresses, so it becomes readable only by the user as well.
 - Linux removes a deleted profile's folder at the next start, before any page opens, because the engine
   can hold it open until exit. macOS does the same with `remove_profile`, which

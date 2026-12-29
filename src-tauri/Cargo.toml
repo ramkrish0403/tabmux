@@ -14,6 +14,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 # The same version Tauri already builds.
 base64 = "0.23"
+chacha20poly1305 = "0.11"
 dirs = "5"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -28,11 +29,17 @@ uuid = { version = "1", features = ["v4"] }
 [dev-dependencies]
 tempfile = "3"
 
+# Lets a test talk to a keyring of its own.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+zbus = { version = "5.9", features = ["p2p"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gdk = "0.19"
 gtk = "0.19"
-# The same version and features Tauri already builds.
+# The same versions and features Tauri already builds.
+soup = { package = "soup3", version = "0.9" }
 webkit2gtk = { version = "3.1", features = ["v2_40"] }
+zbus = "5.9"
 
 # The same versions Tauri already builds, with only the parts used here.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -60,16 +67,26 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "std",
     "block2",
     "objc2-core-foundation",
+    "NSArray",
+    "NSBundle",
+    "NSDate",
     "NSDictionary",
+    "NSEnumerator",
     "NSError",
     "NSGeometry",
+    "NSHTTPCookie",
     "NSKeyValueObserving",
     "NSObject",
+    "NSPathUtilities",
+    "NSProcessInfo",
+    "NSRunLoop",
     "NSString",
     "NSTimer",
     "NSURL",
     "NSURLError",
     "NSURLRequest",
+    "NSUUID",
+    "NSValue",
 ] }
 objc2-web-kit = { version = "0.3", default-features = false, features = [
     "std",
@@ -77,6 +94,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "objc2-app-kit",
     "WKContentWorld",
     "WKFrameInfo",
+    "WKHTTPCookieStore",
     "WKNavigation",
     "WKNavigationAction",
     "WKNavigationDelegate",
@@ -86,5 +104,6 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKUserContentController",
     "WKWebView",
     "WKWebViewConfiguration",
+    "WKWebsiteDataStore",
     "WKWindowFeatures",
 ] }

@@ -1,6 +1,9 @@
 //! Login profiles: the list of names and the folder each one keeps its logins in.
 //! Nothing here is tied to the browser engine, so a change of engine keeps the list.
 
+use super::vault::Vault;
+#[cfg(target_os = "linux")]
+use super::vault::{merge, read_old_file};
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -50,6 +53,28 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
 }
 
+/// The folders in which WebKit writes cookies down: its own ones on macOS, and the cache,
+/// which keeps the headers of pages.
+#[cfg(target_os = "linux")]
+const PLAIN: [&str; 1] = ["WebKitCache"];
+#[cfg(target_os = "macos")]
+const PLAIN: [&str; 2] = ["Cookies", "NetworkCache"];
+
+/// Puts files in the place of these folders. WebKit then keeps everything in memory. `dir`
+/// is its folder of one profile. Call this before a page opens.
+pub fn keep_webkit_out(dir: &Path) -> std::io::Result<()> {
+    create_private_dir(dir)?;
+    for folder in PLAIN.map(|name| dir.join(name)) {
+        if folder.is_dir() {
+            std::fs::remove_dir_all(&folder)?;
+        }
+        if !folder.exists() {
+            std::fs::write(&folder, "")?;
+        }
+    }
+    Ok(())
+}
+
 impl ProfileStore {
     pub fn open(root: PathBuf) -> std::io::Result<Self> {
         create_private_dir(&root)?;
@@ -91,6 +116,9 @@ impl ProfileStore {
 
     /// Notes that the logins of these deleted profiles are gone.
     pub fn erased(&mut self, ids: &[String]) -> std::io::Result<()> {
+        for id in ids {
+            Vault::erase(&self.root, id)?;
+        }
         self.pending_deletion.retain(|id| !ids.contains(id));
         self.save()
     }
@@ -114,6 +142,30 @@ impl ProfileStore {
             return Ok(());
         }
         self.erased(&gone)
+    }
+
+    /// Encrypts what older versions left behind as plain text, and keeps WebKit from
+    /// writing more. `data` has WebKit's folder of each profile. Call this before any
+    /// page opens.
+    pub fn encrypt_logins(&self, vault: &Vault, data: &Path) -> std::io::Result<()> {
+        for profile in self.list() {
+            let dir = data.join(&profile.id);
+            #[cfg(target_os = "linux")]
+            if let Ok(text) = std::fs::read(dir.join("cookies")) {
+                let newer = read_old_file(&String::from_utf8_lossy(&text));
+                vault.store(&profile.id, &merge(vault.load(&profile.id), newer))?;
+                std::fs::remove_file(dir.join("cookies"))?;
+            }
+            // Only WebKit can read its old file here, so sites ask to sign in once more.
+            // From now on it writes none, so without the key logins would not last. That
+            // there is a file tells `Vault::is_used` so.
+            #[cfg(target_os = "macos")]
+            if !dir.join("Cookies").is_file() {
+                vault.store(&profile.id, &vault.load(&profile.id))?;
+            }
+            keep_webkit_out(&dir)?;
+        }
+        Ok(())
     }
 
     fn dir_in(root: &Path, id: &str) -> PathBuf {

@@ -7,6 +7,11 @@ import type { BrowserProfile, StateSnapshot, TabDto, WorkspaceDto } from "./type
 
 const BLANK = "about:blank";
 const NOTICE_MS = 6000;
+/** An open keyring answers much faster than this. */
+const KEYRING_MS = 1000;
+const KEYRING = isMacPlatform()
+  ? { name: "Keychain", missing: "no access to Keychain" }
+  : { name: "your keyring", missing: "no keyring" };
 const ZOOM_STEPS = [0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
 const icon = (size: number, width: number, paths: string) =>
@@ -34,6 +39,8 @@ interface PageStatus {
  * views that cover the page area, so nothing drawn there is visible under one. */
 export class BrowserManager {
   private profiles: BrowserProfile[] = [];
+  /** Whether logins are encrypted on disk. They are not where there is no keyring. */
+  private encrypted = true;
   private current: { ws: WorkspaceDto; tab: TabDto } | null = null;
   /** Tabs with a page in this window. Others load when first shown. */
   private readonly live = new Set<string>();
@@ -149,11 +156,14 @@ export class BrowserManager {
       return "Fully quit and reopen tabmux to use browser tabs.";
     }
     try {
-      const { reason } = await backend.browserAvailability();
-      if (!reason && this.profiles.length === 0) {
-        await this.loadIcons();
-        await this.loadProfiles();
+      if (this.profiles.length === 0) {
+        // These need no key. If they fail, the reason follows below.
+        await this.loadIcons()
+          .then(() => this.loadProfiles())
+          .catch(() => {});
       }
+      const { reason, encrypted } = await backend.browserAvailability();
+      this.encrypted = encrypted;
       return reason;
     } catch (err) {
       return String(err);
@@ -208,9 +218,15 @@ export class BrowserManager {
     await new Promise(requestAnimationFrame);
     if (!this.isCurrent(tab.id)) return;
     this.area.replaceChildren();
+    // The system's question may be behind the window.
+    const waiting = window.setTimeout(() => {
+      if (this.isCurrent(tab.id)) this.explain(`Unlock ${KEYRING.name} to use your saved logins.`);
+    }, KEYRING_MS);
     try {
       const problem = this.live.has(tab.id) ? null : await this.problem();
+      window.clearTimeout(waiting);
       if (!this.isCurrent(tab.id)) return;
+      this.area.replaceChildren();
       if (problem) throw problem;
       this.lastArea = "";
       await backend.browserShow(tab.id, url, tab.browser?.profile_id ?? "", this.areaRect());
@@ -520,6 +536,12 @@ export class BrowserManager {
             if (profile) void this.deleteProfile(profile);
           },
         },
+        ...(this.encrypted
+          ? []
+          : [
+              { item: "Separator" as const },
+              { text: `Logins are not encrypted: ${KEYRING.missing}`, enabled: false },
+            ]),
       ],
       this.profileBtn,
     );
