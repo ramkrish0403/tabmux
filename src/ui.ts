@@ -10,12 +10,14 @@ import { FileMenu } from "./fileMenu";
 import { GoTo, type Place } from "./goTo";
 import { LaptopPanel } from "./laptopPanel";
 import { PhonePanel } from "./phonePanel";
+import { pinAt, pinnedTabs } from "./pins";
 import { Popup, separator, title } from "./popup";
 import { isPreviewKind, type PreviewKind } from "./previewKinds";
 import { PreviewManager } from "./previewManager";
 import { SHORTCUT_NAMES, keyPress, matchShortcut, type AppAction } from "./shortcuts";
 import {
   allWorkspaces,
+  canArrange,
   collectAllTabIds,
   getActiveTab,
   getActiveWorkspace,
@@ -30,10 +32,11 @@ import {
 } from "./state";
 import { computersAwake } from "./stayAwake";
 import { tabBar } from "./tabBar";
+import { TabDrag } from "./tabDrag";
 import { AGENTS, TabIcons } from "./tabIcons";
 import { TerminalManager } from "./terminalManager";
 import type { BrowserProfile, LaptopDto, ListedFile, ResolvedPreview, ServerEvent, StateSnapshot, TabDto, WorkspaceDto } from "./types";
-import { computerIcon, workspaceList } from "./workspaceList";
+import { computerIcon, pinnedRow, workspaceList, type PinnedRowHooks } from "./workspaceList";
 
 /** The laptops whose workspaces are folded away. */
 const FOLDED_KEY = "folded-laptops";
@@ -47,7 +50,9 @@ export class TabmuxApp {
   private sidebarCollapsed = false;
   private editingWorkspaceId: string | null = null;
   private editingTabId: string | null = null;
-  /** The workspace whose menu is open. */
+  /** The pinned tab whose name is typed in the list instead. */
+  private editingPinId: string | null = null;
+  /** The workspace or pinned tab whose menu is open. */
   private menuOf: string | null = null;
   private itemPressed = false;
   private listsOutdated = false;
@@ -79,6 +84,7 @@ export class TabmuxApp {
   private readonly files: FileMenu;
   private readonly phone: PhonePanel;
   private readonly laptops: LaptopPanel;
+  private readonly drag: TabDrag;
   private readonly folded = new Set<string>(loadFolded());
 
   constructor(root: HTMLElement) {
@@ -129,7 +135,7 @@ export class TabmuxApp {
       isUrgent: (key) => key === WAITING || waiting(this.state).some(({ ws }) => ws.id === key),
       icon: (tab) => this.tabIcon(tab, "card"),
       open: (workspaceId, tabId) => run(backend.selectTab(workspaceId, tabId)),
-      mayOpen: () => !this.phone.isOpen && !this.laptops.isOpen && !this.popup.isOpen,
+      mayOpen: () => !this.phone.isOpen && !this.laptops.isOpen && !this.popup.isOpen && !this.drag.isOn,
       placed,
     });
     this.phone = new PhonePanel(root, devicesBtn, this.devicesEl, { placed, opened: () => this.closeOthers(this.phone), closed });
@@ -170,6 +176,18 @@ export class TabmuxApp {
     this.waitingEl.addEventListener("click", () => {
       const [first] = waiting(this.state);
       if (first) run(backend.selectTab(first.ws.id, first.tab.id));
+    });
+    this.drag = new TabDrag(root, this.tabListEl, this.workspaceListEl, {
+      state: () => this.state,
+      icon: (tab) => this.tabIcon(tab, "drag"),
+      row: (ws, tab) => pinnedRow(this.state, ws, tab, { renaming: null, menuOf: null }, this.pinHooks),
+      started: () => this.closeOthers(null),
+      move: (tab, workspaceId, before) => this.moveTab(tab, workspaceId, before),
+      pin: (tab, place) => this.pinTab(tab, place),
+      ended: () => {
+        this.drawLists();
+        if (this.mayTakeFocus()) this.focusContent();
+      },
     });
     this.bindItemPresses();
     this.bindKeyboardShortcuts();
@@ -230,6 +248,7 @@ export class TabmuxApp {
     // Stop renaming what is gone or no longer listed.
     if (!activeWs?.tabs.some((t) => t.id === this.editingTabId)) this.editingTabId = null;
     if (!workspaces.some((w) => w.id === this.editingWorkspaceId)) this.editingWorkspaceId = null;
+    if (!tabs.some((t) => t.id === this.editingPinId && t.pinned != null)) this.editingPinId = null;
     this.drawLists();
     this.files.show(activeWs && this.listsFiles(activeWs) ? activeWs : null);
     this.goTo.refresh();
@@ -288,7 +307,7 @@ export class TabmuxApp {
   // --- The lists ---
 
   private isRenaming(): boolean {
-    return this.editingWorkspaceId !== null || this.editingTabId !== null;
+    return this.editingWorkspaceId !== null || this.editingTabId !== null || this.editingPinId !== null;
   }
 
   /** Whether the content may have the keyboard. */
@@ -298,9 +317,9 @@ export class TabmuxApp {
 
   /** Draws the workspaces and tabs again. Pages change their titles at any time, and
    * replacing an item then would lose the name being typed or the click being made
-   * on it. So this waits until both are finished. */
+   * on it. So this waits until both are finished, and while a tab is dragged. */
   private drawLists(): void {
-    this.listsOutdated = this.itemPressed || this.isRenaming();
+    this.listsOutdated = this.itemPressed || this.isRenaming() || this.drag.isBusy;
     if (this.listsOutdated) return;
     this.drawWorkspaces();
     this.drawTabs();
@@ -323,11 +342,29 @@ export class TabmuxApp {
     window.addEventListener("blur", released);
   }
 
+  private readonly pinHooks: PinnedRowHooks = {
+    tabIcon: (tab, place) => this.tabIcon(tab, place),
+    profile: (id) => this.browser.profile(id),
+    selectTab: (ws, tab) => this.selectTab(ws, tab),
+    startTabRename: (tab) => this.startRename({ pinId: tab.id }),
+    tabRenamed: (tab, name) => {
+      this.editingPinId = null;
+      this.renamed(name && backend.renameTab(tab.id, name));
+    },
+    tabMenu: (ws, tab, at) => this.openTabMenu(ws, tab, at, true),
+  };
+
+  private selectTab(ws: WorkspaceDto, tab: TabDto): void {
+    const active = getActiveWorkspace(this.state);
+    if (active?.id === ws.id && getActiveTab(active)?.id === tab.id) this.focusContent();
+    else run(backend.selectTab(ws.id, tab.id));
+  }
+
   private drawWorkspaces(): void {
     const { scrollTop } = this.workspaceListEl;
-    const view = { folded: this.folded, renaming: this.editingWorkspaceId, menuOf: this.menuOf };
+    const view = { folded: this.folded, renaming: this.editingWorkspaceId ?? this.editingPinId, menuOf: this.menuOf };
     this.workspaceListEl.replaceChildren(...workspaceList(this.state, view, {
-      tabIcon: (tab, place) => this.tabIcon(tab, place),
+      ...this.pinHooks,
       select: (ws) => {
         if (getActiveWorkspace(this.state)?.id === ws.id) this.focusContent();
         else run(backend.selectWorkspace(ws.id));
@@ -375,10 +412,7 @@ export class TabmuxApp {
     this.tabListEl.replaceChildren(...(ws ? tabBar(ws, isAway, this.editingTabId, {
       tabIcon: (tab, place) => this.tabIcon(tab, place),
       profile: (id) => this.browser.profile(id),
-      select: (tab) => {
-        if (getActiveTab(getActiveWorkspace(this.state))?.id === tab.id) this.focusContent();
-        else run(backend.selectTab(ws.id, tab.id));
-      },
+      select: (tab) => this.selectTab(ws, tab),
       close: (tab) => void this.closeTab(tab),
       startRename: (tab) => this.startRename({ tabId: tab.id }),
       renamed: (tab, name) => {
@@ -391,9 +425,7 @@ export class TabmuxApp {
     const active = getActiveTab(ws)?.id ?? null;
     if (active !== this.shownTab) {
       this.shownTab = active;
-      for (const list of [this.tabListEl, this.workspaceListEl]) {
-        list.querySelector(".active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
+      for (const list of [this.tabListEl, this.workspaceListEl]) showActive(list);
     }
   }
 
@@ -437,14 +469,15 @@ export class TabmuxApp {
     return icon(tab.kind === "browser" ? "web" : "shell", 2);
   }
 
-  private startRename(target: { workspaceId: string } | { tabId: string }): void {
+  private startRename(target: { workspaceId: string } | { tabId: string } | { pinId: string }): void {
     this.browser.takeKeyboard();
     if ("tabId" in target) {
       this.editingTabId = target.tabId;
       this.drawTabs();
     } else {
       if (this.sidebarCollapsed) this.toggleSidebar();
-      this.editingWorkspaceId = target.workspaceId;
+      if ("pinId" in target) this.editingPinId = target.pinId;
+      else this.editingWorkspaceId = target.workspaceId;
       this.drawWorkspaces();
     }
   }
@@ -677,7 +710,8 @@ export class TabmuxApp {
     ] });
   }
 
-  private openTabMenu(ws: WorkspaceDto, tab: TabDto, at: MouseEvent): void {
+  /** `inList` for a pinned tab whose menu is opened in the list. */
+  private openTabMenu(ws: WorkspaceDto, tab: TabDto, at: HTMLElement | MouseEvent, inList = false): void {
     const { popup } = this;
     const laptop = laptopOf(this.state, ws.id);
     const hasEnded = tab.exited_code != null || this.terminals.hasExited(tab.id);
@@ -688,9 +722,11 @@ export class TabmuxApp {
       await backend.bindSession(tab.id);
       await backend.showMessage("Chat ID saved for this agent. If you switch chats, save the new ID.");
     };
-    popup.open({ name: `tab ${tab.id}`, at, content: [
+    const rename = () => this.startRename(inList ? { pinId: tab.id } : { tabId: tab.id });
+    popup.toggle({ name: `tab ${tab.id}`, at, side: inList ? "beside" : "below", closed: () => { this.menuOf = null; }, content: [
       title(tab.name, laptop && `on ${laptop.name}`),
-      popup.choice({ text: "Rename", icon: icon("pencil", 2), key: this.key("Rename tab"), action: () => this.startRename({ tabId: tab.id }) }),
+      ...this.arrangeChoices(ws, tab, laptop),
+      popup.choice({ text: "Rename", icon: icon("pencil", 2), key: this.key("Rename tab"), action: rename }),
       popup.choice({ text: url ? "Copy address" : tab.file_path ? "Copy file path" : "Copy folder path", icon: icon("copy", 2), action: () => run(copy()) }),
       ...(isTerminal && this.terminals.isShowing === tab.id
         ? [popup.choice({ text: "Find…", icon: icon("find", 2), key: this.key("Find in a terminal"), action: () => this.terminals.find() })] : []),
@@ -703,6 +739,62 @@ export class TabmuxApp {
       separator(),
       popup.choice({ text: "Close tab", icon: icon("close", 2), bad: true, key: this.key("Close tab"), action: () => void this.closeTab(tab) }),
     ] });
+    if (inList && popup.isOpen) {
+      this.menuOf = tab.id;
+      this.drawLists();
+    }
+  }
+
+  private arrangeChoices(ws: WorkspaceDto, tab: TabDto, laptop: LaptopDto | null): Node[] {
+    // An own daemon from before the last update. The next start of tabmux brings the new one.
+    if (!laptop && !canArrange(this.state, ws.id)) return [];
+    const { popup } = this;
+    const outdated = laptop && !laptop.arranges_tabs ? `Update tabmux on ${laptop.name}` : "";
+    const isAlone = (laptop ?? this.state).workspaces.length < 2;
+    return [
+      tab.pinned != null
+        ? popup.choice({ text: "Unpin", icon: icon("pin", 2), off: outdated !== "", sub: outdated, action: () => run(backend.pinTab(tab.id, null)) })
+        : popup.choice({ text: "Pin", icon: icon("pin", 2), off: outdated !== "", sub: outdated || "Keeps it at the top of the list", action: () => void this.pinTab(tab) }),
+      popup.choice({
+        text: "Move to…", icon: icon("right", 2), off: outdated !== "" || isAlone, stays: true,
+        sub: outdated || (isAlone ? `There is no other workspace on ${laptop?.name ?? this.state.computer ?? "this laptop"}` : ""),
+        action: () => popup.draw(this.moveMenu(ws, tab)),
+      }),
+    ];
+  }
+
+  private moveMenu(from: WorkspaceDto, tab: TabDto): Node[] {
+    const { workspaces } = laptopOf(this.state, from.id) ?? this.state;
+    return [title("Move to", tab.name), ...workspaces.map((ws) => this.popup.choice({
+      text: ws.name, icon: icon("folder", 2), off: ws.id === from.id, sub: ws.id === from.id ? "It is here now" : "",
+      action: () => void this.moveTab(tab, ws.id, null),
+    }))];
+  }
+
+  /** Puts a tab among the other pinned ones, at the end if no place is given. */
+  private async pinTab(tab: TabDto, place?: number): Promise<void> {
+    const others = pinnedTabs(this.state).map((pinned) => pinned.tab).filter((other) => other.id !== tab.id);
+    try {
+      for (const { id, rank } of pinAt(others, tab.id, place ?? others.length, Date.now())) await backend.pinTab(id, rank);
+    } catch (err) {
+      void backend.showMessage(String(err));
+    }
+  }
+
+  /** Moves a tab, and shows for a moment where it went. */
+  private async moveTab(tab: TabDto, workspaceId: string, before: string | null): Promise<void> {
+    try {
+      await backend.moveTab(tab.id, workspaceId, before);
+    } catch (err) {
+      void backend.showMessage(String(err));
+      return;
+    }
+    // The list is drawn again first.
+    window.setTimeout(() => {
+      if (getActiveWorkspace(this.state)?.id === workspaceId) return;
+      const rows = [...this.workspaceListEl.querySelectorAll<HTMLElement>("[data-ws]")];
+      rows.find((row) => row.dataset.ws === workspaceId)?.classList.add("moved");
+    });
   }
 
   // --- Opening and closing ---
@@ -898,6 +990,14 @@ export class TabmuxApp {
       }
     }
   }
+}
+
+/** Scrolls to what is selected. A pinned tab is listed twice, and one of the two is enough. */
+function showActive(list: HTMLElement): void {
+  const active = [...list.querySelectorAll<HTMLElement>(".active")];
+  const [box, boxes] = [list.getBoundingClientRect(), active.map((item) => item.getBoundingClientRect())];
+  const isSeen = boxes.some((item) => item.top >= box.top && item.bottom <= box.bottom && item.left >= box.left && item.right <= box.right);
+  if (!isSeen) active.at(-1)?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
 function loadFolded(): string[] {

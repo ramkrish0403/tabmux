@@ -40,6 +40,19 @@ export function isAwayFrom(laptop: LaptopDto): boolean {
   return laptop.status !== "open";
 }
 
+/** Whether the tabs of a workspace can be pinned and moved now. */
+export function canArrange(state: StateSnapshot, workspaceId: string): boolean {
+  const laptop = laptopOf(state, workspaceId);
+  if (laptop) return laptop.arranges_tabs === true && !isAwayFrom(laptop);
+  return state.supports_arranging_tabs === true;
+}
+
+/** The name of a tab and where it is, for when the mouse rests on it. */
+export function fullName(tab: TabDto, ...more: (string | false | null | undefined)[]): string {
+  const place = tab.browser?.url ?? tab.file_path ?? shortPath(tab.cwd);
+  return [...new Set([tab.name, place, ...more])].filter(Boolean).join("\n");
+}
+
 /** A folder as people write it, on whichever computer it is. */
 export function shortPath(path: string): string {
   return path.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, "~");

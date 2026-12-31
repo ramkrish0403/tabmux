@@ -82,6 +82,8 @@ export interface LaptopDto {
   workspaces: WorkspaceDto[];
   /** Missing if its version cannot show its files here. */
   shows_files?: boolean;
+  /** Missing if its version cannot pin and move tabs. */
+  arranges_tabs?: boolean;
   /** It has no window, so somebody has to answer in a terminal there. */
   server?: boolean;
   /** Missing while it is not connected, or if its version cannot be asked for it. */
@@ -115,6 +117,8 @@ export interface TabDto {
   on_phone?: boolean;
   /** That device is a laptop. It also answers the questions of programs. */
   on_laptop?: boolean;
+  /** Its place among the pinned tabs, see `pins.ts`. Missing if it is not pinned. */
+  pinned?: number | null;
 }
 
 export interface ResolvedPreview {
@@ -168,6 +172,8 @@ export interface StateSnapshot {
   supports_images?: boolean;
   supports_file_lists?: boolean;
   supports_agent_tabs?: boolean;
+  /** Tabs can be pinned and moved. */
+  supports_arranging_tabs?: boolean;
   /** What this computer is called. */
   computer?: string | null;
   /** Missing with a daemon from before the phone page. */

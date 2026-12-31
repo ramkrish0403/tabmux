@@ -422,6 +422,35 @@ async fn rename_tab(
 }
 
 #[tauri::command]
+async fn pin_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    rank: Option<u64>,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::PinTab { tab_id, rank };
+    expect_ok(client.request(request).await?)
+}
+
+#[tauri::command]
+async fn move_tab(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tab_id: String,
+    workspace_id: String,
+    before: Option<String>,
+) -> Result<(), String> {
+    let client = state.client(&app).await?;
+    let request = ClientRequest::MoveTab {
+        tab_id,
+        workspace_id,
+        before,
+    };
+    expect_ok(client.request(request).await?)
+}
+
+#[tauri::command]
 async fn close_tab(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -902,6 +931,8 @@ pub fn run() {
             open_external_url,
             bind_session,
             rename_tab,
+            pin_tab,
+            move_tab,
             close_tab,
             select_tab,
             restart_tab,

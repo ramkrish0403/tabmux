@@ -56,6 +56,16 @@ export const backend = {
     });
   },
 
+  /** Unpins it without a rank. Like `moveTab`, only where `canArrange` says so. */
+  pinTab(tabId: string, rank: number | null): Promise<void> {
+    return invoke("pin_tab", { tabId, rank });
+  },
+
+  /** Puts a tab before another one, or at the end of the workspace. */
+  moveTab(tabId: string, workspaceId: string, before: string | null): Promise<void> {
+    return invoke("move_tab", { tabId, workspaceId, before });
+  },
+
   renameWorkspace(workspaceId: string, name: string): Promise<void> {
     return invoke<void>("rename_workspace", { workspaceId, name });
   },

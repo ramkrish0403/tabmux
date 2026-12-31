@@ -1,12 +1,24 @@
-import { numbers } from "./agentState";
+import { detail, numbers, sign, stateOf } from "./agentState";
 import { rowText, telling } from "./attention";
+import type { BrowserManager } from "./browserManager";
+import { setProfileColor } from "./browserManager";
 import { h, icon } from "./dom";
+import { pinnedTabs } from "./pins";
 import { renameField } from "./renameField";
-import { getActiveWorkspace, isAwayFrom } from "./state";
+import { getActiveTab, getActiveWorkspace, isAwayFrom, laptopOf } from "./state";
 import type { LaptopDto, StateSnapshot, TabDto, WorkspaceDto } from "./types";
 
-export interface WorkspaceListHooks {
+export interface PinnedRowHooks {
   tabIcon: (tab: TabDto, place: string) => Element | null;
+  profile: BrowserManager["profile"];
+  selectTab: (ws: WorkspaceDto, tab: TabDto) => void;
+  startTabRename: (tab: TabDto) => void;
+  tabRenamed: (tab: TabDto, name: string | null) => void;
+  /** Opens its menu, beside a button or at the mouse. */
+  tabMenu: (ws: WorkspaceDto, tab: TabDto, at: HTMLElement | MouseEvent) => void;
+}
+
+export interface WorkspaceListHooks extends PinnedRowHooks {
   select: (ws: WorkspaceDto) => void;
   startRename: (ws: WorkspaceDto) => void;
   renamed: (ws: WorkspaceDto, name: string | null) => void;
@@ -21,13 +33,13 @@ export interface WorkspaceListHooks {
 
 export interface WorkspaceListView {
   folded: ReadonlySet<string>;
-  /** The workspace whose name is being typed. */
+  /** The workspace or pinned tab whose name is being typed. */
   renaming: string | null;
   /** The one whose menu is open. */
   menuOf: string | null;
 }
 
-/** The workspaces under the names of their computers. */
+/** The pinned tabs, and then the workspaces under the names of their computers. */
 export function workspaceList(state: StateSnapshot, view: WorkspaceListView, hooks: WorkspaceListHooks): HTMLElement[] {
   const own = heading(null, state.computer ?? "This laptop", addButton(state.computer ?? "this laptop", () => hooks.newWorkspace(null)));
   const rows = (laptop: LaptopDto | null) =>
@@ -36,7 +48,54 @@ export function workspaceList(state: StateSnapshot, view: WorkspaceListView, hoo
     if (["found", "asking", "too_old"].includes(laptop.status)) return [laptopToConnect(laptop, hooks)];
     return [laptopHeading(state, laptop, view, hooks), ...(view.folded.has(laptop.id) ? [] : rows(laptop))];
   });
-  return [own, ...rows(null), ...others];
+  const pins = pinnedTabs(state).map(({ ws, tab }) => pinnedRow(state, ws, tab, view, hooks));
+  const title = h("div", { class: "computer pinned-title", hidden: pins.length === 0 }, icon("pin", 2), h("b", {}, "Pinned"));
+  return [title, h("div", { class: "pins" }, ...pins), own, ...rows(null), ...others];
+}
+
+/** A tab that is always at the top, whatever workspace it is in. */
+export function pinnedRow(
+  state: StateSnapshot,
+  ws: WorkspaceDto,
+  tab: TabDto,
+  view: Pick<WorkspaceListView, "renaming" | "menuOf">,
+  hooks: PinnedRowHooks,
+): HTMLElement {
+  const laptop = laptopOf(state, ws.id);
+  const isAway = laptop !== null && isAwayFrom(laptop);
+  const active = getActiveWorkspace(state);
+  const isActive = active?.id === ws.id && getActiveTab(active)?.id === tab.id;
+  const row = h("div", { class: `ws-item pin-item${isActive ? " active" : ""}${isAway ? " away" : ""}`, "data-tab": tab.id });
+  if (view.renaming === tab.id) {
+    row.append(renameField(tab.name, (name) => hooks.tabRenamed(tab, name)));
+    return row;
+  }
+  const profile = tab.browser ? hooks.profile(tab.browser.profile_id) : null;
+  setProfileColor(row, profile);
+  row.title = [tab.name, laptop ? `${ws.name} on ${laptop.name}` : ws.name, detail(tab)].filter(Boolean).join("\n");
+  row.append(...[
+    hooks.tabIcon(tab, "pinned"),
+    h("div", { class: "ws-content" },
+      h("b", { class: "ws-title" }, tab.name),
+      h("small", { class: "ws-subtitle" }, h("span", {}, laptop ? `${ws.name} · ${laptop.name}` : ws.name))),
+    // The tab on screen speaks for itself.
+    !isActive || stateOf(tab) === "work" ? sign(stateOf(tab)) : null,
+  ].filter((n) => n !== null));
+  row.addEventListener("click", () => hooks.selectTab(ws, tab));
+  if (isAway) return row;
+  const more = h("button", { class: `square more${view.menuOf === tab.id ? " open" : ""}`, title: "", "aria-label": `More for ${tab.name}` }, icon("more", 3.2));
+  row.append(more);
+  more.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    hooks.tabMenu(ws, tab, more);
+  });
+  more.addEventListener("dblclick", (ev) => ev.stopPropagation());
+  row.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+    hooks.tabMenu(ws, tab, ev);
+  });
+  row.addEventListener("dblclick", () => hooks.startTabRename(tab));
+  return row;
 }
 
 /** `laptop` is null for this one. */
@@ -107,7 +166,7 @@ function workspaceRow(
 ): HTMLElement {
   const isAway = laptop !== null && isAwayFrom(laptop);
   const isActive = getActiveWorkspace(state)?.id === ws.id;
-  const row = h("div", { class: `ws-item${isActive ? " active" : ""}${isAway ? " away" : ""}` });
+  const row = h("div", { class: `ws-item${isActive ? " active" : ""}${isAway ? " away" : ""}`, "data-ws": ws.id });
   if (view.renaming === ws.id) {
     row.append(renameField(ws.name, (name) => hooks.renamed(ws, name)));
     return row;

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   allWorkspaces,
+  canArrange,
   collectAllTabIds,
   computePreservedScrollLine,
+  fullName,
   getActiveTab,
   getActiveWorkspace,
   getAdjacentTabId,
@@ -49,6 +51,27 @@ describe("workspace & tab state helpers", () => {
     expect(shortPath("/root/x")).toBe("~/x");
     expect(shortPath("/srv/home/sam")).toBe("/srv/home/sam");
     expect(shortPath("/rooted")).toBe("/rooted");
+  });
+
+  it("says the whole name of a tab and where it is", () => {
+    const tab = { id: "t", name: "Checkout", cwd: "/home/sam/dev/shop" };
+    expect(fullName(tab)).toBe("Checkout\n~/dev/shop");
+    expect(fullName(tab, false, "Profile: Work", null)).toBe("Checkout\n~/dev/shop\nProfile: Work");
+    const file = { ...tab, name: "/srv/a.md", file_path: "/srv/a.md" };
+    expect(fullName(file)).toBe("/srv/a.md");
+    const browser = { requested_url: "", url: "https://example.com/", profile_id: "default", renamed: false };
+    expect(fullName({ ...tab, browser })).toBe("Checkout\nhttps://example.com/");
+  });
+
+  it("moves tabs only where the daemon can", () => {
+    expect(canArrange(sampleState, "ws-1")).toBe(false);
+    const laptop = { id: "mac", name: "macbook", status: "open" as const, workspaces: [{ id: "mac/ws", name: "iOS", tabs: [] }] };
+    const state = { ...sampleState, supports_arranging_tabs: true, laptops: [laptop] };
+    expect(canArrange(state, "ws-1")).toBe(true);
+    expect(canArrange(state, "mac/ws")).toBe(false);
+    const newer = { ...laptop, arranges_tabs: true };
+    expect(canArrange({ ...sampleState, laptops: [newer] }, "mac/ws")).toBe(true);
+    expect(canArrange({ ...sampleState, laptops: [{ ...newer, status: "asleep" }] }, "mac/ws")).toBe(false);
   });
 
   it("wraps workspace and tab cycling cleanly", () => {
