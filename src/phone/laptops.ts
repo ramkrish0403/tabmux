@@ -24,6 +24,8 @@ export class Laptop {
   public startId: string | null = null;
   /** Its version can show files here. */
   public showsFiles = false;
+  /** Its version can pin and move tabs. */
+  public arrangesTabs = false;
   /** While it is connected, if its version can be asked for it. */
   public staysAwake: StaysAwake | null = null;
   /** It has no window where somebody could answer. */
@@ -40,9 +42,10 @@ export class Laptop {
     this.online = info?.online ?? true;
     this.isServer = info?.server ?? false;
     this.link = new Link({
-      onWelcome: (startId, name, { showsFiles, isServer }) => {
+      onWelcome: (startId, name, { showsFiles, arrangesTabs, isServer }) => {
         this.name = name;
         this.showsFiles = showsFiles;
+        this.arrangesTabs = arrangesTabs;
         this.isServer = isServer;
         this.startId = startId;
         this.outbox.connected(startId);

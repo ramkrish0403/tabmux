@@ -2,6 +2,7 @@ import { ageText, closeQuestion, countMarks, detail, MARKS, numbers, sign, state
 import { h, icon } from "../dom";
 import { fileGroups } from "../files";
 import { fileKindOf } from "../paths";
+import { pinAt, sortPins } from "../pins";
 import { AWAKE_CHOICES, AWAKE_NOW, awakeText } from "../stayAwake";
 import { AGENTS } from "../tabIcons";
 import { agentActions, moreKeys } from "./agentActions";
@@ -28,6 +29,7 @@ const READING_MS = 400;
 /** How long to say that a file was not found. */
 const MENTION_MISSING_MS = 5_000;
 const COPIED = "Copied";
+const NEEDS_CONNECTION = "That needs a connection. It comes back by itself.";
 /** The colours of the bar and of the overview, for what the phone shows above them. */
 const [BAR_COLOUR, HOME_COLOUR] = ["#1c1e27", "#0f1015"];
 /** What keys send. The codes for arrows depend on the program. */
@@ -40,7 +42,7 @@ const KEY_ROW = ["Esc", "↑", "↓", "Enter", "Tab", "⇧Tab"];
 /** These are often needed several times in a row. */
 const REPEATED = ["←", "→", "⌫"];
 
-type MenuKind = "tabs" | "files" | "more" | "agent" | "close" | "rename";
+type MenuKind = "tabs" | "files" | "more" | "agent" | "close" | "rename" | "move";
 
 interface Place {
   laptop: Laptop;
@@ -91,8 +93,8 @@ export class PhoneApp {
   private readonly shade = h("div", { class: "shade" });
   private menuShows: MenuKind | null = null;
   private readonly renaming = new Rename();
-  /** The last request for another name. */
-  private renameId = "";
+  /** The last request to change a name or a place. */
+  private changeId = "";
   private menuSince = 0;
   /** This page asked to close the open tab. After a lost connection only the list
    * tells whether that arrived. */
@@ -273,7 +275,7 @@ export class PhoneApp {
         laptop.outbox.answered(message);
         return;
       case "failed":
-        if (message.id === this.renameId) this.say(message.reason);
+        if (message.id === this.changeId) this.say(message.reason);
         else if (!this.newTab.answered(laptop, message)) laptop.outbox.answered(message);
         return;
     }
@@ -582,11 +584,30 @@ export class PhoneApp {
       const id = newId();
       // The list tells the new name. If the connection breaks now, it tells whether that arrived.
       if (next !== null && !laptop.link.send({ type: "rename", id, name: next, ...target })) return;
-      this.renameId = id;
+      this.changeId = id;
       this.openMenu(null);
     });
     this.openMenu("rename");
     this.renaming.focus();
+  }
+
+  /** Asks for another place of a tab. The list tells once it has it. */
+  private arrange(laptop: Laptop, message: { type: "pin"; tab_id: string; rank?: number } | { type: "move"; tab_id: string; workspace_id: string }): void {
+    this.changeId = newId();
+    if (!laptop.link.send({ ...message, id: this.changeId })) this.say(NEEDS_CONNECTION);
+  }
+
+  private pin({ laptop, tab }: Place): void {
+    const others = sortPins(this.places().map((place) => place.tab)).filter((other) => other.id !== tab.id);
+    // At the end, so nothing else has to make room.
+    const [change] = pinAt(others, tab.id, others.length, Date.now());
+    this.arrange(laptop, { type: "pin", tab_id: tab.id, rank: change!.rank });
+  }
+
+  /** The pinned tabs of these laptops. */
+  private pinned(laptops: Laptop[]): Place[] {
+    const places = this.places(laptops);
+    return sortPins(places.map(({ tab }) => tab)).map((tab) => places.find((place) => place.tab === tab)!);
   }
 
   private seeIfClosed(): void {
@@ -837,11 +858,13 @@ export class PhoneApp {
     const places = this.places(laptops);
     const waiting = MARKS.flatMap((mark) => places.filter(({ tab }) => stateOf(tab) === mark));
     const closed = this.closedWorkspaces();
+    const pinned = this.pinned(laptops);
     this.home.replaceChildren(
       top,
       chips || "",
       h("h2", {}, waiting.length > 0 ? "Waiting for you" : "Nothing waits for you"),
       ...waiting.map((place) => this.waitingRow(place)),
+      ...(pinned.length > 0 ? [pinTitle(), h("div", { class: "group" }, this.pinnedRows(pinned))] : []),
       ...laptops.flatMap((laptop) => [
         ...this.heading(laptop, several),
         ...laptop.workspaces!.map((ws) => this.workspace(laptop, ws, !closed.includes(ws.id))),
@@ -924,17 +947,28 @@ export class PhoneApp {
     return h("div", { class: laptop.isOpen ? "group" : "group stale" }, head, open && this.tabs(ws));
   }
 
-  private tabs(ws: PhoneWorkspace): HTMLElement {
-    const rows = ws.tabs.map((tab) => {
-      const says = tab.ended ? "Ended" : detail(tab);
-      return h(
-        "button",
-        { class: "row", "data-tab": tab.id, "aria-current": tab.id === this.openId && !this.view.isOpen && "true" },
-        this.logo(tab),
-        h("span", { class: "about" }, h("b", {}, tab.name), says && h("small", { class: `says-${stateOf(tab)}` }, says)),
-        sign(stateOf(tab)),
-      );
+  private row(tab: PhoneTab, about: string, className = ""): HTMLElement {
+    return h(
+      "button",
+      { class: "row", "data-tab": tab.id, "aria-current": tab.id === this.openId && !this.view.isOpen && "true" },
+      this.logo(tab),
+      h("span", { class: "about" }, h("b", {}, tab.name), about && h("small", { class: className }, about)),
+      sign(stateOf(tab)),
+    );
+  }
+
+  /** These say where they are, and their sign says what they do. */
+  private pinnedRows(pinned: Place[]): HTMLElement {
+    const rows = pinned.map(({ laptop, ws, tab }) => {
+      const row = this.row(tab, [ws.name, this.hasSeveral && laptop.name].filter(Boolean).join(" · "));
+      row.classList.toggle("stale", !laptop.isOpen);
+      return row;
     });
+    return h("div", { class: "tabs" }, ...rows);
+  }
+
+  private tabs(ws: PhoneWorkspace): HTMLElement {
+    const rows = ws.tabs.map((tab) => this.row(tab, tab.ended ? "Ended" : detail(tab), `says-${stateOf(tab)}`));
     const empty = rows.length === 0 && h("p", { class: "empty" }, "No terminals here");
     return h("div", { class: "tabs" }, ...rows, empty);
   }
@@ -1096,6 +1130,7 @@ export class PhoneApp {
     this.menu.replaceChildren(
       ...(this.menuShows === "more" ? this.tabActions(place)
         : this.menuShows === "agent" ? this.agentMenu(place)
+          : this.menuShows === "move" ? this.moveMenu(place)
           : this.menuShows === "close" ? [this.closeQuestion(place)]
             : [this.sides(), ...(this.menuShows === "files" ? this.listed() : this.allTabs())]),
     );
@@ -1122,11 +1157,16 @@ export class PhoneApp {
     const workspaces = laptops.flatMap((laptop) =>
       (laptop.workspaces ?? []).filter((ws) => ws.tabs.length > 0).map((ws) => ({ laptop, ws })));
     const here = this.place()?.ws.id;
+    const pinned = this.pinned(laptops);
+    // The menu opens at the workspace of this tab. That comes right after the pinned ones,
+    // so that both are there at once.
+    if (pinned.length > 0) workspaces.sort((a, b) => Number(b.ws.id === here) - Number(a.ws.id === here));
     const add = h("button", { class: "add" }, icon("plus", 2.4), "New tab");
     add.addEventListener("click", () => this.askForTab());
     return [
+      ...(pinned.length > 0 ? [pinTitle(), this.pinnedRows(pinned)] : []),
       ...workspaces.flatMap(({ laptop, ws }) => [
-        h("h2", { "data-here": ws.id === here }, ws.name, several && h("small", {}, laptop.name)),
+        h("h2", { "data-here": ws.id === here && pinned.length === 0 }, ws.name, several && h("small", {}, laptop.name)),
         this.tabs(ws),
       ]),
       add,
@@ -1156,7 +1196,8 @@ export class PhoneApp {
   }
 
   /** What concerns the tab itself, or the file in front of it. */
-  private tabActions({ laptop, tab, ws }: Place): HTMLElement[] {
+  private tabActions(place: Place): HTMLElement[] {
+    const { laptop, tab, ws } = place;
     if (this.view.isOpen) {
       const title = h("h2", {}, "This file");
       const chat = this.action(this.logo(tab), tab.agent ? "Go to the chat" : "Go to the terminal", tab.name, () => this.goTo(tab.id));
@@ -1166,6 +1207,7 @@ export class PhoneApp {
     }
     const actions = [
       h("h2", {}, "This tab"),
+      ...(laptop.arrangesTabs ? this.arrangeActions(place) : []),
       this.action(icon("copy", 1.8), "Copy text", "Or hold a word in the terminal", () => this.copyText()),
       this.action(icon("up", 1.8), "Jump to the top", "", () => this.screen.jump("top")),
     ];
@@ -1177,6 +1219,30 @@ export class PhoneApp {
     const close = this.action(icon("close", 1.8), "Close tab", "", () => this.openMenu("close"));
     close.classList.add("stop");
     return [...actions, close];
+  }
+
+  private arrangeActions(place: Place): HTMLElement[] {
+    const { laptop, tab } = place;
+    const isAlone = laptop.workspaces!.length < 2;
+    const pin = tab.pinned != null
+      ? this.action(icon("pin", 1.8), "Unpin", "", () => this.arrange(laptop, { type: "pin", tab_id: tab.id }))
+      : this.action(icon("pin", 1.8), "Pin", "Keeps it at the top of the list", () => this.pin(place));
+    const move = this.action(icon("right", 1.8), "Move to…", isAlone ? `There is no other workspace on ${laptop.name}` : "", () => this.openMenu("move"));
+    move.disabled = isAlone;
+    return [pin, move];
+  }
+
+  private moveMenu({ laptop, tab, ws: here }: Place): HTMLElement[] {
+    return [h("h2", {}, "Move to"), ...laptop.workspaces!.map((ws) => {
+      const button = this.action(icon("folder", 1.8), ws.name, ws === here ? "It is here now" : "", () =>
+        this.arrange(laptop, { type: "move", tab_id: tab.id, workspace_id: ws.id }));
+      // It appears below the finger that has just opened it.
+      button.addEventListener("click", (ev) => {
+        if (performance.now() - this.menuSince < READING_MS) ev.stopImmediatePropagation();
+      }, { capture: true });
+      button.disabled = ws === here;
+      return button;
+    })];
   }
 
   /** How to work with the agent in the tab, and the keys that have no room in the row. */
@@ -1205,7 +1271,7 @@ export class PhoneApp {
     if (tab.ended) about = "Its program has ended already.";
     else about = closeQuestion([{ ...tab, agentName: agent ?? "Its program" }]) ?? about;
     if (tab.closes_workspace) about += ` The workspace “${ws.name}” closes too, because this is its only tab.`;
-    if (!laptop.isOpen) about = "That needs a connection. It comes back by itself.";
+    if (!laptop.isOpen) about = NEEDS_CONNECTION;
     const keep = h("button", { class: "keep" }, "Keep it");
     const close = h("button", { class: "close-it" }, "Close tab");
     close.disabled = !laptop.isOpen;
@@ -1259,6 +1325,10 @@ export class PhoneApp {
     this.box.style.height = "auto";
     this.box.style.height = `${this.box.scrollHeight + 2}px`;
   }
+}
+
+function pinTitle(): HTMLElement {
+  return h("h2", {}, icon("pin", 1.8), h("span", {}, "Pinned"));
 }
 
 function fileIcon(name: string): SVGSVGElement {

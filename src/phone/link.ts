@@ -16,6 +16,8 @@ export interface PhoneTab {
   said?: string;
   /** It is the only tab of its workspace, which is closed with it. */
   closes_workspace: boolean;
+  /** Its place among the pinned tabs, see `pins.ts`. */
+  pinned?: number | null;
 }
 
 export interface PhoneWorkspace {
@@ -73,7 +75,7 @@ type Greeting =
   | { type: "compare"; code: string; laptop: string; server?: boolean }
   | { type: "refused" }
   | { type: "allowed"; token: string }
-  | { type: "welcome"; start_id: string; laptop: string; files?: boolean; server?: boolean }
+  | { type: "welcome"; start_id: string; laptop: string; files?: boolean; arranges_tabs?: boolean; server?: boolean }
   | { type: "tick" };
 
 export type Status =
@@ -86,7 +88,7 @@ export type Status =
   | { state: "lost"; since: number; reason: string | null };
 
 export interface LinkHooks {
-  onWelcome: (startId: string, laptop: string, can: { showsFiles: boolean; isServer: boolean }) => void;
+  onWelcome: (startId: string, laptop: string, can: { showsFiles: boolean; arrangesTabs: boolean; isServer: boolean }) => void;
   onMessage: (message: FromLaptop) => void;
   onOutput: (bytes: Uint8Array) => void;
   onStatus: (status: Status) => void;
@@ -250,7 +252,9 @@ export class Link {
         this.failures = 0;
         this.asking = false;
         this.update({ state: "open" });
-        this.hooks.onWelcome(message.start_id, message.laptop, { showsFiles: message.files ?? false, isServer: message.server ?? false });
+        this.hooks.onWelcome(message.start_id, message.laptop, {
+          showsFiles: message.files ?? false, arrangesTabs: message.arranges_tabs ?? false, isServer: message.server ?? false,
+        });
         break;
       default:
         this.hooks.onMessage(message);
