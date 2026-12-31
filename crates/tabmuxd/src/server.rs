@@ -426,6 +426,17 @@ async fn handle_client(
                         }
                         Err(message) => ResponsePayload::Error { message },
                     },
+                    ClientRequest::PinTab { tab_id, rank } => {
+                        done(mgr.pin_tab(&tab_id, rank).and_then(|()| mgr.save_session()))
+                    }
+                    ClientRequest::MoveTab {
+                        tab_id,
+                        workspace_id,
+                        before,
+                    } => done(
+                        mgr.move_tab(&tab_id, &workspace_id, before.as_deref())
+                            .and_then(|()| mgr.save_session()),
+                    ),
                     ClientRequest::SelectTab {
                         workspace_id,
                         tab_id,

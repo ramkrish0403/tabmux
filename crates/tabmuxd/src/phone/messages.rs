@@ -87,6 +87,21 @@ pub(crate) enum FromDevice {
         workspace_id: Option<String>,
         name: String,
     },
+    /// Pins a tab, or unpins it without a rank. See `TabDto::pinned`.
+    Pin {
+        id: String,
+        tab_id: String,
+        #[serde(default)]
+        rank: Option<u64>,
+    },
+    /// Puts a tab into a workspace here, before another tab or at its end.
+    Move {
+        id: String,
+        tab_id: String,
+        workspace_id: String,
+        #[serde(default)]
+        before: Option<String>,
+    },
     /// Starts a new shell in a tab whose program has ended.
     Restart {
         id: String,
@@ -229,6 +244,8 @@ pub(crate) struct Tab {
     /// The last answer of its agent. For the phone only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<u64>,
 }
 
 fn is_terminal(kind: &TabKind) -> bool {
@@ -296,6 +313,7 @@ pub(super) fn listed(state: StateSnapshot, reader: Reader) -> Vec<Workspace> {
                     kind: tab.kind,
                     file_path: tab.file_path,
                     said: tab.said.filter(|_| !for_laptop),
+                    pinned: tab.pinned,
                 })
                 .collect(),
         }

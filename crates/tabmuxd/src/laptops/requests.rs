@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 /// A new tab waits for its shell, and a folder for the disk.
 const PATIENCE: Duration = Duration::from_secs(12);
+const STAYS: &str = "A tab stays on the computer it runs on.";
 
 /// Something that the other laptop answers.
 pub(super) struct Question {
@@ -95,11 +96,19 @@ impl Errand {
             ConnectLaptop { .. } | StopConnecting { .. } | ForgetLaptop { .. } => {
                 Ok(Self::Quick(request))
             }
-            RenameTab { tab_id, .. } | CloseTab { tab_id } | RestartTab { tab_id }
+            RenameTab { tab_id, .. }
+            | CloseTab { tab_id }
+            | RestartTab { tab_id }
+            | PinTab { tab_id, .. }
                 if is_far(tab_id) =>
             {
                 Ok(Self::Slow(request))
             }
+            MoveTab {
+                tab_id,
+                workspace_id,
+                ..
+            } if is_far(tab_id) || is_far(workspace_id) => Ok(Self::Slow(request)),
             RenameWorkspace { workspace_id, .. }
             | CloseWorkspace { workspace_id }
             | CreateTab { workspace_id, .. }
@@ -240,6 +249,31 @@ impl Laptops {
                     name,
                 };
                 (laptop, message)
+            }
+            ClientRequest::PinTab { tab_id, rank } => {
+                let (laptop, tab_id) = own(&tab_id)?;
+                let id = id.clone();
+                (laptop, FromDevice::Pin { id, tab_id, rank })
+            }
+            ClientRequest::MoveTab {
+                tab_id,
+                workspace_id,
+                before,
+            } => {
+                let (from, to) = (split_far_id(&tab_id), split_far_id(&workspace_id));
+                let (Some((laptop, tab)), Some((goal, workspace))) = (from, to) else {
+                    return Err(STAYS.into());
+                };
+                if laptop != goal {
+                    return Err(STAYS.into());
+                }
+                let message = FromDevice::Move {
+                    id: id.clone(),
+                    tab_id: tab.into(),
+                    workspace_id: workspace.into(),
+                    before: before.map(|far| own(&far)).transpose()?.map(|(_, id)| id),
+                };
+                (laptop.into(), message)
             }
             ClientRequest::CloseTab { tab_id } => {
                 let (laptop, tab_id) = own(&tab_id)?;
@@ -387,6 +421,7 @@ impl Laptops {
                 | FromDevice::FindFiles { .. }
                 | FromDevice::Preview { .. }
         );
+        let arranges = matches!(message, FromDevice::Pin { .. } | FromDevice::Move { .. });
         let (answer, answered) = oneshot::channel();
         let question = Question {
             id,
@@ -396,6 +431,10 @@ impl Laptops {
         let asked = self.with(laptop, |l| {
             if is_about_files && l.questions.is_some() && !l.shows_files {
                 return Err(format!("Update tabmux on {} to see its files.", l.name()));
+            }
+            if arranges && l.questions.is_some() && !l.arranges_tabs {
+                let name = l.name();
+                return Err(format!("Update tabmux on {name} to pin and move its tabs."));
             }
             let line = l.questions.as_ref();
             let sent = line.is_some_and(|line| line.send(question).is_ok());

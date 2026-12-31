@@ -85,8 +85,22 @@ impl Laptops {
             .cloned()
     }
 
+    /// The view goes along with the tab it shows, whoever moved it to another workspace.
+    fn follow_moved_tab(&mut self) {
+        let Some(tab) = self.selected_tab().cloned() else {
+            return;
+        };
+        let mut workspaces = self.all.iter().flat_map(|l| &l.workspaces);
+        let now = workspaces.find(|ws| ws.tabs.iter().any(|t| t.id == tab));
+        if let Some(id) = now.map(|ws| ws.id.clone()) {
+            self.tabs.insert(id.clone(), tab);
+            self.selected = Some(id);
+        }
+    }
+
     fn replace(&mut self, next: Vec<LaptopDto>) {
         let before = std::mem::replace(&mut self.all, next);
+        self.follow_moved_tab();
         // Whatever takes the place of a closed tab or workspace is next to it.
         for ws in before.iter().flat_map(|l| &l.workspaces) {
             let Some(chosen) = self.tabs.get(&ws.id) else {

@@ -634,6 +634,82 @@ fn opens_renames_and_closes_there() {
     );
 }
 
+/// The names of the tabs there, by workspace.
+fn names(workspaces: &Value) -> Value {
+    let tabs = |ws: &Value| {
+        let tabs = ws["tabs"].as_array().unwrap().iter();
+        tabs.map(|t| t["name"].clone()).collect::<Value>()
+    };
+    let all = workspaces.as_array().unwrap().iter();
+    all.map(tabs).collect()
+}
+
+#[test]
+fn pins_and_moves_tabs_there() {
+    let (mut linux, mut mac) = friends();
+    let there = |s: &Value| s["laptops"][0]["workspaces"].clone();
+    assert_eq!(linux.state()["laptops"][0]["arranges_tabs"], true);
+    let one = there(&linux.state())[0].clone();
+    linux.ask(json!({"rename_tab": {"tab_id": one["tabs"][0]["id"], "name": "a"}}));
+    let create = json!({"create_tab": {"workspace_id": one["id"], "name": "b", "cwd": null}});
+    let b = id(&linux.ask(create)["tab"]);
+    let dir = mac.dir.path().to_str().unwrap().to_string();
+    let request = json!({"laptop_id": MAC.node, "name": null, "cwd": dir});
+    let two = linux.ask(json!({"create_workspace": request}))["workspace"].clone();
+    linux.ask(json!({"rename_tab": {"tab_id": two["tabs"][0]["id"], "name": "c"}}));
+
+    let pin = json!({"pin_tab": {"tab_id": b, "rank": 1_800_000_000_000_000u64}});
+    assert_eq!(linux.ask(pin)["type"], "ok");
+    let own = b.split_once('/').unwrap().1;
+    for (laptop, tab) in [(&mut linux, b.as_str()), (&mut mac, own)] {
+        let state = laptop.state();
+        assert_eq!(find(&state, tab)["pinned"], 1_800_000_000_000_000u64);
+    }
+    mac.ask(json!({"pin_tab": {"tab_id": own, "rank": null}}));
+    linux.until("no pin", |s| find(s, &b)["pinned"].is_null());
+
+    // The view goes along with the tab it shows.
+    linux.ask(json!({"select_tab": {"workspace_id": one["id"], "tab_id": b}}));
+    let before = id(&two["tabs"][0]);
+    let request = json!({"tab_id": b, "workspace_id": two["id"], "before": before});
+    let answer = linux.ask(json!({"move_tab": request}));
+    assert_eq!(answer["type"], "ok", "{answer}");
+    let state = linux.state();
+    assert_eq!(names(&there(&state)), json!([["a"], ["b", "c"]]));
+    assert_eq!(state["active_workspace_id"], two["id"]);
+    assert_eq!(there(&state)[1]["active_tab_id"], b);
+
+    // Also if somebody moves it there, and its workspace closes.
+    let ids = |ws: &Value| id(ws).split_once('/').unwrap().1.to_string();
+    for tab in [&b, &before] {
+        linux.ask(json!({"select_tab": {"workspace_id": two["id"], "tab_id": tab}}));
+        let request = json!({"tab_id": tab.split_once('/').unwrap().1, "workspace_id": ids(&one)});
+        mac.ask(json!({"move_tab": request}));
+        let state = linux.until("the move", |s| s["active_workspace_id"] == one["id"]);
+        assert_eq!(there(&state)[0]["active_tab_id"], **tab);
+    }
+    assert_eq!(names(&there(&linux.state())), json!([["a", "b", "c"]]));
+
+    // What is not on the screen moves without the view.
+    linux.ask(json!({"create_workspace": {"laptop_id": MAC.node, "name": null, "cwd": dir}}));
+    let state = linux.state();
+    let three = there(&state)[1].clone();
+    assert_eq!(state["active_workspace_id"], three["id"]);
+    linux.ask(json!({"move_tab": {"tab_id": b, "workspace_id": three["id"]}}));
+    let state = linux.state();
+    assert_eq!(names(&there(&state)), json!([["a", "c"], ["shell", "b"]]));
+    let active = there(&state)[1]["active_tab_id"].clone();
+    assert_eq!(active, three["tabs"][0]["id"]);
+
+    // A running program cannot go to another computer.
+    let here = linux.state()["workspaces"][0].clone();
+    for (tab, to) in [(b.clone(), &here), (id(&here["tabs"][0]), &one)] {
+        let answer = linux.ask(json!({"move_tab": {"tab_id": tab, "workspace_id": to["id"]}}));
+        let message = "A tab stays on the computer it runs on.";
+        assert_eq!(answer["message"], message, "{answer}");
+    }
+}
+
 #[test]
 fn restarts_a_shell_that_has_ended() {
     let (mut linux, _mac) = friends();

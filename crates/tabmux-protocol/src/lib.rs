@@ -122,6 +122,10 @@ pub struct TabDto {
     /// That device is a laptop. It also answers when programs ask the terminal something.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub on_laptop: bool,
+    /// Where it is among the pinned tabs of all computers, the lowest first. Missing if it
+    /// is not pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<u64>,
     /// The connection of that device. Only `tabmuxd` knows it.
     #[serde(skip)]
     pub sized_by: Option<u64>,
@@ -160,6 +164,9 @@ pub struct StateSnapshot {
     pub supports_file_lists: bool,
     #[serde(default)]
     pub supports_agent_tabs: bool,
+    /// Tabs can be pinned and moved.
+    #[serde(default)]
+    pub supports_arranging_tabs: bool,
     /// What this computer is called.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computer: Option<String>,
@@ -190,6 +197,9 @@ pub struct LaptopDto {
     /// Its version can show its files here.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shows_files: bool,
+    /// Its version can pin and move tabs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arranges_tabs: bool,
     /// It has no desktop, so somebody has to answer in a terminal there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server: bool,
@@ -434,6 +444,21 @@ pub enum ClientRequest {
     },
     CloseTab {
         tab_id: String,
+    },
+    /// Needs `supports_arranging_tabs`, like `MoveTab`.
+    PinTab {
+        tab_id: String,
+        /// See `TabDto::pinned`. Without it the tab is no longer pinned.
+        #[serde(default)]
+        rank: Option<u64>,
+    },
+    /// Puts a tab into a workspace on the same computer, which can be the one it is in.
+    MoveTab {
+        tab_id: String,
+        workspace_id: String,
+        /// The tab that comes after it. Without one it is the last.
+        #[serde(default)]
+        before: Option<String>,
     },
     SelectTab {
         workspace_id: String,

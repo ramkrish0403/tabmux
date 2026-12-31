@@ -14,6 +14,7 @@ use tabmux_protocol::{
 use tokio::sync::{broadcast, Notify};
 use uuid::Uuid;
 
+mod arrange;
 mod browser;
 mod laptops;
 mod phone;
@@ -53,6 +54,7 @@ struct TabEntry {
     agent: Option<DetectedAgent>,
     browser: Option<BrowserTab>,
     pty: Option<PtySession>,
+    pinned: Option<u64>,
     /// The size on this computer, whatever a phone does.
     size_here: TermSize,
     phones: phone::Phones,
@@ -69,6 +71,7 @@ impl TabEntry {
             agent: None,
             browser: None,
             pty: None,
+            pinned: None,
             size_here: DEFAULT_SIZE,
             phones: Default::default(),
         }
@@ -94,6 +97,7 @@ impl TabEntry {
             size: self.pty.as_ref().map(|_| self.size()),
             on_phone: self.phones.size().is_some(),
             on_laptop: self.phones.holder().is_some_and(|d| d.is_laptop),
+            pinned: self.pinned,
             sized_by: self.phones.holder().map(|d| d.connection),
             said: self.pty.as_ref().and_then(|p| p.said()),
         }
@@ -216,6 +220,7 @@ impl SessionManager {
                     tabs.push(TabEntry {
                         id: ptab.id,
                         browser: ptab.browser,
+                        pinned: ptab.pinned,
                         ..TabEntry::new(ptab.kind, ptab.name, ptab.cwd)
                     });
                     continue;
@@ -230,6 +235,7 @@ impl SessionManager {
                         tabs.push(TabEntry {
                             id: ptab.id,
                             file_path: ptab.file_path,
+                            pinned: ptab.pinned,
                             ..TabEntry::new(ptab.kind, ptab.name, cwd)
                         });
                     }
@@ -283,6 +289,7 @@ impl SessionManager {
                             id: ptab.id,
                             agent,
                             pty: Some(pty),
+                            pinned: ptab.pinned,
                             ..TabEntry::new(TabKind::Terminal, ptab.name, cwd)
                         });
                     }
@@ -348,6 +355,7 @@ impl SessionManager {
             supports_images: true,
             supports_file_lists: true,
             supports_agent_tabs: true,
+            supports_arranging_tabs: true,
             computer: self.computer.clone(),
             phone: Some(self.phone.clone()),
             laptops: Some(self.laptops.listed()),
@@ -979,6 +987,7 @@ impl SessionManager {
                                 .unwrap_or_default(),
                             agent: t.agent.clone(),
                             browser: t.browser.clone(),
+                            pinned: t.pinned,
                         })
                         .collect(),
                 })

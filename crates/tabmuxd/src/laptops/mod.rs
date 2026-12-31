@@ -45,6 +45,8 @@ struct Laptop {
     asking: bool,
     /// Its version can show its files here.
     shows_files: bool,
+    /// Its version can pin and move tabs.
+    arranges_tabs: bool,
     /// It has no window.
     server: bool,
     /// While it is connected, if its version can be asked for it.
@@ -82,6 +84,7 @@ impl Laptop {
             code: self.code.clone(),
             workspaces: workspaces.collect(),
             shows_files: self.shows_files,
+            arranges_tabs: self.arranges_tabs,
             server: self.server,
             stays_awake: self.stays_awake,
         })
@@ -108,6 +111,7 @@ impl Laptop {
             size,
             on_phone: elsewhere,
             on_laptop: elsewhere,
+            pinned: tab.pinned,
             ..TabDto::default()
         }
     }
@@ -234,6 +238,7 @@ impl Laptops {
                     key,
                     asking: false,
                     shows_files: false,
+                    arranges_tabs: false,
                     server: false,
                     stays_awake: None,
                     workspaces: Vec::new(),
@@ -376,9 +381,16 @@ impl Laptops {
                     let token = self.phone.share_with(&goal.other).await;
                     link.say(&FromDevice::Share { token }).await?;
                 }
-                FromLaptop::Welcome { files, server } => {
+                FromLaptop::Welcome {
+                    files,
+                    arranges_tabs,
+                    server,
+                } => {
                     self.phone.note_server(id, server).await;
-                    self.with(id, |l| l.shows_files = files);
+                    self.with(id, |l| {
+                        l.shows_files = files;
+                        l.arranges_tabs = arranges_tabs;
+                    });
                     break;
                 }
                 FromLaptop::Tick => link.say(&FromDevice::Tick).await?,

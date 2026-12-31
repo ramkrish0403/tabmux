@@ -46,6 +46,9 @@ pub enum FromLaptop {
         /// It can be asked for files.
         #[serde(default)]
         files: bool,
+        /// It can pin and move tabs.
+        #[serde(default)]
+        arranges_tabs: bool,
         /// It has no window.
         #[serde(default)]
         server: bool,
@@ -236,6 +239,7 @@ mod tests {
             heard(welcome),
             FromLaptop::Welcome {
                 files: false,
+                arranges_tabs: false,
                 server: false
             }
         ));

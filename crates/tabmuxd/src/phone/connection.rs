@@ -55,6 +55,8 @@ enum ToDevice<'a> {
         laptop: &'a str,
         /// It can be asked for files.
         files: bool,
+        /// It can pin and move tabs.
+        arranges_tabs: bool,
         /// It has no window.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         server: bool,
@@ -439,6 +441,7 @@ impl Visit {
             start_id,
             laptop,
             files: true,
+            arranges_tabs: true,
             server: is_server(),
         };
         self.socket.send(welcome).await?;
@@ -571,6 +574,20 @@ impl Visit {
                     tab_id,
                     workspace_id,
                     name,
+                };
+                (Some(id), task)
+            }
+            FromDevice::Pin { id, tab_id, rank } => (Some(id), Task::Pin { tab_id, rank }),
+            FromDevice::Move {
+                id,
+                tab_id,
+                workspace_id,
+                before,
+            } => {
+                let task = Task::Move {
+                    tab_id,
+                    workspace_id,
+                    before,
                 };
                 (Some(id), task)
             }

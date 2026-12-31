@@ -509,6 +509,22 @@ impl Phone {
                 let _ = manager.save_session();
                 Ok(Done::Changed)
             }
+            Task::Pin { tab_id, rank } => {
+                let mut manager = self.manager.lock().await;
+                manager.pin_tab(&tab_id, rank)?;
+                let _ = manager.save_session();
+                Ok(Done::Changed)
+            }
+            Task::Move {
+                tab_id,
+                workspace_id,
+                before,
+            } => {
+                let mut manager = self.manager.lock().await;
+                manager.move_tab(&tab_id, &workspace_id, before.as_deref())?;
+                let _ = manager.save_session();
+                Ok(Done::Changed)
+            }
             Task::Restart { tab_id } => {
                 self.manager.lock().await.restart_tab(&tab_id)?;
                 Ok(Done::Changed)
@@ -554,6 +570,15 @@ enum Task {
         tab_id: Option<String>,
         workspace_id: Option<String>,
         name: String,
+    },
+    Pin {
+        tab_id: String,
+        rank: Option<u64>,
+    },
+    Move {
+        tab_id: String,
+        workspace_id: String,
+        before: Option<String>,
     },
     Restart {
         tab_id: String,

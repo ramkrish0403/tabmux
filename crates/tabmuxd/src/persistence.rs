@@ -19,6 +19,8 @@ pub struct PersistedTab {
     pub agent: Option<DetectedAgent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<BrowserTab>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,6 +124,7 @@ mod tests {
                         session_id: None,
                     }),
                     browser: None,
+                    pinned: None,
                 }],
                 opened_files: Vec::new(),
             }],

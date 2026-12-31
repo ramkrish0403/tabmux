@@ -893,6 +893,51 @@ async fn closes_a_tab_and_stops_what_runs_in_it() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn pins_and_moves_a_tab() {
+    let mut laptop = Laptop::switched_on();
+    let (_, token) = laptop.allowed().await;
+    let mut page = laptop.page().await;
+    page.say(json!({"type": "hello", "token": token})).await;
+    assert_eq!(page.hears("welcome").await["arranges_tabs"], true);
+    let first = laptop.state()["workspaces"][0].clone();
+    let tab = first["tabs"][0]["id"].clone();
+    let folder = laptop.dir.path().to_path_buf();
+    let create = json!({"type": "create", "id": "w1", "folder": folder});
+    page.say(create).await;
+    let two = |m: &Value| m["workspaces"].as_array().unwrap().len() == 2;
+    let second = page.hears_that("state", two).await["workspaces"][1].clone();
+
+    page.say(json!({"type": "pin", "id": "p1", "tab_id": tab, "rank": 5}))
+        .await;
+    let pinned = |m: &Value| m["workspaces"][0]["tabs"][0]["pinned"] == 5;
+    page.hears_that("state", pinned).await;
+    page.hears_that("sent", |m| m["id"] == "p1").await;
+    let saved = std::fs::read_to_string(laptop.saved("session.json")).unwrap();
+    assert!(saved.contains("\"pinned\": 5"), "{saved}");
+    page.say(json!({"type": "pin", "id": "p2", "tab_id": tab}))
+        .await;
+    page.hears_that("state", |m| {
+        m["workspaces"][0]["tabs"][0].get("pinned").is_none()
+    })
+    .await;
+
+    let before = &second["tabs"][0]["id"];
+    let request = json!({
+        "type": "move", "id": "m1", "tab_id": tab, "workspace_id": second["id"], "before": before
+    });
+    page.say(request).await;
+    let state = page.hears_that("state", |m| !two(m)).await;
+    let tabs = &state["workspaces"][0]["tabs"];
+    assert_eq!((&tabs[0]["id"], &tabs[1]["id"]), (&tab, before));
+    page.hears_that("sent", |m| m["id"] == "m1").await;
+
+    page.say(json!({"type": "move", "id": "m2", "tab_id": tab, "workspace_id": first["id"]}))
+        .await;
+    let failed = page.hears_that("failed", |m| m["id"] == "m2").await;
+    assert_eq!(failed["reason"], "This workspace was closed.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn notices_an_agent_that_is_started_by_hand() {
     let mut laptop = Laptop::switched_on();
     let (mut page, _) = laptop.allowed().await;
