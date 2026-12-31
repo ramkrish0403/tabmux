@@ -5,6 +5,7 @@ Lightweight, cross-platform (**Linux & macOS**) terminal workspace multiplexer b
 ## Features
 - **Workspaces in a list on the left**, each with its name and what is going on in it: an agent that waits for you, or the tab you used last.
 - **Tabs along the top** for the workspace on screen. **+** starts an agent, a terminal or a web page in the workspace's folder.
+- **Pinned tabs** at the top of the list, from any workspace on any of your laptops, one click away.
 - **Go to…** (`Ctrl+Shift+P`, `Cmd+P` on a Mac) finds any tab, file or command by its name, on all your laptops.
 - **Find text in a terminal** with `Ctrl+Shift+F`, or `Cmd+F` on a Mac. The newest match comes first, and `Enter` goes further up.
 - **Read-only preview tabs for Markdown, HTML & images:** `Ctrl+Click` (Linux) / `Cmd+Click` (macOS) any `.md`/`.markdown`/`.mdx`/`.html`/`.htm` or image (`.png`/`.jpg`/`.jpeg`/`.gif`/`.webp`/`.avif`/`.svg`/`.bmp`) path in terminal output — absolute (`/...`, `~/...`, `file:///...`) or relative (resolved against the tab's `cwd`, ancestor/`.git` root, or `$HOME`) — or run `tabmux open <path>` from the shell to open it rendered right beside your terminal tab with auto-refresh and a switch between the page and its source. **Files** at the end of the tab bar lists the workspace's files: the last three you opened, then the newest. Images fit the window, and a click shows them in actual size. Markdown shows the images that are in its folder. HTML previews run in a sandboxed iframe backed by an on-demand loopback-only static server so sibling CSS/JS/image assets load with no manual dev server.
@@ -68,6 +69,14 @@ Click **+** next to the name of your computer and pick a folder. The workspace s
 
 **⋯** on a workspace, or a right-click, opens its menu: a new tab, another name, its folder, its browser profile, and closing it. A new folder does not move running shells. Right-click a tab to rename it, copy its folder, file path or web address, start an exited shell again, or close it. Closing asks first if an agent is in the middle of something.
 
+## Moving and pinning tabs
+
+- **Another order:** drag a tab along the bar.
+- **Another workspace:** drag it onto a workspace in the list, or right-click it and choose **Move to…**. Whatever runs in it goes on, in the folder it is in. A workspace whose last tab leaves is closed. Tabs stay on their computer.
+- **Pinned tabs:** drag a tab to the top of the list, or right-click it and choose **Pin**. It stays in its workspace, and one click takes you there. Drag pinned tabs to change their order. All your laptops and your phone show the same ones.
+
+`Esc` ends dragging and leaves everything as it was. Rest the mouse on a tab to see its whole name.
+
 ## Agents that need you
 
 Each state has a shape and a colour of its own, the same everywhere: an orange dot waits for you, a red ! failed, a green tick has finished, and a turning ring is at work. Small numbers on a workspace count its tabs in the first three. Point at the workspace to see all its tabs, what they say and since when. Click a line to go there. The line at the top of the list counts what waits for you on all your laptops. Click it for the next one. With the list hidden, the number is on the button that brings it back.
@@ -91,12 +100,12 @@ Click **Devices** at the bottom of the list and switch it on. You need [Tailscal
 
 The page shows which agents need you, and all your workspaces. Open a terminal to read along, tap one of the answers an agent offers, use the row of keys, or write a message.
 
-- **Changing tabs:** tap the name at the top for the other tabs and workspaces, or swipe the terminal to the side for the next workspace.
+- **Changing tabs:** tap the name at the top for your pinned tabs and all others, or swipe the terminal to the side for the next workspace.
 - **⋯ beside the keys** is about the agent: focus view, every step, its commands, the model, a shorter chat, and the keys that have no room in the row.
 - **Designs, documents and images:** names of Markdown, HTML and image files in a terminal are underlined. Tap one to see it, and go on writing to the agent below it. It refreshes when the agent changes the file. **Laptop width** shows a page as it looks on a big screen. The name at the top lists the workspace's other files under **Files**: the last three you opened, then the newest.
 - **New tab** starts a terminal or an agent, with its first message if you like. Choose a workspace for it, or a folder on the computer that becomes a new one. The computer's screen stays where it is.
 - **Several laptops:** switch it on on each of them. They then show up on the same page, as **Connect** and their name. Tap that and choose **Allow** on that laptop. After that the page lists what needs you on all of them, and **New tab** asks for the laptop first. One that sleeps is greyed out, the others go on.
-- **⋯ at the top** is about the tab: new names for it and its workspace, and **Close tab**. That asks first, because whatever runs in the tab stops.
+- **⋯ at the top** is about the tab: **Pin**, **Move to…**, new names for it and its workspace, and **Close tab**. That asks first, because whatever runs in the tab stops.
 - **Copying text:** hold a word in the terminal, or choose **Copy text** in the menu at the top. Then select as on any page. Long links are copied in one piece.
 - **Width:** a terminal has the width of the screen you used last. Tap it on the phone to make it fit there. Click or type in it on the computer to get the full width back. That also happens by itself a few seconds after the phone goes away.
 - **Lost connections:** agents carry on. The page connects again by itself, and a message is never typed twice.
@@ -120,7 +129,7 @@ Switch on **Devices** on each of them, as above. They then find each other.
 
 - **Its workspaces** follow below yours, under its name. Click the name to fold them away. The shortcuts for workspaces go on across laptops.
 - **Always clear where you type:** the laptop's name stands beside its tabs.
-- **New, renamed, closed:** click **+** next to the name to open one of its folders as a workspace. The menus of tabs and workspaces work there too.
+- **New, renamed, closed:** click **+** next to the name to open one of its folders as a workspace. The menus of tabs and workspaces work there too, and so does dragging tabs.
 - **Same terminal, two screens:** it has the size of the screen you used last. Click or type on the other one to use it there.
 - **Asleep or closed:** the laptop is greyed out and comes back by itself. Its agents pause while it sleeps. To close only the window there, choose **Keep running**.
 - **Designs, documents and images:** `Ctrl+Click` (`Cmd+Click` on macOS) a Markdown, HTML or image file in its terminals, as in your own. The file stays there and you see it here.
@@ -160,7 +169,7 @@ Your chats go on there while every laptop sleeps, and your phone and your laptop
 
 Choose **Web page** under **+**, press `Ctrl+Shift+L` (`Cmd+L` on a Mac), click a web link in a terminal, or run `tabmux open http://localhost:3000`. A link that is already open shows its tab again without reloading it. The address bar takes addresses and Google searches. The arrow at the end of the toolbar opens the page in your default browser.
 
-**Profiles.** Every workspace starts with the **Default** profile, so signing in once is enough for all of them. To use a second account, open the profile menu in the toolbar and choose **New Profile…**. Each profile has its own logins, including the Google account that “Sign in with Google” uses. Pick **Browser profile** in a workspace's menu to choose the profile for its new tabs. Every profile has its own colour, shown as a stripe on its tabs. **+** also offers a web page in another profile, just for once. Deleting a profile closes its tabs, and its logins are erased the next time tabmux starts.
+**Profiles.** Every workspace starts with the **Default** profile, so signing in once is enough for all of them. To use a second account, open the profile menu in the toolbar and choose **New Profile…**. Each profile has its own logins, including the Google account that “Sign in with Google” uses. Pick **Browser profile** in a workspace's menu to choose the profile for its new tabs. Every profile has its own colour, shown as a short line at the left of its tabs. **+** also offers a web page in another profile, just for once. Deleting a profile closes its tabs, and its logins are erased the next time tabmux starts.
 
 **Restart and quit.** Browser tabs come back after both and load when you first look at them. Pages do not keep running through a restart of the window like shells do. Sites that forget you when the browser closes ask you to sign in again.
 

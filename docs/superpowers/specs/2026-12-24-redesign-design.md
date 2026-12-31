@@ -16,7 +16,7 @@ The same features, easier to find and calmer to look at. Nothing was removed.
 
 - **States** have a shape and a colour each, the same everywhere: dot for a question, ! for a failure, tick for a result, ring for work. That is also the order of urgency.
 - **What is chosen is brighter**, never coloured. Colours are for states and for the one main action.
-- **Profiles are square, states are round.** A profile is a stripe on its tabs, or a small square in menus.
+- **Profiles are square, states are round.** A profile is a short line at the left of its tabs, or a small square in menus. Along the top it would look like the mark of the selected tab.
 - **Words first.** Only +, ×, ⋯ and arrows stand alone. Everything else has a label.
 - **What cannot be used now** stays in its place, dimmed, and says why.
 - **Letters:** Inter in 15, 13 and 12 px, nothing smaller. Terminals keep their font.

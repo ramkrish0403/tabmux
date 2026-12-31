@@ -165,6 +165,16 @@ Preserve these behaviors when modifying the codebase:
    - `tabmux` must say what to do where no window can open (`run` in `src-tauri/src/lib.rs`), and every subcommand must work there.
    - Never add a second `.deb` or `.rpm` to a release: `tabmux update` takes the first one.
 
+13. **Moving and pinning tabs (`crates/tabmuxd/src/manager/arrange.rs`, `src/tabDrag.ts`, `src/pins.ts`):**
+   - A pin is a number in the tab (`pinned`), kept by the computer that has the tab. No computer knows all pins, so whoever moves one works out its number (`pinAt`). Never keep a list of pins anywhere else.
+   - Tabs move only within their computer. The view goes along with the tab it shows, also with one on another laptop (`follow_moved_tab`).
+   - Send `pin` and `move` only to those that report `supports_arranging_tabs` or `arranges_tabs` (`canArrange` in `src/state.ts`).
+   - Nothing may redraw the lists while a tab is dragged, and until `tabmuxd` has answered (`TabDrag.isBusy`), or the tab jumps back for a moment.
+   - What follows the mouse stays inside the sidebar while the mouse is there, because web pages cover the rest.
+   - WebKit does not look again at `:has()` with `:empty` when children come and go. Code shows and hides such things.
+   - The colour of a profile is a short line at the left of a tab. Never put it along the top or the bottom, where it looks like the mark of the selected tab.
+   - On the phone the list of workspaces to move to appears under the finger that opened it, so taps count only after a moment.
+
 ## Release & Versioning Checklist
 
 When cutting a release (`vX.Y.Z`), keep the version synchronized across all manifests and lockfiles before tagging:
